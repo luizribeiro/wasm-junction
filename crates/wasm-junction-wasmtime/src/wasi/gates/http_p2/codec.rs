@@ -1,4 +1,4 @@
-use super::super::{codec::value_codec, into_val, shape, try_from_val};
+use super::super::{codec::value_codec, into_val, result_payload, shape, try_from_val};
 use wasm_junction_core::{
     CallError, CallErrorKind, Resource as JunctionResource, ResourceOwnership, Val, Vals,
 };
@@ -83,11 +83,13 @@ where
 impl<T, E> From<Result<T, E>> for HttpVal
 where
     HttpVal: From<T> + From<E>,
+    T: 'static,
+    E: 'static,
 {
     fn from(result: Result<T, E>) -> Self {
         Self(Val::Result(match result {
-            Ok(value) => Ok(Some(Box::new(into_http_val(value)))),
-            Err(error) => Err(Some(Box::new(into_http_val(error)))),
+            Ok(value) => Ok(result_payload::<T>(into_http_val(value))),
+            Err(error) => Err(result_payload::<E>(into_http_val(error))),
         }))
     }
 }
@@ -104,9 +106,14 @@ where
             return Err(shape("result"));
         };
         match result {
-            Ok(Some(value)) => try_from_http_val(*value).map(Ok),
-            Err(Some(value)) => try_from_http_val(*value).map(Err),
-            _ => Err(shape("result payload")),
+            Ok(value) => {
+                try_from_http_val(value.map_or_else(|| Val::Tuple(Vec::new()), |value| *value))
+                    .map(Ok)
+            }
+            Err(value) => {
+                try_from_http_val(value.map_or_else(|| Val::Tuple(Vec::new()), |value| *value))
+                    .map(Err)
+            }
         }
     }
 }

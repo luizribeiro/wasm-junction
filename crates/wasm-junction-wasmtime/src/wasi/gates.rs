@@ -1,3 +1,5 @@
+use std::any::TypeId;
+
 use wasm_junction_core::{
     CallError, CallErrorKind, ChannelDirection, EngineEvent, InvocationId,
     Resource as JunctionResource, ResourceOwnership, Val, Vals, validate_resource_for_invocation,
@@ -36,6 +38,10 @@ trait WitResource: 'static {
 
 fn shape(expected: &str) -> CallError {
     CallError::trap(format!("expected {expected}"))
+}
+
+pub(super) fn result_payload<T: 'static>(value: Val) -> Option<Box<Val>> {
+    (TypeId::of::<T>() != TypeId::of::<()>()).then(|| Box::new(value))
 }
 
 fn scope(value: Val, invocation: InvocationId) -> Val {
@@ -879,10 +885,11 @@ impl TryFrom<WasiVal> for StreamError {
 impl<T> From<Result<T, StreamError>> for WasiVal
 where
     WasiVal: From<T>,
+    T: 'static,
 {
     fn from(value: Result<T, StreamError>) -> Self {
         Self(Val::Result(match value {
-            Ok(value) => Ok(Some(Box::new(into_val(value)))),
+            Ok(value) => Ok(result_payload::<T>(into_val(value))),
             Err(error) => Err(Some(Box::new(into_val::<StreamError>(error)))),
         }))
     }
@@ -974,10 +981,12 @@ where
 fn p3_result_value<T, E>(result: Result<T, E>) -> Val
 where
     WasiVal: From<T> + From<E>,
+    T: 'static,
+    E: 'static,
 {
     Val::Result(match result {
-        Ok(value) => Ok(Some(Box::new(into_val(value)))),
-        Err(error) => Err(Some(Box::new(into_val(error)))),
+        Ok(value) => Ok(result_payload::<T>(into_val(value))),
+        Err(error) => Err(result_payload::<E>(into_val(error))),
     })
 }
 

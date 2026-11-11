@@ -6,7 +6,7 @@ use wasmtime_wasi::p2::bindings::filesystem::types::{
 };
 
 use super::{
-    WasiVal, WitResource, finish_unit, into_val, open_channel, shape, try_from_val,
+    WasiVal, WitResource, finish_unit, into_val, open_channel, result_payload, shape, try_from_val,
     validate_error_borrow, validate_owned,
 };
 use wasm_junction_core::{
@@ -248,10 +248,11 @@ impl TryFrom<WasiVal> for MetadataHashValue {
 impl<T> From<Result<T, ErrorCode>> for WasiVal
 where
     WasiVal: From<T>,
+    T: 'static,
 {
     fn from(result: Result<T, ErrorCode>) -> Self {
         Self(Val::Result(match result {
-            Ok(value) => Ok(Some(Box::new(into_val(value)))),
+            Ok(value) => Ok(result_payload::<T>(into_val(value))),
             Err(error) => Err(Some(Box::new(into_val::<ErrorCode>(error)))),
         }))
     }

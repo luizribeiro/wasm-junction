@@ -4,7 +4,7 @@ use wasmtime_wasi::p2::bindings::sockets::network::{
 use wasmtime_wasi::p2::bindings::sockets::tcp::ShutdownType;
 use wasmtime_wasi::p2::bindings::sockets::udp::{IncomingDatagram, OutgoingDatagram};
 
-use super::super::{WasiVal, into_val, shape, try_from_val};
+use super::super::{WasiVal, into_val, result_payload, shape, try_from_val};
 use wasm_junction_core::{CallError, Val};
 
 #[cfg(feature = "wasi-p3")]
@@ -350,10 +350,11 @@ list_value!(OutgoingDatagram);
 impl<T> From<Result<T, ErrorCode>> for WasiVal
 where
     WasiVal: From<T>,
+    T: 'static,
 {
     fn from(result: Result<T, ErrorCode>) -> Self {
         Self(Val::Result(match result {
-            Ok(value) => Ok(Some(Box::new(into_val(value)))),
+            Ok(value) => Ok(result_payload::<T>(into_val(value))),
             Err(error) => Err(Some(Box::new(into_val::<ErrorCode>(error)))),
         }))
     }

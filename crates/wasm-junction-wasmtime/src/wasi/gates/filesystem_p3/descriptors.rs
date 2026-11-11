@@ -9,8 +9,8 @@ use wasmtime_wasi::p3::filesystem::FilesystemResult;
 
 use super::{
     CallError, DESCRIPTOR, Descriptor, INTERFACE, RealConcurrent, Val, Vals, convert_trappable,
-    finish, finish_p3_error, into_val, resource_from_val, resource_to_val, scope_values, shape,
-    trampoline, try_from_val,
+    finish, finish_p3_error, into_val, resource_from_val, resource_to_val, result_payload,
+    scope_values, shape, trampoline, try_from_val,
 };
 use crate::engine::StoreData;
 use crate::wasi::gates::codec::value_codec;
@@ -86,9 +86,10 @@ impl TryFrom<P3Val> for Resource<Descriptor> {
 fn result_value<T>(result: Result<T, ErrorCode>) -> Val
 where
     P3Val: From<T>,
+    T: 'static,
 {
     Val::Result(match result {
-        Ok(value) => Ok(Some(Box::new(into_p3_val(value)))),
+        Ok(value) => Ok(result_payload::<T>(into_p3_val(value))),
         Err(error) => Err(Some(Box::new(into_p3_val::<ErrorCode>(error)))),
     })
 }
