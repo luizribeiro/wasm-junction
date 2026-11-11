@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
-use crate::{CallError, CompiledComponent, FromVal, HostBound, ToVal, TypeError, Val};
+use crate::{CallError, CompiledComponent, HostBound, TypeError, Val};
 
 static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -285,7 +285,7 @@ pub struct InputStream<T = u8> {
     decoder: ItemDecoder<T>,
 }
 
-impl<T: FromVal + 'static> InputStream<T> {
+impl<T: TryFrom<Val, Error = TypeError> + 'static> InputStream<T> {
     /// Claims the single reader for an opaque stream handle.
     ///
     /// # Errors
@@ -293,7 +293,7 @@ impl<T: FromVal + 'static> InputStream<T> {
     /// Returns an error if another reader already claimed the stream.
     pub fn from_handle(handle: StreamHandle) -> Result<Self, StreamError> {
         Self::with_decoder(handle, |value| {
-            T::from_val(value).map_err(|error| StreamError::shape(error.to_string()))
+            T::try_from(value).map_err(|error| StreamError::shape(error.to_string()))
         })
     }
 }
@@ -593,13 +593,13 @@ impl<T> Drop for OutputStreamWriter<T> {
     }
 }
 
-impl<T: ToVal + HostBound + 'static> From<OutputStream<T>> for StreamHandle {
+impl<T: Into<Val> + HostBound + 'static> From<OutputStream<T>> for StreamHandle {
     fn from(stream: OutputStream<T>) -> Self {
-        stream.__into_handle_with(|item| Ok(item.to_val()))
+        stream.__into_handle_with(|item| Ok(item.into()))
     }
 }
 
-impl<T: ToVal + HostBound + 'static> From<OutputStream<T>> for Val {
+impl<T: Into<Val> + HostBound + 'static> From<OutputStream<T>> for Val {
     fn from(stream: OutputStream<T>) -> Self {
         Self::Stream(stream.into())
     }
