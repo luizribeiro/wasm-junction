@@ -1632,6 +1632,9 @@ impl fmt::Debug for AppBuilder {
 
 impl AppBuilder {
     /// Selects the engine used to compile subsequently loaded components.
+    ///
+    /// This method is not part of the public API and may change in any release.
+    #[doc(hidden)]
     #[must_use]
     pub fn engine(mut self, engine: impl Engine + 'static) -> Self {
         self.engine = Some(Arc::new(engine));

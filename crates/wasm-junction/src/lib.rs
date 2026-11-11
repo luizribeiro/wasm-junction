@@ -33,6 +33,17 @@ pub mod __private {
     pub use wasm_junction_core::ResourceTable;
 }
 
+/// Internal contracts between the facade and its selected engine.
+///
+/// This module is not part of the public API and may change in any release.
+#[doc(hidden)]
+pub mod __engine {
+    pub use wasm_junction_core::{
+        CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget, InvocationContext,
+        WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME,
+    };
+}
+
 #[cfg(feature = "wasi")]
 pub mod wasi;
 
