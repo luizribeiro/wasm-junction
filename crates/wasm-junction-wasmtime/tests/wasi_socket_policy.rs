@@ -73,7 +73,7 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
         })
         .build()
         .unwrap();
-    app.configure("socket-policy", WasiSettings::new().sockets(true))
+    app.configure_wasi("socket-policy", WasiSettings::new().sockets(true))
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

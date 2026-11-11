@@ -1,4 +1,4 @@
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::fmt::{self, Display};
@@ -138,39 +138,55 @@ impl App {
     /// Configures one component with a setting selected by its concrete type.
     ///
     /// The setting may be configured before or after the component is loaded. Reconfiguring the
-    /// same type replaces its value for the component's next invocation. App-defined setting
-    /// types never fail to configure.
+    /// same type replaces its value for the component's next invocation. Configuration never
+    /// fails or checks whether an engine provider understands the setting.
+    ///
+    /// [`WasiSettings`] satisfies this method's generic bound and takes effect when a WASI provider
+    /// is registered. Prefer [`App::configure_wasi`] when the application should validate that
+    /// registration immediately.
     ///
     /// ```
-    /// # use wasm_junction::{App, ConfigureError};
-    /// # fn configure(app: &App) -> Result<(), ConfigureError> {
+    /// # use wasm_junction::App;
+    /// # fn configure(app: &App) {
     /// #[derive(Clone)]
     /// struct NotesSettings { notebook: String }
     ///
     /// app.configure(
     ///     "summarizer",
     ///     NotesSettings { notebook: "research".into() },
-    /// )?;
-    /// # Ok(())
+    /// );
     /// # }
     /// ```
-    ///
-    /// # Errors
-    ///
-    /// App-defined settings always return `Ok`. Reserved framework settings may be rejected.
-    pub fn configure<T>(&self, name: impl Into<String>, setting: T) -> Result<(), ConfigureError>
+    pub fn configure<T>(&self, name: impl Into<String>, setting: T)
     where
         T: Any + HostBound,
     {
-        if TypeId::of::<T>() == TypeId::of::<WasiSettings>() && !self.0.wasi_provider {
-            return Err(ConfigureError::ProviderNotRegistered {
-                provider: WASI_PROVIDER_NAME,
-            });
-        }
         lock_or_recover(&self.0.settings)
             .entry(name.into())
             .or_default()
             .insert(setting);
+    }
+
+    /// Configures a component's WebAssembly System Interface capabilities.
+    ///
+    /// The setting may be configured before or after the component is loaded. Reconfiguring it
+    /// replaces the value for the component's next invocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigureError::ProviderNotRegistered`] when the application was built without
+    /// the WASI provider.
+    pub fn configure_wasi(
+        &self,
+        name: impl Into<String>,
+        setting: WasiSettings,
+    ) -> Result<(), ConfigureError> {
+        if !self.0.wasi_provider {
+            return Err(ConfigureError::ProviderNotRegistered {
+                provider: WASI_PROVIDER_NAME,
+            });
+        }
+        self.configure(name, setting);
         Ok(())
     }
 

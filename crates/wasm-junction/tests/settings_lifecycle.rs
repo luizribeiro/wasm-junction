@@ -49,15 +49,15 @@ fn one_component_loaded_under_two_names_keeps_instances_separate() {
         .build()
         .unwrap();
     let notes = component();
-    app.configure("work", Label("work notes")).unwrap();
-    app.configure("home", Label("home notes")).unwrap();
+    app.configure("work", Label("work notes"));
+    app.configure("home", Label("home notes"));
 
     block_on(app.load("work", notes.clone())).unwrap();
     block_on(app.load("home", notes)).unwrap();
     assert_eq!(call(&app, "work"), [Val::from("work notes")]);
     assert_eq!(call(&app, "home"), [Val::from("home notes")]);
 
-    app.configure("work", Label("updated work notes")).unwrap();
+    app.configure("work", Label("updated work notes"));
     assert_eq!(call(&app, "work"), [Val::from("updated work notes")]);
     assert_eq!(call(&app, "home"), [Val::from("home notes")]);
 
@@ -74,7 +74,7 @@ fn reloads_keep_settings_and_unloads_clear_them() {
         .unwrap();
     let reusable = component();
     for (name, label) in [("alpha", "A"), ("beta", "B")] {
-        app.configure(name, Label(label)).unwrap();
+        app.configure(name, Label(label));
         block_on(app.load(name, reusable.clone())).unwrap();
     }
 

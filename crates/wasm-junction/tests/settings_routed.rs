@@ -132,8 +132,8 @@ fn routed_components_use_their_own_settings() {
         .middleware(events.clone())
         .build()
         .unwrap();
-    app.configure("caller", Label("A")).unwrap();
-    app.configure("callee", Label("B")).unwrap();
+    app.configure("caller", Label("A"));
+    app.configure("callee", Label("B"));
     block_on(app.load_all([
         ("caller", component("caller-component")),
         ("callee", component("target-component")),
@@ -176,7 +176,7 @@ fn within_uses_the_reached_components_settings() {
         .build()
         .unwrap();
     for (name, label) in [("within-caller", "A"), ("callee", "B")] {
-        app.configure(name, Label(label)).unwrap();
+        app.configure(name, Label(label));
         block_on(app.load(name, component("target-component"))).unwrap();
     }
     *host.nested.lock().unwrap() = Some(app.get::<Target>("callee").unwrap());

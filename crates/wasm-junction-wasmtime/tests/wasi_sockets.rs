@@ -29,7 +29,7 @@ fn load(settings: WasiSettings) -> App {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    app.configure("sockets", settings).unwrap();
+    app.configure_wasi("sockets", settings).unwrap();
     block_on(app.load("sockets", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
 }
@@ -167,7 +167,7 @@ fn tcp_and_udp_streams_open_and_close_invocation_channels() {
         })
         .build()
         .unwrap();
-    app.configure("channels", WasiSettings::new().sockets(true))
+    app.configure_wasi("channels", WasiSettings::new().sockets(true))
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

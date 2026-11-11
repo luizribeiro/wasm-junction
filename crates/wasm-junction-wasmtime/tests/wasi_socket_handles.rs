@@ -81,7 +81,7 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
         })
         .build()
         .unwrap();
-    app.configure("handles", WasiSettings::new().sockets(true))
+    app.configure_wasi("handles", WasiSettings::new().sockets(true))
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -49,9 +49,16 @@ fn engine_and_builder_transform_are_accepted() {
 fn wasi_settings_require_the_wasi_provider() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
 
+    let error = app
+        .configure_wasi("guest", WasiSettings::new().env("TOKEN", "secret"))
+        .unwrap_err();
     assert_eq!(
-        app.configure("guest", WasiSettings::new().env("TOKEN", "secret")),
-        Err(ConfigureError::ProviderNotRegistered { provider: "WASI" })
+        error,
+        ConfigureError::ProviderNotRegistered { provider: "WASI" }
+    );
+    assert_eq!(
+        error.to_string(),
+        "WASI settings require its provider to be registered"
     );
 }
 
@@ -146,6 +153,22 @@ fn outgoing_http_provider_is_supported_by_wasmtime() {
     App::builder()
         .provide(wasm_junction::wasi::http::provider())
         .build()
+        .unwrap();
+}
+
+#[cfg(all(
+    feature = "wasi-http",
+    feature = "wasmtime",
+    not(target_family = "wasm")
+))]
+#[test]
+fn outgoing_http_provider_accepts_wasi_settings() {
+    let app = App::builder()
+        .provide(wasm_junction::wasi::http::provider())
+        .build()
+        .unwrap();
+
+    app.configure_wasi("http-client", WasiSettings::new().network(true))
         .unwrap();
 }
 

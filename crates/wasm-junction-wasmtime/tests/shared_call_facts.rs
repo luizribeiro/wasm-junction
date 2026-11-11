@@ -136,12 +136,12 @@ fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, ag
         .middleware(policy)
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "notes-tools",
         wasm_junction::WasiSettings::new().preopen(&notes.0, "/notes", Access::ReadOnly),
     )
     .unwrap();
-    app.configure("agent", wasm_junction::WasiSettings::new().network(true))
+    app.configure_wasi("agent", wasm_junction::WasiSettings::new().network(true))
         .unwrap();
     block_on(app.load_all([
         (

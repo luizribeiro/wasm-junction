@@ -304,8 +304,7 @@ pub async fn run_default() -> Result<Fixture, FixtureError> {
 async fn check_fixture(fixture: Fixture) -> Result<Fixture, FixtureError> {
     fixture
         .app
-        .configure("summarizer", ComponentSettings("summarizer"))
-        .map_err(FixtureError::source)?;
+        .configure("summarizer", ComponentSettings("summarizer"));
     let handle = fixture
         .app
         .get::<summarizer::Summarizer>("summarizer")
@@ -345,14 +344,10 @@ async fn check_fixture(fixture: Fixture) -> Result<Fixture, FixtureError> {
 /// Returns [`FixtureError`] if setup, invocation, output, caller, or tracing differs.
 pub async fn run_routed(engine: impl Engine + 'static) -> Result<RoutedFixture, FixtureError> {
     let fixture = RoutedFixture::new(engine).await?;
+    fixture.app.configure("writer", ComponentSettings("writer"));
     fixture
         .app
-        .configure("writer", ComponentSettings("writer"))
-        .map_err(FixtureError::source)?;
-    fixture
-        .app
-        .configure("translator", ComponentSettings("translator"))
-        .map_err(FixtureError::source)?;
+        .configure("translator", ComponentSettings("translator"));
     for (function, expected) in [
         (
             "write",

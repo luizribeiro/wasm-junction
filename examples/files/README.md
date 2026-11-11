@@ -8,7 +8,7 @@ on a path or file already present on the machine.
 The application registers WASI explicitly and configures both directories per component:
 
 ```rust
-app.configure(
+app.configure_wasi(
     "files",
     WasiSettings::new()
         .preopen(allowed, "/allowed", Access::ReadOnly)

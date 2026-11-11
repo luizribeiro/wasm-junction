@@ -107,7 +107,7 @@ fn preopens_default_empty_and_live_configuration_is_readable() {
         .unwrap();
     assert_eq!(empty, [Val::List(Vec::new())]);
 
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
     )
@@ -136,7 +136,7 @@ fn preopens_default_empty_and_live_configuration_is_readable() {
 fn read_only_preopen_refuses_std_writes() {
     let directory = TestDirectory::new("filesystem-read-only");
     let (app, runtime) = app();
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
     )
@@ -162,7 +162,7 @@ fn read_only_preopen_refuses_std_writes() {
 fn middleware_refusal_becomes_permission_denied() {
     let directory = TestDirectory::new("filesystem-refusal");
     let (app, runtime) = observed_app(true, Arc::new(Mutex::new(Vec::new())));
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
     )
@@ -189,7 +189,7 @@ fn descriptor_calls_carry_guest_paths_in_descriptor_order() {
     let peer = TestDirectory::new("filesystem-context-peer");
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (app, runtime) = observed_app(false, seen.clone());
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new()
             .preopen(&directory.0, "/data", Access::ReadWrite)
@@ -238,7 +238,7 @@ fn derived_descriptors_carry_their_lexical_guest_paths() {
     std::fs::write(directory.0.join("private/nested/diary.md"), "private").unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (app, runtime) = observed_app(false, seen.clone());
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
     )
@@ -344,7 +344,7 @@ fn filesystem_streams_open_and_close_invocation_channels() {
         })
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new().preopen(&directory.0, "/data", Access::ReadWrite),
     )
@@ -442,7 +442,7 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
         })
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
     )

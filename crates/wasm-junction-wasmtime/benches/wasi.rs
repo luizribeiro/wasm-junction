@@ -98,7 +98,7 @@ fn main() {
             .provide(wasm_junction::wasi::provider())
             .build()
             .unwrap();
-        app.configure("wasi", WasiSettings::new().env("GREETING", "hello"))
+        app.configure_wasi("wasi", WasiSettings::new().env("GREETING", "hello"))
             .unwrap();
         app.load(
             "wasi",

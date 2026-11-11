@@ -453,7 +453,7 @@ fn component_settings_are_type_indexed_per_name_and_replace_live() {
         .provide(Provided::new(CLOCK, UnusedProvider))
         .build()
         .unwrap();
-    app.configure("alpha", NotesSettings("research")).unwrap();
+    app.configure("alpha", NotesSettings("research"));
     for name in ["alpha", "beta"] {
         block_on(app.load(name, component(name))).unwrap();
     }
@@ -463,13 +463,13 @@ fn component_settings_are_type_indexed_per_name_and_replace_live() {
         block_on(caller.get::<Summaries>("alpha").unwrap().summarize("daily")).unwrap()
     });
     gate.barrier.wait();
-    app.configure("alpha", NotesSettings("drafts")).unwrap();
+    app.configure("alpha", NotesSettings("drafts"));
     gate.barrier.wait();
     in_flight.join().unwrap();
 
     block_on(app.get::<Summaries>("alpha").unwrap().summarize("daily")).unwrap();
     block_on(app.get::<Summaries>("beta").unwrap().summarize("daily")).unwrap();
-    app.configure("beta", NotesSettings("archive")).unwrap();
+    app.configure("beta", NotesSettings("archive"));
     block_on(app.get::<Summaries>("beta").unwrap().summarize("daily")).unwrap();
 
     assert_eq!(

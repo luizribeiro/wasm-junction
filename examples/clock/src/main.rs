@@ -20,7 +20,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .middleware(Trace)
         .middleware(FixedClock)
         .build()?;
-    app.configure(
+    app.configure_wasi(
         "clock",
         WasiSettings::new().env("GREETING", "Hello from WASI"),
     )?;

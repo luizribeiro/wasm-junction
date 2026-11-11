@@ -964,7 +964,7 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     ));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("note.txt"), b"note").unwrap();
-    app.configure(
+    app.configure_wasi(
         "coverage",
         WasiSettings::new()
             .preopen(&directory, "/data", Access::ReadWrite)

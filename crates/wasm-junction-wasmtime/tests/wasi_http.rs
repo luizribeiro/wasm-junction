@@ -49,7 +49,7 @@ fn load(middleware: impl Middleware + 'static, network: bool) -> App {
         .middleware(middleware)
         .build()
         .unwrap();
-    app.configure("http", WasiSettings::new().network(network))
+    app.configure_wasi("http", WasiSettings::new().network(network))
         .unwrap();
     block_on(app.load("http", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app

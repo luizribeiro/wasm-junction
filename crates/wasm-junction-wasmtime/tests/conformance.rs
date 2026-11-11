@@ -583,7 +583,7 @@ fn wasi_settings_are_isolated_empty_by_default_and_live() {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "first",
         WasiSettings::new().env("GREETING", "one").arg("alpha"),
     )
@@ -604,13 +604,35 @@ fn wasi_settings_are_isolated_empty_by_default_and_live() {
         [Val::List(vec![Val::from("alpha")])]
     );
 
-    app.configure("first", WasiSettings::new().env("GREETING", "two"))
+    app.configure_wasi("first", WasiSettings::new().env("GREETING", "two"))
         .unwrap();
     assert_eq!(
         read("first"),
         [Val::Option(Some(Box::new(Val::from("two"))))]
     );
     assert_eq!(read("second"), [Val::Option(None)]);
+}
+
+#[test]
+#[cfg(feature = "wasi")]
+fn generic_configuration_applies_wasi_settings_when_the_provider_is_registered() {
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .provide(wasm_junction::wasi::provider())
+        .build()
+        .unwrap();
+    app.configure(
+        "generic",
+        WasiSettings::new().env("GREETING", "configured generically"),
+    );
+    block_on(app.load("generic", Component::from_bytes(WASI_COMPONENT).unwrap())).unwrap();
+
+    assert_eq!(
+        block_on(app.call("generic", ENVIRONMENT, "read", vec![Val::from("GREETING")],)).unwrap(),
+        [Val::Option(Some(Box::new(Val::from(
+            "configured generically"
+        ))))]
+    );
 }
 
 #[test]
@@ -623,7 +645,7 @@ fn environment_gate_traces_refuses_and_rewrites() {
         .middleware(EnvironmentBehavior(calls.clone()))
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "wasi",
         WasiSettings::new().env("GREETING", "hello from WASI"),
     )

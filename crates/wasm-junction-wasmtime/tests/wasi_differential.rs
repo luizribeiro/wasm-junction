@@ -365,7 +365,7 @@ fn gated_and_plain_wasi_match_for_standard_interfaces() {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "gated",
         WasiSettings::new().env("GREETING", "hello").arg("alpha"),
     )
@@ -400,7 +400,7 @@ fn gated_and_plain_filesystems_match_on_temporary_directories() {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "gated-files",
         WasiSettings::new().preopen(&gated_dir, "/data", Access::ReadWrite),
     )
@@ -439,7 +439,7 @@ fn gated_and_plain_tcp_and_udp_sockets_match() {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    app.configure("gated-sockets", WasiSettings::new().sockets(true))
+    app.configure_wasi("gated-sockets", WasiSettings::new().sockets(true))
         .unwrap();
     runtime
         .block_on(app.load(
@@ -474,7 +474,7 @@ fn gated_and_plain_wasi_match_for_preview_3_interfaces() {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "gated-p3",
         WasiSettings::new().env("GREETING", "hello").arg("alpha"),
     )
@@ -510,7 +510,7 @@ fn gated_and_plain_preview_2_outgoing_http_match() {
         .provide(wasm_junction::wasi::http::provider())
         .build()
         .unwrap();
-    app.configure("gated-http-p2", WasiSettings::new().network(true))
+    app.configure_wasi("gated-http-p2", WasiSettings::new().network(true))
         .unwrap();
     runtime
         .block_on(app.load(
@@ -552,7 +552,7 @@ fn gated_and_plain_outgoing_http_match() {
         .provide(wasm_junction::wasi::http::provider())
         .build()
         .unwrap();
-    app.configure("gated-http", WasiSettings::new().network(true))
+    app.configure_wasi("gated-http", WasiSettings::new().network(true))
         .unwrap();
     runtime
         .block_on(app.load(

@@ -71,11 +71,11 @@ async fn repl(
             .middleware(middleware),
     )
     .build()?;
-    app.configure(
+    app.configure_wasi(
         "agent",
         settings.wasi(policy.environment("agent"))?.network(true),
     )?;
-    app.configure(
+    app.configure_wasi(
         "notes-tools",
         settings.wasi(policy.environment("notes-tools"))?.preopen(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("notes"),
@@ -83,13 +83,13 @@ async fn repl(
             Access::ReadWrite,
         ),
     )?;
-    app.configure(
+    app.configure_wasi(
         "web-tools",
         settings
             .wasi(policy.environment("web-tools"))?
             .network(true),
     )?;
-    app.configure(
+    app.configure_wasi(
         "weather-tools",
         weather_wasi(settings.wasi(policy.environment("weather-tools"))?),
     )?;

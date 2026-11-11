@@ -53,7 +53,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .middleware(Trace)
         .middleware(PreopenPolicy::deny("/blocked"))
         .build()?;
-    app.configure(
+    app.configure_wasi(
         "files",
         WasiSettings::new()
             .preopen(files.directory("allowed"), "/allowed", Access::ReadOnly)

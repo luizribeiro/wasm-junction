@@ -100,7 +100,7 @@ fn p3_app(middleware: impl Middleware + 'static) -> App {
         .middleware(middleware)
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "p3",
         wasm_junction::WasiSettings::new()
             .env("GREETING", "hello")
@@ -150,7 +150,7 @@ fn filesystem_app(middleware: impl Middleware + 'static, directory: &TestDirecto
         .middleware(middleware)
         .build()
         .unwrap();
-    app.configure(
+    app.configure_wasi(
         "p3",
         wasm_junction::WasiSettings::new().preopen(&directory.0, "/data", Access::ReadWrite),
     )
@@ -167,7 +167,7 @@ fn sockets_app(middleware: impl Middleware + 'static) -> App {
         .middleware(middleware)
         .build()
         .unwrap();
-    app.configure("p3", wasm_junction::WasiSettings::new().sockets(true))
+    app.configure_wasi("p3", wasm_junction::WasiSettings::new().sockets(true))
         .unwrap();
     block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
@@ -895,7 +895,7 @@ fn preview_3_environment_and_arguments_match_preview_2() {
         .build()
         .unwrap();
     for component in ["p2", "p3"] {
-        app.configure(
+        app.configure_wasi(
             component,
             wasm_junction::WasiSettings::new()
                 .env("GREETING", "hello")
