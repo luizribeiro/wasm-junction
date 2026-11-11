@@ -1109,7 +1109,7 @@ impl Handle {
     /// Returns a copy with one value attached to its calls.
     #[doc(hidden)]
     #[must_use]
-    pub fn with<T: Any + HostBound>(&self, value: T) -> Self {
+    pub fn with<T: Any + Clone + HostBound>(&self, value: T) -> Self {
         let mut extensions = self.context.extensions().clone();
         extensions.insert(value);
         Self {

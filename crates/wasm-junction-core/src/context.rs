@@ -5,27 +5,88 @@ use std::sync::Arc;
 
 use crate::{InvocationId, WasiSettings, future::HostBound};
 
-#[cfg(not(target_arch = "wasm32"))]
-type ExtensionValue = dyn Any + Send + Sync;
-#[cfg(target_arch = "wasm32")]
-type ExtensionValue = dyn Any;
+trait ExtensionValue: Any + HostBound {
+    fn clone_box(&self) -> Box<dyn ExtensionValue>;
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+}
+
+impl Clone for Box<dyn ExtensionValue> {
+    fn clone(&self) -> Self {
+        self.as_ref().clone_box()
+    }
+}
+
+impl<T: Any + Clone + HostBound> ExtensionValue for T {
+    fn clone_box(&self) -> Box<dyn ExtensionValue> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+}
 
 /// Type-indexed data attached to one call.
+///
+/// Clones share their type map until either copy is mutated. Mutation then clones each stored
+/// value, so independently modified calls never observe one another's changes.
 #[derive(Clone, Default)]
 pub struct Extensions {
-    values: HashMap<TypeId, Arc<ExtensionValue>>,
+    values: Arc<HashMap<TypeId, Box<dyn ExtensionValue>>>,
 }
 
 impl Extensions {
     /// Attaches `value`, replacing the existing value of the same type.
-    pub fn insert<T: Any + HostBound>(&mut self, value: T) {
-        self.values.insert(TypeId::of::<T>(), Arc::new(value));
+    pub fn insert<T: Any + Clone + HostBound>(&mut self, value: T) -> Option<T> {
+        Arc::make_mut(&mut self.values)
+            .insert(TypeId::of::<T>(), Box::new(value))
+            .and_then(|previous| previous.into_any().downcast().ok())
+            .map(|previous| *previous)
     }
 
     /// Returns the attached value of type `T`, if that type is present.
     #[must_use]
     pub fn get<T: Any + HostBound>(&self) -> Option<&T> {
-        self.values.get(&TypeId::of::<T>())?.downcast_ref()
+        self.values
+            .get(&TypeId::of::<T>())?
+            .as_ref()
+            .as_any()
+            .downcast_ref()
+    }
+
+    /// Returns the attached value of type `T` mutably, if that type is present.
+    pub fn get_mut<T: Any + HostBound>(&mut self) -> Option<&mut T> {
+        Arc::make_mut(&mut self.values)
+            .get_mut(&TypeId::of::<T>())?
+            .as_mut()
+            .as_any_mut()
+            .downcast_mut()
+    }
+
+    /// Removes and returns the attached value of type `T`, if that type is present.
+    pub fn remove<T: Any + HostBound>(&mut self) -> Option<T> {
+        Arc::make_mut(&mut self.values)
+            .remove(&TypeId::of::<T>())?
+            .into_any()
+            .downcast()
+            .ok()
+            .map(|value| *value)
+    }
+
+    /// Returns whether a value of type `T` is attached.
+    #[must_use]
+    pub fn contains<T: Any + HostBound>(&self) -> bool {
+        self.values.contains_key(&TypeId::of::<T>())
     }
 }
 
@@ -50,7 +111,7 @@ pub struct InvocationContext {
 impl InvocationContext {
     /// Creates context with one attached value for cross-crate dispatcher tests.
     #[doc(hidden)]
-    pub fn with<T: Any + HostBound>(value: T) -> Self {
+    pub fn with<T: Any + Clone + HostBound>(value: T) -> Self {
         let mut extensions = Extensions::default();
         extensions.insert(value);
         Self {
@@ -143,11 +204,42 @@ impl InvocationContext {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{Extensions, InvocationContext};
     use crate::InvocationId;
 
+    #[derive(Clone)]
     struct Marker(u32);
+
+    struct CloneProbe(Arc<AtomicUsize>);
+
+    impl Clone for CloneProbe {
+        fn clone(&self) -> Self {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Self(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn extensions_replace_mutate_remove_and_report_presence() {
+        let mut extensions = Extensions::default();
+        assert_eq!(extensions.insert(Marker(7)).map(|marker| marker.0), None);
+        assert!(extensions.contains::<Marker>());
+        assert_eq!(
+            extensions.insert(Marker(11)).map(|marker| marker.0),
+            Some(7)
+        );
+        extensions.get_mut::<Marker>().unwrap().0 = 13;
+
+        let cloned = extensions.clone();
+        assert_eq!(
+            extensions.remove::<Marker>().map(|marker| marker.0),
+            Some(13)
+        );
+        assert!(!extensions.contains::<Marker>());
+        assert_eq!(cloned.get::<Marker>().map(|marker| marker.0), Some(13));
+    }
 
     #[test]
     fn attached_data_is_retrieved_by_type() {
@@ -184,5 +276,18 @@ mod tests {
         extensions.insert(Arc::new(Marker(7)));
         assert_eq!(extensions.get::<Arc<Marker>>().unwrap().0, 7);
         assert_eq!(clone.get::<Arc<Marker>>().unwrap().0, 42);
+    }
+
+    #[test]
+    fn cloning_extensions_copies_values_only_on_mutation() {
+        let clones = Arc::new(AtomicUsize::new(0));
+        let mut extensions = Extensions::default();
+        extensions.insert(CloneProbe(clones.clone()));
+
+        let mut clone = extensions.clone();
+        assert_eq!(clones.load(Ordering::Relaxed), 0);
+        let _ = clone.get_mut::<CloneProbe>();
+
+        assert_eq!(clones.load(Ordering::Relaxed), 1);
     }
 }

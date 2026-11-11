@@ -88,7 +88,9 @@ pub const DISPATCH_RUNNER: &str = "example:dispatch/runner@0.1.0";
 /// The interface exported by the guest-trap fixture.
 pub const TRAP_PROBE: &str = "example:traps/probe@0.1.0";
 
+#[derive(Clone, Copy)]
 pub(crate) struct SessionId(pub u32);
+#[derive(Clone, Copy)]
 pub(crate) struct TranslatorHop;
 
 /// Returns the notes-summary fixture component.

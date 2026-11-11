@@ -387,6 +387,7 @@ impl Call {
     /// ```
     /// use wasm_junction::{Call, CallError, Middleware, Next, Vals};
     ///
+    /// #[derive(Clone)]
     /// struct SessionId(u64);
     /// struct AttachSession;
     ///

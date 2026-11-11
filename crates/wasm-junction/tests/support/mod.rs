@@ -70,9 +70,11 @@ pub const STREAM_BINDGEN_HOST: &str = "test:bindgen-streams/host@1.0.0";
 pub const STREAM_BINDGEN_GUEST: &str = "test:bindgen-streams/guest@1.0.0";
 
 /// Per-invocation data checked by the context propagation fixture.
+#[derive(Clone, Copy)]
 pub struct ContextMarker(pub u32);
 
 /// Data attached by middleware in context propagation tests.
+#[derive(Clone, Copy)]
 pub struct MiddlewareMarker(pub u32);
 
 /// Builds a real component from inline WIT and a matching dummy core module.

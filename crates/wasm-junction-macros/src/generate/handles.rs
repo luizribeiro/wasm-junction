@@ -25,7 +25,7 @@ impl Generator<'_> {
             impl #handle {
                 /// Returns a copy whose calls carry `value` as per-call data.
                 #[must_use]
-                pub fn with<T: ::std::any::Any + ::wasm_junction::HostBound>(
+                pub fn with<T: ::std::any::Any + ::std::clone::Clone + ::wasm_junction::HostBound>(
                     &self,
                     value: T,
                 ) -> Self {

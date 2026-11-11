@@ -17,6 +17,7 @@ const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/audit.wasm"))
 
 type Output = Arc<dyn Fn(String) + Send + Sync>;
 
+#[derive(Clone, Copy)]
 struct RequestId(u64);
 
 struct Session {

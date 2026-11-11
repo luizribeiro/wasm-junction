@@ -17,6 +17,7 @@ fn test_context_names_a_component_and_starts_empty() {
 
 #[test]
 fn test_context_carries_attached_data() {
+    #[derive(Clone, Copy)]
     struct SessionId(u32);
 
     let context = CallContext::for_test("writer").with(SessionId(42));

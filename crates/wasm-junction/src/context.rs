@@ -30,7 +30,7 @@ impl CallContext {
 
     /// Returns this test context with one attached value.
     #[must_use]
-    pub fn with<T: Any + HostBound>(mut self, value: T) -> Self {
+    pub fn with<T: Any + Clone + HostBound>(mut self, value: T) -> Self {
         let mut extensions = self.invocation.extensions().clone();
         extensions.insert(value);
         self.invocation = self.invocation.with_extensions(extensions);
@@ -55,6 +55,7 @@ impl CallContext {
     /// use wasm_junction::CallContext;
     ///
     /// #[derive(Debug, PartialEq)]
+    /// #[derive(Clone)]
     /// struct SessionId(u64);
     ///
     /// let context = CallContext::for_test("writer").with(SessionId(42));
