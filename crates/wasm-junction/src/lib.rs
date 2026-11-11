@@ -112,8 +112,8 @@ pub use provider::Provided;
 pub use wasm_junction_core::{
     BoxFuture, CallError, CallErrorKind, ChannelDirection, EngineError, Extensions, FutureHandle,
     GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId, MaybeSend, OutputStream,
-    OutputStreamWriter, Resource, ResourceOwnership, StreamError, StreamHandle, TrapCode,
-    TypeError, Val, Vals, interfaces_compatible,
+    OutputStreamWriter, Resource, ResourceOwnership, Signature, StreamError, StreamHandle,
+    TrapCode, TypeError, Val, ValType, Vals, interfaces_compatible,
 };
 /// Generates bindings for every interface in a local WIT package.
 ///

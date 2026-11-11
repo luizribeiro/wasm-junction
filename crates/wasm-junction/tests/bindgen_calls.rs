@@ -102,6 +102,21 @@ fn typed_views_round_trip_arguments_and_results() {
 }
 
 #[test]
+fn generated_views_expose_named_signatures() {
+    let signature = notes::Read::signature();
+    assert_eq!(signature.interface(), notes::INTERFACE);
+    assert_eq!(signature.function(), "read");
+    assert_eq!(signature.params()[0].0.as_ref(), "name");
+    assert_eq!(signature.params()[0].1, wasm_junction::ValType::String);
+    assert!(matches!(
+        signature.result(),
+        Some(wasm_junction::ValType::Result { .. })
+    ));
+    assert!(!signature.is_async());
+    assert!(notes::Search::signature().is_async());
+}
+
+#[test]
 fn arc_hosts_forward_plain_and_async_methods() {
     let host = Arc::new(Journal);
     let context = CallContext::for_test("summarizer");
