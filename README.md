@@ -5,6 +5,11 @@ components. It runs natively with Wasmtime and in Chromium, Firefox, and Safari 
 JSPI. The default engine is selected automatically: jco on `wasm32-unknown-unknown`, and Wasmtime
 on native targets. The project is early in development and its API is not yet stable.
 
+Nothing is linked to a component by default. Host providers and other loaded components are
+linked explicitly on `app.load(...)` with `.link(...)` and `.link_component(...)`. Awaiting the
+load returns a `Loaded` handle used for calls, relinking, reloads, and explicit unloads; dropping
+the handle does not unload the component. Middleware observes every call across every link.
+
 ## Examples
 
 - [`examples/assistant`](examples/assistant) assembles a chat model, notes, and web access from

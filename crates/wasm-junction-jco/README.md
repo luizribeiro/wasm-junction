@@ -1,8 +1,10 @@
 # wasm-junction-jco
 
 This crate runs WebAssembly components in browsers. It transpiles component bytes with jco at
-load time, connects every import to wasm-junction's dispatcher, and creates a fresh instance for
-each exported call.
+load time, connects each explicitly linked import to wasm-junction's dispatcher, and creates a
+fresh instance for each exported call. Missing and conflicting links are rejected before
+transpilation. The browser engine does not supply WASI, so components with WASI provider links are
+also rejected at load time.
 
 The engine requires JavaScript Promise Integration (JSPI), available in current Chromium and
 Firefox and in Safari 27 or newer. Generated modules are imported through Blob URLs, so a strict
