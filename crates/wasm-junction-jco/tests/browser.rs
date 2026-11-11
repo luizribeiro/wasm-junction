@@ -21,17 +21,19 @@ use wasm_junction::{
     InputStream, Middleware, Next, OutputStream, Provided, Provider, Resource, TrapCode, Val, Vals,
 };
 use wasm_junction_conformance::{
-    CYCLE_A, DECORATION, DISPATCH_PINGER, DISPATCH_RUNNER, Fixture, FixtureHost,
-    NAMED_VALUE_STREAM_PROBE, PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter,
-    ReloadHost, ResourceHost, RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER,
-    StreamHost, TRANSLATOR, TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component,
-    cycle_a_component, cycle_b_component, dispatch_component, named_value_stream_component,
-    reload_v1_component, reload_v2_component, resource_component, resource_stream_component,
-    run_default, run_reload, run_resource_refusal, run_resources, run_routed, run_streams,
-    sample_note, sample_summary, stream_component, translator_component, trap_component,
-    value_stream_component, writer_component,
+    CYCLE_A, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, NAMED_VALUE_STREAM_PROBE,
+    PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
+    RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR,
+    TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
+    cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
+    reload_v2_component, resource_component, resource_stream_component, run_default, run_reload,
+    run_resource_refusal, run_resources, run_routed, run_streams, sample_note, sample_summary,
+    stream_component, translator_component, trap_component, value_stream_component,
+    writer_component,
 };
 use wasm_junction_jco::JcoEngine;
+
+wasm_junction::bindgen!({ path: "../wasm-junction-conformance/dispatch-wit" });
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -633,7 +635,7 @@ async fn browser_dispatch_benchmark() {
 
     let app = App::builder()
         .engine(JcoEngine::new())
-        .provide(Provided::new(DISPATCH_PINGER, DispatchHost))
+        .provide(pinger::provider(DispatchHost))
         .build()
         .unwrap();
     app.load(
@@ -671,18 +673,9 @@ async fn browser_dispatch_benchmark() {
 
 struct DispatchHost;
 
-impl Provider for DispatchHost {
-    fn call<'a>(
-        &'a self,
-        _context: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            let [Val::U32(value)] = call.args.as_slice() else {
-                return Err(CallError::trap("ping expected one u32"));
-            };
-            Ok(vec![Val::U32(value + 1)])
-        })
+impl pinger::Host for DispatchHost {
+    fn ping(&self, _context: &CallContext, value: u32) -> Result<u32, CallError> {
+        Ok(value + 1)
     }
 }
 
