@@ -37,6 +37,18 @@ fn load(settings: WasiSettings) -> Loaded {
     component
 }
 
+fn assert_sockets_denied(app: &Loaded) {
+    let result = block_on(app.call(EXPORT, "sockets-denied", Vec::new())).unwrap();
+
+    assert_eq!(
+        result,
+        [Val::Tuple(vec![
+            Val::from("access-denied"),
+            Val::from("access-denied")
+        ])]
+    );
+}
+
 fn tcp_echo_server() -> (u16, JoinHandle<Vec<u8>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -65,29 +77,33 @@ fn udp_echo_server() -> (u16, JoinHandle<Vec<u8>>) {
 #[test]
 fn sockets_and_name_lookup_are_denied_by_default() {
     let app = load(WasiSettings::new());
-    let result = block_on(app.call(EXPORT, "sockets-denied", Vec::new())).unwrap();
-
-    assert_eq!(
-        result,
-        [Val::Tuple(vec![
-            Val::from("access-denied"),
-            Val::from("access-denied")
-        ])]
-    );
+    assert_sockets_denied(&app);
 }
 
 #[test]
 fn http_network_access_does_not_enable_raw_sockets() {
     let app = load(WasiSettings::new().network(true));
-    let result = block_on(app.call(EXPORT, "sockets-denied", Vec::new())).unwrap();
+    assert_sockets_denied(&app);
+}
 
-    assert_eq!(
-        result,
-        [Val::Tuple(vec![
-            Val::from("access-denied"),
-            Val::from("access-denied")
-        ])]
-    );
+#[test]
+#[cfg(feature = "wasi-http")]
+fn http_link_does_not_enable_raw_sockets() {
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let component = block_on(
+        app.load(
+            "http-without-sockets",
+            Component::from_bytes(COMPONENT).unwrap(),
+        )
+        .link(wasm_junction::wasi::provider())
+        .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
+
+    assert_sockets_denied(&component);
 }
 
 #[test]

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
-    App, Call, CallError, ChannelDirection, Component, Event, Loaded, Middleware, Next, Resource,
-    Val, Vals, WasiSettings,
+    App, Call, CallError, ChannelDirection, Component, Event, LifecycleError, Loaded, Middleware,
+    Next, Resource, Val, Vals, WasiSettings,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -46,6 +46,29 @@ fn load(middleware: impl Middleware + 'static, network: bool) -> Loaded {
     app.configure_wasi("http-p2", WasiSettings::new().network(network))
         .unwrap();
     component
+}
+
+#[test]
+fn http_imports_are_missing_without_the_http_provider() {
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let error = block_on(
+        app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider().sockets(true)),
+    )
+    .unwrap_err();
+    let LifecycleError::MissingImports(missing) = error else {
+        panic!("expected missing HTTP imports")
+    };
+    assert_eq!(
+        missing,
+        [
+            "wasi:http/outgoing-handler@0.2.12",
+            "wasi:http/types@0.2.12"
+        ]
+    );
 }
 
 fn request(app: &Loaded, authority: String, path: &str) -> Vals {
@@ -250,7 +273,7 @@ fn https_handshake_obeys_request_timeouts() {
 }
 
 #[test]
-fn refusal_and_disabled_network_return_http_request_denied() {
+fn middleware_refusal_returns_http_request_denied() {
     let denied = load(
         Policy {
             deny: true,
@@ -260,18 +283,6 @@ fn refusal_and_disabled_network_return_http_request_denied() {
     );
     assert_eq!(
         request(&denied, "127.0.0.1:9".into(), "/denied"),
-        [Val::from("denied")]
-    );
-
-    let disabled = load(
-        Policy {
-            deny: false,
-            seen: Arc::new(Mutex::new(None)),
-        },
-        false,
-    );
-    assert_eq!(
-        request(&disabled, "127.0.0.1:9".into(), "/disabled"),
         [Val::from("denied")]
     );
 }

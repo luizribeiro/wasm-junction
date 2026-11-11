@@ -155,9 +155,12 @@ pub mod http {
 
     /// Returns a link to the selected engine's WASI outgoing HTTP implementation.
     ///
-    /// Use this together with [`super::provider`] for components that import
-    /// `wasi:http/outgoing-handler@0.2.12` or, with the `wasi-p3` feature,
-    /// `wasi:http/client@0.3.0`. An engine without outgoing HTTP support returns
+    /// Linking this provider is the component's outgoing-network grant. Use it together with
+    /// [`super::provider`] for components that import `wasi:http/outgoing-handler@0.2.12` or, with
+    /// the `wasi-p3` feature, `wasi:http/client@0.3.0`. Without this link, loading a component that
+    /// imports `wasi:http` reports
+    /// [`LifecycleError::MissingImports`](crate::LifecycleError::MissingImports). An engine without
+    /// outgoing HTTP support returns
     /// [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink).
     ///
     /// Middleware sees `outgoing-handler.handle` and `client.send` arguments as the owned request

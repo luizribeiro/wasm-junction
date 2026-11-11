@@ -395,9 +395,19 @@ fn middleware_refusal_becomes_the_http_denied_error() {
 }
 
 #[test]
-fn disabled_network_becomes_the_http_denied_error() {
+fn http_link_grants_network_when_the_legacy_switch_is_false() {
+    let server = HttpServer::start(b"linked");
     let app = load(SendPolicy { deny: false }, false);
-    assert_eq!(request(&app), [Val::from("denied")]);
+
+    let result = block_on(app.call(
+        EXPORT,
+        "request",
+        vec![Val::from(server.authority()), Val::from("/linked")],
+    ))
+    .unwrap();
+
+    assert_eq!(result, [Val::from("200:linked")]);
+    assert!(server.finish().starts_with("POST /linked HTTP/1.1\r\n"));
 }
 
 #[derive(Clone, Copy)]
@@ -484,7 +494,10 @@ impl Middleware for ReuseTrailerFuture {
 #[test]
 fn trailer_future_cannot_be_reused_after_its_invocation() {
     let app = load(ReuseTrailerFuture(Mutex::new(None)), false);
-    assert_eq!(request(&app), [Val::from("denied")]);
+    assert!(matches!(
+        &request(&app)[..],
+        [Val::String(message)] if message.contains("ConnectionRefused")
+    ));
 
     let error = block_on(app.call(
         EXPORT,

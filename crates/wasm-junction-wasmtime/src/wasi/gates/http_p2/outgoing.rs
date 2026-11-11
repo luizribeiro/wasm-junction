@@ -4,7 +4,6 @@ use super::context::{apply as apply_context, read as request_context, value as c
     reason = "the outgoing gate shares the parent HTTP gate machinery"
 )]
 use super::*;
-use wasm_junction_core::WasiSettings;
 use wasmtime_wasi_http::p2::bindings::http::outgoing_handler;
 
 pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
@@ -69,15 +68,6 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             try_from_http_val(path)?,
                             try_from_http_val(headers)?,
                         );
-                        let enabled = store
-                            .data()
-                            .context
-                            .settings()
-                            .get::<WasiSettings>()
-                            .is_some_and(WasiSettings::network_enabled);
-                        if !enabled {
-                            return Err(CallError::refused("outgoing HTTP is disabled"));
-                        }
                         apply_context(store.data_mut(), &request, context.clone())
                             .map_err(|error| CallError::trap(error.to_string()))?;
                         let result = codec::convert_http(outgoing_handler::Host::handle(

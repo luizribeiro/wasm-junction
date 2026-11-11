@@ -595,7 +595,6 @@ fn add_response_consume(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> 
 }
 
 fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
-    use wasm_junction_core::WasiSettings;
     use wasmtime_wasi_http::p3::bindings::http::client::HostWithStore;
     use wasmtime_wasi_http::{WasiHttp, WasiHttpView};
 
@@ -635,17 +634,6 @@ fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         let authority = try_from_val(authority)?;
                         let path = try_from_val(path)?;
                         let headers = try_from_val(headers)?;
-                        let enabled = accessor.with(|mut access| {
-                            access
-                                .get()
-                                .context
-                                .settings()
-                                .get::<WasiSettings>()
-                                .is_some_and(WasiSettings::network_enabled)
-                        });
-                        if !enabled {
-                            return Err(CallError::refused("outgoing HTTP is disabled"));
-                        }
                         accessor
                             .with(|mut access| {
                                 apply_request_context(
