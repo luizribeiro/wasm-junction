@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
     App, Call, CallError, Component, LifecycleError, Loaded, Middleware, Next, Resource, Val, Vals,
-    WasiSettings,
 };
 use wasm_junction_wasmtime::WASI_HTTP_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -42,21 +41,18 @@ async fn connection_closes(server: &HttpServer) -> bool {
     .is_ok()
 }
 
-fn load(middleware: impl Middleware + 'static, network: bool) -> Loaded {
+fn load(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
-    let component = block_on(
+    block_on(
         app.load("http", Component::from_bytes(COMPONENT).unwrap())
             .link(wasm_junction::wasi::provider())
             .link(wasm_junction::wasi::http::provider()),
     )
-    .unwrap();
-    app.configure_wasi("http", WasiSettings::new().network(network))
-        .unwrap();
-    component
+    .unwrap()
 }
 
 fn request_with_options(
@@ -136,7 +132,7 @@ fn send_exposes_policy_context_and_applies_header_rewrites() {
     let server = HttpServer::start(b"server-body");
     let authority = server.authority();
     let seen = Arc::new(Mutex::new(None));
-    let app = load(RewriteHeader(seen.clone()), true);
+    let app = load(RewriteHeader(seen.clone()));
 
     let result = block_on(app.call(
         EXPORT,
@@ -174,7 +170,7 @@ fn send_exposes_policy_context_and_applies_header_rewrites() {
 #[test]
 fn empty_get_completes() {
     let server = HttpServer::start(b"empty-body-response");
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
 
     let result = empty_request(&app, server.authority(), None).expect("empty GET did not complete");
 
@@ -185,7 +181,7 @@ fn empty_get_completes() {
 #[test]
 fn empty_get_observes_response_body_timeout() {
     let server = HttpServer::stall_after_headers();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
 
     let result = empty_request(&app, server.authority(), Some(Duration::from_millis(500)))
         .expect("empty GET hung before observing its response-body timeout");
@@ -202,7 +198,7 @@ fn early_response_does_not_silently_truncate_request_body() {
     const BODY_SIZE: usize = 512 * 1024;
 
     let server = HttpServer::respond_before_request_body();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
 
     let result = block_on(app.call(
         EXPORT,
@@ -222,7 +218,7 @@ fn early_response_does_not_silently_truncate_request_body() {
 #[test]
 fn dropping_response_closes_its_connection() {
     let server = HttpServer::stall_after_headers();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
     let runtime = runtime();
 
     let result = runtime
@@ -241,7 +237,7 @@ fn dropping_response_closes_its_connection() {
 #[test]
 fn dropping_store_closes_an_in_flight_response() {
     let server = HttpServer::stall_after_headers();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
     let runtime = runtime();
 
     let result = runtime
@@ -260,7 +256,7 @@ fn dropping_store_closes_an_in_flight_response() {
 #[test]
 fn cancelling_call_closes_its_connection() {
     let server = HttpServer::stall_after_headers();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
 
     let runtime = runtime();
     runtime.block_on(async {
@@ -292,7 +288,7 @@ fn cancelling_call_closes_its_connection() {
 #[test]
 fn cancelling_call_during_tls_closes_its_connection() {
     let server = TcpProbeServer::hold_after_prefix();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
     let runtime = runtime();
 
     runtime.block_on(async {
@@ -333,7 +329,7 @@ fn cancelling_call_during_tls_closes_its_connection() {
 fn https_send_reaches_the_wire_as_tls() {
     // This is scheme-preservation coverage, not a regression test for the stall.
     let server = TcpProbeServer::close_after_prefix();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
 
     let result =
         request_with_options(&app, server.authority(), true, Duration::from_millis(500)).unwrap();
@@ -345,7 +341,7 @@ fn https_send_reaches_the_wire_as_tls() {
 #[test]
 fn https_handshake_obeys_request_timeouts() {
     let server = TcpProbeServer::hold_after_prefix();
-    let app = load(SendPolicy { deny: false }, true);
+    let app = load(SendPolicy { deny: false });
     let started = Instant::now();
 
     let result = request_with_options(&app, server.authority(), true, Duration::from_millis(500))
@@ -390,14 +386,14 @@ fn request(app: &Loaded) -> Vals {
 
 #[test]
 fn middleware_refusal_becomes_the_http_denied_error() {
-    let app = load(SendPolicy { deny: true }, true);
+    let app = load(SendPolicy { deny: true });
     assert_eq!(request(&app), [Val::from("denied")]);
 }
 
 #[test]
-fn http_link_grants_network_when_the_legacy_switch_is_false() {
+fn http_link_grants_network() {
     let server = HttpServer::start(b"linked");
-    let app = load(SendPolicy { deny: false }, false);
+    let app = load(SendPolicy { deny: false });
 
     let result = block_on(app.call(
         EXPORT,
@@ -456,13 +452,10 @@ fn invalid_http_handles_are_refused() {
         HandleFault::Mistyped,
         HandleFault::Unscoped,
     ] {
-        let app = load(
-            CorruptHandle {
-                fault,
-                previous: Mutex::new(None),
-            },
-            true,
-        );
+        let app = load(CorruptHandle {
+            fault,
+            previous: Mutex::new(None),
+        });
         if matches!(fault, HandleFault::Foreign) {
             assert_eq!(request(&app), [Val::from("denied")]);
         }
@@ -493,16 +486,22 @@ impl Middleware for ReuseTrailerFuture {
 
 #[test]
 fn trailer_future_cannot_be_reused_after_its_invocation() {
-    let app = load(ReuseTrailerFuture(Mutex::new(None)), false);
-    assert!(matches!(
-        &request(&app)[..],
-        [Val::String(message)] if message.contains("ConnectionRefused")
-    ));
+    let app = load(ReuseTrailerFuture(Mutex::new(None)));
+    let server = HttpServer::start(b"fresh");
+    let authority = server.authority();
+    let first = block_on(app.call(
+        EXPORT,
+        "request",
+        vec![Val::from(authority.clone()), Val::from("/fresh")],
+    ))
+    .unwrap();
+    assert_eq!(first, [Val::from("200:fresh")]);
+    assert!(server.finish().starts_with("POST /fresh HTTP/1.1\r\n"));
 
     let error = block_on(app.call(
         EXPORT,
         "request",
-        vec![Val::from("127.0.0.1:9"), Val::from("/stale")],
+        vec![Val::from(authority), Val::from("/stale")],
     ))
     .unwrap_err();
     assert!(
@@ -532,7 +531,7 @@ fn http_imports_are_missing_without_the_http_provider() {
 
 #[test]
 fn every_http_type_shape_completes() {
-    let app = load(SendPolicy { deny: false }, false);
+    let app = load(SendPolicy { deny: false });
     let result = block_on(app.call(EXPORT, "coverage", Vec::new())).unwrap();
     assert_eq!(result, [Val::from("ok")]);
 }
@@ -554,7 +553,7 @@ impl Middleware for RecordHttp {
 #[test]
 fn every_function_in_the_resolved_http_wit_has_a_gate() {
     let seen = Arc::new(Mutex::new(BTreeSet::new()));
-    let app = load(RecordHttp(seen.clone()), true);
+    let app = load(RecordHttp(seen.clone()));
     block_on(app.call(EXPORT, "coverage", Vec::new())).unwrap();
     let server = HttpServer::start(b"coverage");
     block_on(app.call(

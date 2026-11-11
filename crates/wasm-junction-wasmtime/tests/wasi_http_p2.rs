@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
     App, Call, CallError, ChannelDirection, Component, Event, LifecycleError, Loaded, Middleware,
-    Next, Resource, Val, Vals, WasiSettings,
+    Next, Resource, Val, Vals,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -31,21 +31,18 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
         .block_on(future.into_future())
 }
 
-fn load(middleware: impl Middleware + 'static, network: bool) -> Loaded {
+fn load(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
-    let component = block_on(
+    block_on(
         app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())
             .link(wasm_junction::wasi::provider())
             .link(wasm_junction::wasi::http::provider()),
     )
-    .unwrap();
-    app.configure_wasi("http-p2", WasiSettings::new().network(network))
-        .unwrap();
-    component
+    .unwrap()
 }
 
 #[test]
@@ -146,13 +143,10 @@ fn request_context_is_visible_and_header_rewrites_reach_the_wire() {
     let server = HttpServer::start(b"server-body");
     let authority = server.authority();
     let seen = Arc::new(Mutex::new(None));
-    let app = load(
-        Policy {
-            deny: false,
-            seen: seen.clone(),
-        },
-        true,
-    );
+    let app = load(Policy {
+        deny: false,
+        seen: seen.clone(),
+    });
 
     assert_eq!(
         request(&app, authority.clone(), "/notes?id=7"),
@@ -185,13 +179,10 @@ fn early_response_does_not_silently_truncate_request_body() {
     const BODY_SIZE: usize = 512 * 1024;
 
     let server = HttpServer::respond_before_request_body();
-    let app = load(
-        Policy {
-            deny: false,
-            seen: Arc::new(Mutex::new(None)),
-        },
-        true,
-    );
+    let app = load(Policy {
+        deny: false,
+        seen: Arc::new(Mutex::new(None)),
+    });
 
     let result = block_on(app.call(
         EXPORT,
@@ -209,13 +200,10 @@ fn early_response_does_not_silently_truncate_request_body() {
 #[test]
 fn dropping_response_closes_its_connection() {
     let server = HttpServer::stall_after_headers();
-    let app = load(
-        Policy {
-            deny: false,
-            seen: Arc::new(Mutex::new(None)),
-        },
-        true,
-    );
+    let app = load(Policy {
+        deny: false,
+        seen: Arc::new(Mutex::new(None)),
+    });
 
     let result = block_on(app.call(
         EXPORT,
@@ -237,13 +225,10 @@ fn dropping_response_closes_its_connection() {
 fn https_send_reaches_the_wire_as_tls() {
     // This is scheme-preservation coverage, not a regression test for the stall.
     let server = TcpProbeServer::close_after_prefix();
-    let app = load(
-        Policy {
-            deny: false,
-            seen: Arc::new(Mutex::new(None)),
-        },
-        true,
-    );
+    let app = load(Policy {
+        deny: false,
+        seen: Arc::new(Mutex::new(None)),
+    });
 
     let result =
         request_with_options(&app, server.authority(), true, Duration::from_millis(500)).unwrap();
@@ -255,13 +240,10 @@ fn https_send_reaches_the_wire_as_tls() {
 #[test]
 fn https_handshake_obeys_request_timeouts() {
     let server = TcpProbeServer::hold_after_prefix();
-    let app = load(
-        Policy {
-            deny: false,
-            seen: Arc::new(Mutex::new(None)),
-        },
-        true,
-    );
+    let app = load(Policy {
+        deny: false,
+        seen: Arc::new(Mutex::new(None)),
+    });
     let started = Instant::now();
 
     let result = request_with_options(&app, server.authority(), true, Duration::from_millis(500))
@@ -274,13 +256,10 @@ fn https_handshake_obeys_request_timeouts() {
 
 #[test]
 fn middleware_refusal_returns_http_request_denied() {
-    let denied = load(
-        Policy {
-            deny: true,
-            seen: Arc::new(Mutex::new(None)),
-        },
-        true,
-    );
+    let denied = load(Policy {
+        deny: true,
+        seen: Arc::new(Mutex::new(None)),
+    });
     assert_eq!(
         request(&denied, "127.0.0.1:9".into(), "/denied"),
         [Val::from("denied")]
@@ -326,13 +305,10 @@ fn body_streams_carry_request_context_and_channel_lifecycle() {
     let server = HttpServer::start(b"body");
     let contexts = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
-    let app = load(
-        ObserveBodies {
-            contexts: contexts.clone(),
-            events: events.clone(),
-        },
-        true,
-    );
+    let app = load(ObserveBodies {
+        contexts: contexts.clone(),
+        events: events.clone(),
+    });
     assert_eq!(
         request(&app, server.authority(), "/channels"),
         [Val::from("200:body")]
@@ -406,13 +382,10 @@ fn invalid_preview_2_http_handles_are_refused() {
         HandleFault::Mistyped,
         HandleFault::Unscoped,
     ] {
-        let app = load(
-            CorruptHandle {
-                fault,
-                previous: Mutex::new(None),
-            },
-            true,
-        );
+        let app = load(CorruptHandle {
+            fault,
+            previous: Mutex::new(None),
+        });
         if matches!(fault, HandleFault::Foreign) {
             assert_eq!(
                 request(&app, "127.0.0.1:9".into(), "/saved"),
@@ -467,10 +440,6 @@ fn one_middleware_refuses_both_http_versions() {
             .link(http),
     )
     .unwrap();
-    for name in ["http-p2", "http-p3"] {
-        app.configure_wasi(name, WasiSettings::new().network(true))
-            .unwrap();
-    }
     assert_eq!(
         request(&p2, "example.invalid".into(), "/p2"),
         [Val::from("denied")]
