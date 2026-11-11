@@ -470,6 +470,109 @@ fn load_builder_rejects_two_links_for_one_import() {
 }
 
 #[test]
+fn component_link_conflicts_with_a_host_link() {
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .build()
+        .unwrap();
+    let notes = block_on(app.load(
+        "notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
+    ))
+    .unwrap();
+    let error = block_on(
+        app.load("tools", component("tools"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link_component(&notes),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        LifecycleError::LinkConflict {
+            interface: NOTES.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn two_component_links_for_one_import_conflict() {
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .build()
+        .unwrap();
+    let first = block_on(app.load(
+        "first-notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "first-notes"),
+    ))
+    .unwrap();
+    let second = block_on(app.load(
+        "second-notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "second-notes"),
+    ))
+    .unwrap();
+
+    let error = block_on(
+        app.load("tools", component("tools"))
+            .link_component(&first)
+            .link_component(&second),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        LifecycleError::LinkConflict {
+            interface: NOTES.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn component_links_distinguish_foreign_apps_and_duplicate_names() {
+    let first = App::builder().engine(FakeEngine).build().unwrap();
+    let foreign = block_on(first.load(
+        "translator",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap();
+    let second = App::builder().engine(FakeEngine).build().unwrap();
+
+    let debug = format!(
+        "{:?}",
+        second
+            .load("writer", writer_component("writer"))
+            .link_component(&foreign)
+    );
+    assert!(debug.contains("component_link_count: 1"));
+
+    let error = block_on(
+        second
+            .load("writer", writer_component("writer"))
+            .link_component(&foreign),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        LifecycleError::ForeignApp {
+            component: "translator".to_owned(),
+        }
+    );
+    assert!(error.to_string().contains("different application"));
+    let loaded =
+        block_on(second.load("x", wit_component(TRANSLATOR_WIT, "service", "translator"))).unwrap();
+    assert_eq!(
+        block_on(
+            second
+                .load("x", writer_component("writer"))
+                .link_component(&loaded),
+        )
+        .unwrap_err(),
+        LifecycleError::DuplicateName("x".to_owned())
+    );
+}
+
+#[test]
 fn links_conflict_before_a_later_generation_imports_the_interface() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let component = wit_component(TRANSLATOR_WIT, "service", "translator");

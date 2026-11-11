@@ -70,7 +70,14 @@ struct LoadedComponent {
     identity: Arc<()>,
     generation: Arc<Generation>,
     links: HashMap<String, String>,
+    component_links: HashMap<String, ComponentLink>,
     provider_links: LinkTable,
+}
+
+#[derive(Clone)]
+struct ComponentLink {
+    name: Arc<str>,
+    identity: Arc<()>,
 }
 
 #[derive(Clone)]
@@ -92,6 +99,7 @@ struct ProspectiveComponent {
     imports: Vec<String>,
     exports: Vec<String>,
     links: HashMap<String, String>,
+    component_links: HashMap<String, ComponentLink>,
     provider_links: LinkTable,
 }
 
@@ -102,12 +110,32 @@ struct ResolutionProblems {
 
 struct LinksMut<'a> {
     legacy: &'a mut HashMap<String, String>,
+    components: &'a mut HashMap<String, ComponentLink>,
     providers: &'a mut LinkTable,
 }
 
 #[derive(Clone, Copy)]
 enum LinkReplacement<'a> {
     Provider(&'a LinkTable),
+}
+
+struct ClaimedLinks<'a> {
+    provider_links: &'a LinkTable,
+    legacy_links: &'a HashMap<String, String>,
+    component_links: &'a HashMap<String, ComponentLink>,
+    additions: HashMap<String, ComponentLink>,
+}
+
+impl ClaimedLinks<'_> {
+    fn conflicts_with(&self, import: &str) -> bool {
+        self.provider_links.serves(import).is_some()
+            || self
+                .legacy_links
+                .keys()
+                .chain(self.component_links.keys())
+                .chain(self.additions.keys())
+                .any(|linked| interfaces_compatible(import, linked))
+    }
 }
 impl LoadedComponent {
     fn export_name(&self, interface: &str) -> Option<Arc<str>> {
@@ -125,6 +153,7 @@ impl LoadedComponent {
     fn links_mut(&mut self) -> LinksMut<'_> {
         LinksMut {
             legacy: &mut self.links,
+            components: &mut self.component_links,
             providers: &mut self.provider_links,
         }
     }
@@ -134,6 +163,7 @@ impl ProspectiveComponent {
     fn links_mut(&mut self) -> LinksMut<'_> {
         LinksMut {
             legacy: &mut self.links,
+            components: &mut self.component_links,
             providers: &mut self.provider_links,
         }
     }
@@ -145,6 +175,7 @@ impl PendingComponent {
             imports: self.imports.clone(),
             exports: self.exports.clone(),
             links: HashMap::new(),
+            component_links: HashMap::new(),
             provider_links: LinkTable::default(),
         }
     }
@@ -264,6 +295,7 @@ impl App {
             name: name.into(),
             component,
             links: Vec::new(),
+            component_links: Vec::new(),
         }
     }
 
@@ -272,6 +304,7 @@ impl App {
         name: String,
         component: Component,
         links: Vec<Provided>,
+        targets: Vec<Loaded>,
     ) -> Result<Loaded, LifecycleError> {
         let ComponentParts {
             bytes,
@@ -284,11 +317,12 @@ impl App {
             return Err(LifecycleError::ResourceExports(resource_exports));
         }
         let provider_links = linked_providers(links, &*self.0.engine, &imports)?;
-        self.validate_load(
+        self.check_load(
             &name,
             &imports,
             &exports,
             &provider_links,
+            &targets,
             &self.lock_components(),
         )?;
         let compiled = self
@@ -298,7 +332,14 @@ impl App {
             .await
             .map_err(LifecycleError::Compile)?;
         let mut components = self.lock_components();
-        self.validate_load(&name, &imports, &exports, &provider_links, &components)?;
+        let component_links = self.check_load(
+            &name,
+            &imports,
+            &exports,
+            &provider_links,
+            &targets,
+            &components,
+        )?;
         lock_or_recover(&self.0.unloaded).remove(&name);
         let event = Event::Load {
             component: Arc::from(name.clone()),
@@ -321,6 +362,7 @@ impl App {
                     compiled,
                 }),
                 links: HashMap::new(),
+                component_links,
                 provider_links,
             },
         );
@@ -400,6 +442,7 @@ impl App {
                         compiled,
                     }),
                     links: HashMap::new(),
+                    component_links: HashMap::new(),
                     provider_links: LinkTable::default(),
                 },
             );
@@ -432,17 +475,31 @@ impl App {
         load_resolution_result(problems.missing, problems.ambiguous)
     }
 
-    fn validate_load(
+    fn check_load(
         &self,
         name: &str,
         imports: &[String],
         exports: &[String],
         provider_links: &LinkTable,
+        targets: &[Loaded],
         components: &BTreeMap<String, LoadedComponent>,
-    ) -> Result<(), LifecycleError> {
+    ) -> Result<HashMap<String, ComponentLink>, LifecycleError> {
         if components.contains_key(name) {
             return Err(LifecycleError::DuplicateName(name.to_owned()));
         }
+        let component_links = self.linked_components(
+            name,
+            None,
+            imports,
+            ClaimedLinks {
+                provider_links,
+                legacy_links: &HashMap::new(),
+                component_links: &HashMap::new(),
+                additions: HashMap::new(),
+            },
+            targets,
+            components,
+        )?;
         let mut prospective = prospective_components(components);
         prospective.insert(
             name.to_owned(),
@@ -450,12 +507,59 @@ impl App {
                 imports: imports.to_vec(),
                 exports: exports.to_vec(),
                 links: HashMap::new(),
+                component_links: component_links.clone(),
                 provider_links: provider_links.clone(),
             },
         );
         let required = HashSet::from([name.to_owned()]);
         let problems = self.resolve_prospective(&prospective, &required);
-        load_resolution_result(problems.missing, problems.ambiguous)
+        load_resolution_result(problems.missing, problems.ambiguous)?;
+        Ok(component_links)
+    }
+
+    fn linked_components(
+        &self,
+        consumer: &str,
+        identity: Option<&Arc<()>>,
+        imports: &[String],
+        mut claimed: ClaimedLinks<'_>,
+        targets: &[Loaded],
+        components: &BTreeMap<String, LoadedComponent>,
+    ) -> Result<HashMap<String, ComponentLink>, LifecycleError> {
+        for target in targets {
+            if !Arc::ptr_eq(&self.0, &target.app.0) {
+                return Err(LifecycleError::ForeignApp {
+                    component: target.name().to_owned(),
+                });
+            }
+            if identity.is_some_and(|identity| Arc::ptr_eq(identity, &target.identity))
+                || identity.is_none() && target.name() == consumer
+            {
+                return Err(LifecycleError::SelfLink);
+            }
+            let component = components
+                .get(target.name())
+                .filter(|component| Arc::ptr_eq(&component.identity, &target.identity))
+                .ok_or(LifecycleError::Unloaded)?;
+            for import in imports
+                .iter()
+                .filter(|import| component.exports_interface(import))
+            {
+                if claimed.conflicts_with(import) {
+                    return Err(LifecycleError::LinkConflict {
+                        interface: import.clone(),
+                    });
+                }
+                claimed.additions.insert(
+                    import.clone(),
+                    ComponentLink {
+                        name: component.name.clone(),
+                        identity: component.identity.clone(),
+                    },
+                );
+            }
+        }
+        Ok(claimed.additions)
     }
 
     fn resolve_prospective(
@@ -468,8 +572,14 @@ impl App {
         for (consumer, component) in components {
             for import in &component.imports {
                 let linked = component.provider_links.serves(import).is_some();
+                let component_link = component
+                    .component_links
+                    .iter()
+                    .find(|(linked, _)| interfaces_compatible(import, linked));
                 let candidates = if linked || self.engine_provides(import) {
                     vec![Candidate::Host]
+                } else if let Some((_, target)) = component_link {
+                    vec![Candidate::Component(target.name.to_string())]
                 } else {
                     prospective_candidates(&self.0.providers, components, consumer, import)
                 };
@@ -937,6 +1047,27 @@ impl App {
                 provider: provider.clone(),
             });
         }
+        if let Some((linked_interface, target)) = components.get(caller).and_then(|component| {
+            component
+                .component_links
+                .iter()
+                .find(|(linked, _)| interfaces_compatible(requested, linked))
+        }) {
+            let component = components
+                .get(target.name.as_ref())
+                .filter(|component| Arc::ptr_eq(&component.identity, &target.identity))
+                .ok_or_else(|| ResolveError::ComponentUnloaded(target.name.to_string()))?;
+            return Ok(ResolvedImport::Component {
+                name: component.name.clone(),
+                interface: component.export_name(linked_interface).ok_or_else(|| {
+                    ResolveError::MissingLinkedExport {
+                        component: target.name.to_string(),
+                        interface: linked_interface.clone(),
+                    }
+                })?,
+                compiled: component.generation.compiled.clone(),
+            });
+        }
         if let Some(provider_name) = components
             .get(caller)
             .and_then(|component| component.links.get(requested))
@@ -1396,6 +1527,7 @@ pub struct Load<'a> {
     name: String,
     component: Component,
     links: Vec<Provided>,
+    component_links: Vec<Loaded>,
 }
 
 impl Load<'_> {
@@ -1405,6 +1537,12 @@ impl Load<'_> {
     /// same interface.
     pub fn link(mut self, provided: impl Into<Provided>) -> Self {
         self.links.push(provided.into());
+        self
+    }
+
+    /// Links imports to the compatible exports of `component`.
+    pub fn link_component(mut self, component: &Loaded) -> Self {
+        self.component_links.push(component.clone());
         self
     }
 
@@ -1419,7 +1557,10 @@ impl<'a> IntoFuture for Load<'a> {
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
-        Box::pin(self.app.load_inner(self.name, self.component, self.links))
+        Box::pin(
+            self.app
+                .load_inner(self.name, self.component, self.links, self.component_links),
+        )
     }
 }
 
@@ -1634,6 +1775,7 @@ impl fmt::Debug for Load<'_> {
             .debug_struct("Load")
             .field("name", &self.name)
             .field("link_count", &self.links.len())
+            .field("component_link_count", &self.component_links.len())
             .finish_non_exhaustive()
     }
 }
@@ -1653,6 +1795,13 @@ pub trait InterfaceHandle: Sized {
 pub enum LifecycleError {
     /// The component identity named by a [`Loaded`] handle was unloaded.
     Unloaded,
+    /// A component handle belongs to another application.
+    ForeignApp {
+        /// The component named by the foreign handle.
+        component: String,
+    },
+    /// A component cannot link one of its imports to itself.
+    SelfLink,
     /// No component is loaded under the requested name.
     UnknownComponent(String),
     /// Another component is already loaded under this name.
@@ -1693,6 +1842,11 @@ impl Display for LifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unloaded => formatter.write_str("component was unloaded"),
+            Self::ForeignApp { component } => write!(
+                formatter,
+                "component `{component}` belongs to a different application"
+            ),
+            Self::SelfLink => formatter.write_str("a component cannot link to itself"),
             Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
             Self::DuplicateName(name) => write!(formatter, "component `{name}` is already loaded"),
             Self::DuplicateTarget(name) => write!(
@@ -1743,6 +1897,8 @@ impl Error for LifecycleError {
         match self {
             Self::Compile(error) => Some(error),
             Self::Unloaded
+            | Self::ForeignApp { .. }
+            | Self::SelfLink
             | Self::UnknownComponent(_)
             | Self::DuplicateName(_)
             | Self::DuplicateTarget(_)
@@ -2200,6 +2356,7 @@ fn prospective_components(
                         .map(ToString::to_string)
                         .collect(),
                     links: component.links.clone(),
+                    component_links: component.component_links.clone(),
                     provider_links: component.provider_links.clone(),
                 },
             )
@@ -2208,10 +2365,15 @@ fn prospective_components(
 }
 
 fn apply_replacement(links: LinksMut<'_>, replacement: LinkReplacement<'_>) {
-    let LinksMut { legacy, providers } = links;
+    let LinksMut {
+        legacy,
+        components,
+        providers,
+    } = links;
     match replacement {
         LinkReplacement::Provider(replacement) => {
             legacy.retain(|interface, _| replacement.serves(interface).is_none());
+            components.retain(|interface, _| replacement.serves(interface).is_none());
             providers
                 .providers
                 .retain(|interface, _| replacement.serves(interface).is_none());
@@ -2230,6 +2392,15 @@ fn prospective_candidates(
         .is_some_and(|component| component.provider_links.serves(requested).is_some())
     {
         return vec![Candidate::Host];
+    }
+    if let Some(target) = components.get(consumer).and_then(|component| {
+        component
+            .component_links
+            .iter()
+            .find(|(linked, _)| interfaces_compatible(requested, linked))
+            .map(|(_, target)| target)
+    }) {
+        return vec![Candidate::Component(target.name.to_string())];
     }
     if let Some(provider) = components
         .get(consumer)
@@ -2503,6 +2674,7 @@ mod tests {
                     compiled: Arc::new(StreamGeneration),
                 }),
                 links: HashMap::new(),
+                component_links: HashMap::new(),
                 provider_links: LinkTable::default(),
             },
         );
@@ -2554,6 +2726,7 @@ mod tests {
                     compiled: Arc::new(StreamGeneration),
                 }),
                 links: HashMap::new(),
+                component_links: HashMap::new(),
                 provider_links: LinkTable {
                     providers: HashMap::from([(INTERFACE, LinkedProvider::Host(linked.clone()))]),
                 },
@@ -2583,6 +2756,7 @@ mod tests {
                     compiled: Arc::new(StreamGeneration),
                 }),
                 links: HashMap::new(),
+                component_links: HashMap::new(),
                 provider_links: LinkTable {
                     providers: HashMap::from([(
                         INTERFACE,
@@ -2682,6 +2856,7 @@ mod tests {
                     compiled: Arc::new(StreamGeneration),
                 }),
                 links: HashMap::new(),
+                component_links: HashMap::new(),
                 provider_links: LinkTable {
                     providers: HashMap::from([(
                         INTERFACE,
