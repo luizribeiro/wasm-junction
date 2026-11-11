@@ -5,7 +5,7 @@
     reason = "each integration test uses a different subset of the shared bindings"
 )]
 
-use std::future::Future;
+use std::future::IntoFuture;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
@@ -96,8 +96,8 @@ pub fn component_bytes_from(packages: &[(&str, &str)], world_name: &str) -> Vec<
 }
 
 /// Drives a fixture future that does not depend on an executor.
-pub fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
+pub fn block_on<F: IntoFuture>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future.into_future());
     let mut context = Context::from_waker(Waker::noop());
     loop {
         if let Poll::Ready(output) = future.as_mut().poll(&mut context) {

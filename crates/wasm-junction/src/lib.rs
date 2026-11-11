@@ -97,7 +97,7 @@ pub mod __engine {
 pub mod wasi;
 
 pub use app::{
-    App, AppBuilder, BuildError, Candidate, InterfaceHandle, IssueKind, LifecycleError,
+    App, AppBuilder, BuildError, Candidate, InterfaceHandle, IssueKind, LifecycleError, Load,
     LookupError, ResolutionIssue,
 };
 pub use call::{Call, Caller, TypedCall};

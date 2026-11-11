@@ -1,6 +1,6 @@
 //! End-to-end conformance checks for the native engine.
 
-use std::future::{Future, poll_fn};
+use std::future::{IntoFuture, poll_fn};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, Weak};
@@ -48,8 +48,8 @@ impl Wake for ThreadWake {
     }
 }
 
-fn block_on<F: Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
+fn block_on<F: IntoFuture>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future.into_future());
     let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
     let mut context = Context::from_waker(&waker);
     loop {
@@ -136,10 +136,13 @@ fn call_completes_while_reload_compiles_on_a_current_thread_runtime() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(
-            "greeter",
-            Component::from_bytes(reload_v1_component()).unwrap(),
-        ))
+        .block_on(
+            app.load(
+                "greeter",
+                Component::from_bytes(reload_v1_component()).unwrap(),
+            )
+            .into_future(),
+        )
         .unwrap();
 
     let (sender, receiver) = mpsc::channel();
@@ -953,7 +956,10 @@ fn wasi_gate_can_await_on_a_current_thread_tokio_runtime() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap()))
+        .block_on(
+            app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
 
     let (sender, receiver) = mpsc::channel();
@@ -988,7 +994,10 @@ fn guest_thread_sleep_uses_a_gated_pollable() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap()))
+        .block_on(
+            app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
 
     let result = runtime.block_on(app.call("wasi", ENVIRONMENT, "sleep", Vec::new()));

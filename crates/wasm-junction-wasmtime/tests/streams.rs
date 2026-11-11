@@ -700,10 +700,13 @@ fn guest_reads_the_first_chunk_before_requesting_the_second() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(
-            "streams",
-            Component::from_bytes(stream_component()).unwrap(),
-        ))
+        .block_on(
+            app.load(
+                "streams",
+                Component::from_bytes(stream_component()).unwrap(),
+            )
+            .into_future(),
+        )
         .unwrap();
 
     let (sender, receiver) = mpsc::channel();

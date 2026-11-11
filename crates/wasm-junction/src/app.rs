@@ -91,6 +91,7 @@ struct ProspectiveComponent {
     imports: Vec<String>,
     exports: Vec<String>,
     links: HashMap<String, String>,
+    providers: HashMap<&'static str, Arc<dyn Provider>>,
 }
 
 struct ResolutionProblems {
@@ -118,6 +119,7 @@ impl PendingComponent {
             imports: self.imports.clone(),
             exports: self.exports.clone(),
             links: HashMap::new(),
+            providers: HashMap::new(),
         }
     }
 }
@@ -193,7 +195,9 @@ impl App {
         Ok(())
     }
 
-    /// Compiles and loads a named component.
+    /// Starts configuring a named component for loading.
+    ///
+    /// Await the returned [`Load`] to compile and load the component.
     ///
     /// # Errors
     ///
@@ -203,12 +207,21 @@ impl App {
     /// - [`LifecycleError::WouldMakeAmbiguous`] when the component adds a second provider for an
     ///   existing import.
     /// - [`LifecycleError::Compile`] when the engine cannot compile the component.
-    pub async fn load(
+    pub fn load(&self, name: impl Into<String>, component: Component) -> Load<'_> {
+        Load {
+            app: self,
+            name: name.into(),
+            component,
+            links: Vec::new(),
+        }
+    }
+
+    async fn load_inner(
         &self,
-        name: impl Into<String>,
+        name: String,
         component: Component,
+        links: Vec<Provided>,
     ) -> Result<(), LifecycleError> {
-        let name = name.into();
         let ComponentParts {
             bytes,
             imports,
@@ -219,7 +232,14 @@ impl App {
         if !resource_exports.is_empty() {
             return Err(LifecycleError::ResourceExports(resource_exports));
         }
-        self.validate_load(&name, &imports, &exports, &self.lock_components())?;
+        let providers = linked_host_providers(links);
+        self.validate_load(
+            &name,
+            &imports,
+            &exports,
+            &providers,
+            &self.lock_components(),
+        )?;
         let compiled = self
             .0
             .engine
@@ -227,7 +247,7 @@ impl App {
             .await
             .map_err(LifecycleError::Compile)?;
         let mut components = self.lock_components();
-        self.validate_load(&name, &imports, &exports, &components)?;
+        self.validate_load(&name, &imports, &exports, &providers, &components)?;
         lock_or_recover(&self.0.unloaded).remove(&name);
         let event = Event::Load {
             component: Arc::from(name.clone()),
@@ -243,7 +263,7 @@ impl App {
                     compiled,
                 }),
                 links: HashMap::new(),
-                providers: HashMap::new(),
+                providers,
             },
         );
         drop(components);
@@ -358,6 +378,7 @@ impl App {
         name: &str,
         imports: &[String],
         exports: &[String],
+        providers: &HashMap<&'static str, Arc<dyn Provider>>,
         components: &BTreeMap<String, LoadedComponent>,
     ) -> Result<(), LifecycleError> {
         if components.contains_key(name) {
@@ -370,6 +391,7 @@ impl App {
                 imports: imports.to_vec(),
                 exports: exports.to_vec(),
                 links: HashMap::new(),
+                providers: providers.clone(),
             },
         );
         let required = HashSet::from([name.to_owned()]);
@@ -386,7 +408,11 @@ impl App {
         let mut ambiguous = Vec::new();
         for (consumer, component) in components {
             for import in &component.imports {
-                let candidates = if self.engine_provides(import) {
+                let linked = component
+                    .providers
+                    .keys()
+                    .any(|provided| interfaces_compatible(import, provided));
+                let candidates = if linked || self.engine_provides(import) {
                     vec![Candidate::Host]
                 } else {
                     prospective_candidates(&self.0.providers, components, consumer, import)
@@ -1255,6 +1281,47 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
+/// An awaitable component load with its host interface links.
+#[must_use = "a component is not loaded until this builder is awaited"]
+pub struct Load<'a> {
+    app: &'a App,
+    name: String,
+    component: Component,
+    links: Vec<Provided>,
+}
+
+impl Load<'_> {
+    /// Links a host interface provider to this component.
+    pub fn link(mut self, provided: impl Into<Provided>) -> Self {
+        self.links.push(provided.into());
+        self
+    }
+
+    /// Applies a reusable load transformation.
+    pub fn apply(self, transform: impl FnOnce(Self) -> Self) -> Self {
+        transform(self)
+    }
+}
+
+impl<'a> IntoFuture for Load<'a> {
+    type Output = Result<(), LifecycleError>;
+    type IntoFuture = BoxFuture<'a, Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(self.app.load_inner(self.name, self.component, self.links))
+    }
+}
+
+impl fmt::Debug for Load<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Load")
+            .field("name", &self.name)
+            .field("link_count", &self.links.len())
+            .finish_non_exhaustive()
+    }
+}
+
 /// The construction contract implemented by each generated interface handle.
 pub trait InterfaceHandle: Sized {
     /// The fully qualified WIT interface name.
@@ -1789,6 +1856,7 @@ fn prospective_components(
                         .map(ToString::to_string)
                         .collect(),
                     links: component.links.clone(),
+                    providers: component.providers.clone(),
                 },
             )
         })
@@ -1801,6 +1869,14 @@ fn prospective_candidates(
     consumer: &str,
     requested: &str,
 ) -> Vec<Candidate> {
+    if components.get(consumer).is_some_and(|component| {
+        component
+            .providers
+            .keys()
+            .any(|provided| interfaces_compatible(requested, provided))
+    }) {
+        return vec![Candidate::Host];
+    }
     if let Some(provider) = components
         .get(consumer)
         .and_then(|component| component.links.get(requested))
@@ -1831,6 +1907,35 @@ fn prospective_candidates(
                 })
                 .map(|(name, _)| Candidate::Component(name.clone())),
         )
+        .collect()
+}
+
+#[cfg(feature = "wasi")]
+fn linked_host_providers(links: Vec<Provided>) -> HashMap<&'static str, Arc<dyn Provider>> {
+    links
+        .into_iter()
+        .filter_map(|provided| match provided.into_kind() {
+            ProvidedKind::Interface {
+                interface,
+                provider,
+            } => Some((interface, provider)),
+            #[cfg(feature = "wasi")]
+            ProvidedKind::Engine(_) => None,
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "wasi"))]
+fn linked_host_providers(links: Vec<Provided>) -> HashMap<&'static str, Arc<dyn Provider>> {
+    links
+        .into_iter()
+        .map(|provided| {
+            let ProvidedKind::Interface {
+                interface,
+                provider,
+            } = provided.into_kind();
+            (interface, provider)
+        })
         .collect()
 }
 

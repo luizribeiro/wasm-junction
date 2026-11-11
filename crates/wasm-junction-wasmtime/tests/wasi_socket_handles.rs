@@ -88,7 +88,10 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("handles", Component::from_bytes(COMPONENT).unwrap()))
+        .block_on(
+            app.load("handles", Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
     if matches!(replacement, InvalidHandle::Foreign) {
         runtime

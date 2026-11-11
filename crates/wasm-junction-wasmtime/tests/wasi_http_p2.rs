@@ -23,12 +23,12 @@ const P3_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-
 #[cfg(feature = "wasi-p3")]
 const P3_EXPORT: &str = "test:wasi-http/probe@0.1.0";
 
-fn block_on<F: Future>(future: F) -> F::Output {
+fn block_on<F: IntoFuture>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(future)
+        .block_on(future.into_future())
 }
 
 fn load(middleware: impl Middleware + 'static, network: bool) -> App {

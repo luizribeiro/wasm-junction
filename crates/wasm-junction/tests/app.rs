@@ -238,6 +238,30 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
 }
 
 #[test]
+fn load_builder_links_providers_and_applies_transforms() {
+    fn link_clock(load: wasm_junction::Load<'_>) -> wasm_junction::Load<'_> {
+        load.link(journal_bindings::clock::provider(UnusedHost))
+    }
+
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(NotesProvider(
+                Arc::default(),
+            )))
+            .link(context_bindings::target::provider(ContextProvider))
+            .apply(link_clock),
+    )
+    .unwrap();
+
+    let summaries = app.get::<Summaries>("summarizer").unwrap();
+    assert_eq!(
+        block_on(summaries.summarize("today")).unwrap(),
+        [Val::from("contents of today")]
+    );
+}
+
+#[test]
 fn load_refuses_interfaces_that_export_resources() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let component = wit_component(RESOURCE_EXPORT_WIT, "plugin", "resources");

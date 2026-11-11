@@ -15,12 +15,12 @@ use wasm_junction::{
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
 const EXPORT: &str = "test:wasi/environment@0.1.0";
 
-fn block_on<F: Future>(future: F) -> F::Output {
+fn block_on<F: IntoFuture>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(future)
+        .block_on(future.into_future())
 }
 
 fn load(settings: WasiSettings) -> App {
@@ -174,7 +174,10 @@ fn tcp_and_udp_streams_open_and_close_invocation_channels() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("channels", Component::from_bytes(COMPONENT).unwrap()))
+        .block_on(
+            app.load("channels", Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
     for (function, port) in [("tcp-echo", tcp_port), ("udp-echo", udp_port)] {
         runtime

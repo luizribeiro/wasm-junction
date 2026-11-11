@@ -371,7 +371,10 @@ fn gated_and_plain_wasi_match_for_standard_interfaces() {
     )
     .unwrap();
     runtime
-        .block_on(app.load("gated", JunctionComponent::from_bytes(COMPONENT).unwrap()))
+        .block_on(
+            app.load("gated", JunctionComponent::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
 
     let gated = runtime
@@ -406,10 +409,13 @@ fn gated_and_plain_filesystems_match_on_temporary_directories() {
     )
     .unwrap();
     runtime
-        .block_on(app.load(
-            "gated-files",
-            JunctionComponent::from_bytes(COMPONENT).unwrap(),
-        ))
+        .block_on(
+            app.load(
+                "gated-files",
+                JunctionComponent::from_bytes(COMPONENT).unwrap(),
+            )
+            .into_future(),
+        )
         .unwrap();
     let gated = runtime
         .block_on(app.call("gated-files", EXPORT, "filesystem-differential", Vec::new()))
@@ -442,10 +448,13 @@ fn gated_and_plain_tcp_and_udp_sockets_match() {
     app.configure_wasi("gated-sockets", WasiSettings::new().sockets(true))
         .unwrap();
     runtime
-        .block_on(app.load(
-            "gated-sockets",
-            JunctionComponent::from_bytes(COMPONENT).unwrap(),
-        ))
+        .block_on(
+            app.load(
+                "gated-sockets",
+                JunctionComponent::from_bytes(COMPONENT).unwrap(),
+            )
+            .into_future(),
+        )
         .unwrap();
     let gated = runtime
         .block_on(app.call(
@@ -480,10 +489,13 @@ fn gated_and_plain_wasi_match_for_preview_3_interfaces() {
     )
     .unwrap();
     runtime
-        .block_on(app.load(
-            "gated-p3",
-            JunctionComponent::from_bytes(P3_COMPONENT).unwrap(),
-        ))
+        .block_on(
+            app.load(
+                "gated-p3",
+                JunctionComponent::from_bytes(P3_COMPONENT).unwrap(),
+            )
+            .into_future(),
+        )
         .unwrap();
 
     let gated = runtime
@@ -513,10 +525,13 @@ fn gated_and_plain_preview_2_outgoing_http_match() {
     app.configure_wasi("gated-http-p2", WasiSettings::new().network(true))
         .unwrap();
     runtime
-        .block_on(app.load(
-            "gated-http-p2",
-            JunctionComponent::from_bytes(P2_HTTP_COMPONENT).unwrap(),
-        ))
+        .block_on(
+            app.load(
+                "gated-http-p2",
+                JunctionComponent::from_bytes(P2_HTTP_COMPONENT).unwrap(),
+            )
+            .into_future(),
+        )
         .unwrap();
     let gated = runtime
         .block_on(app.call(
@@ -555,10 +570,13 @@ fn gated_and_plain_outgoing_http_match() {
     app.configure_wasi("gated-http", WasiSettings::new().network(true))
         .unwrap();
     runtime
-        .block_on(app.load(
-            "gated-http",
-            JunctionComponent::from_bytes(HTTP_COMPONENT).unwrap(),
-        ))
+        .block_on(
+            app.load(
+                "gated-http",
+                JunctionComponent::from_bytes(HTTP_COMPONENT).unwrap(),
+            )
+            .into_future(),
+        )
         .unwrap();
     let gated = runtime
         .block_on(app.call(

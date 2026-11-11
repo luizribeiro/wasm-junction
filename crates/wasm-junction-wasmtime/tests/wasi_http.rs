@@ -21,8 +21,8 @@ use wasm_junction_wasmtime::WasmtimeEngine;
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-test.wasm"));
 const EXPORT: &str = "test:wasi-http/probe@0.1.0";
 
-fn block_on<F: Future>(future: F) -> F::Output {
-    runtime().block_on(future)
+fn block_on<F: IntoFuture>(future: F) -> F::Output {
+    runtime().block_on(future.into_future())
 }
 
 fn runtime() -> tokio::runtime::Runtime {

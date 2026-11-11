@@ -155,12 +155,12 @@ fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, ag
     (app, agent)
 }
 
-fn block_on<F: Future>(future: F) -> F::Output {
+fn block_on<F: IntoFuture>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(future)
+        .block_on(future.into_future())
 }
 
 #[test]

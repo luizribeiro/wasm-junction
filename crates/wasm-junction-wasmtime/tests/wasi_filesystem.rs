@@ -43,7 +43,10 @@ fn app() -> (App, tokio::runtime::Runtime) {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("files", Component::from_bytes(COMPONENT).unwrap()))
+        .block_on(
+            app.load("files", Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
     (app, runtime)
 }
@@ -93,7 +96,10 @@ fn observed_app(
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("files", Component::from_bytes(COMPONENT).unwrap()))
+        .block_on(
+            app.load("files", Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
     (app, runtime)
 }
@@ -353,7 +359,10 @@ fn filesystem_streams_open_and_close_invocation_channels() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("files", Component::from_bytes(COMPONENT).unwrap()))
+        .block_on(
+            app.load("files", Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
     runtime
         .block_on(app.call("files", EXPORT, "filesystem-channels", Vec::new()))
@@ -453,7 +462,10 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
         .build()
         .unwrap();
     runtime
-        .block_on(app.load("files", Component::from_bytes(COMPONENT).unwrap()))
+        .block_on(
+            app.load("files", Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
         .unwrap();
     if matches!(replacement, InvalidHandle::Foreign) {
         runtime

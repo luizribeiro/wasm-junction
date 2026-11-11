@@ -2,7 +2,7 @@
 
 #![cfg(feature = "wasi")]
 
-use std::future::Future;
+use std::future::IntoFuture;
 #[cfg(feature = "wasi-p3")]
 use std::io::{Read, Write};
 #[cfg(feature = "wasi-p3")]
@@ -41,13 +41,13 @@ const P2_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.
 #[cfg(feature = "wasi-p3")]
 const P2_EXPORT: &str = "test:wasi/environment@0.1.0";
 
-fn block_on<F: Future>(future: F) -> F::Output {
+fn block_on<F: IntoFuture>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
         .build()
         .unwrap()
-        .block_on(future)
+        .block_on(future.into_future())
 }
 
 #[test]
