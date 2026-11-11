@@ -774,7 +774,7 @@ mod tests {
         let engine = wasm_junction_wasmtime::WasmtimeEngine::new().unwrap();
         let compiled = block_on(engine.compile(Arc::from(bytes))).unwrap();
         let wasmtime = compiled.export_signature(interface, "inspect").unwrap();
-        let generated = bindings::probe::Inspect::signature();
+        let generated = bindings::probe::call::Inspect::signature();
 
         assert!(jco.matches(&wasmtime, str::eq));
         assert!(jco.matches(&generated, str::eq));

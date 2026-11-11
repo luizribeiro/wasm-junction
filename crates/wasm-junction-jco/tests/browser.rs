@@ -350,8 +350,8 @@ async fn refused_import_stops_before_later_host_effects() {
         fixture.trace().entries(),
         [
             "invocation start summarizer",
-            "call host → summarizer example:notes/summarizer@0.1.0.summarize(\"provider-refusal\")",
-            "call summarizer → host example:notes/notes@0.1.0.read(\"provider-refusal\")",
+            "call host → summarizer example:notes/summarizer@0.1.0.summarize(name=\"provider-refusal\")",
+            "call summarizer → host example:notes/notes@0.1.0.read(name=\"provider-refusal\")",
             "trap summarizer → host example:notes/notes@0.1.0.read(notes provider refused the call)",
             "trap host → summarizer example:notes/summarizer@0.1.0.summarize(notes provider refused the call)",
             "invocation end summarizer",
@@ -430,12 +430,14 @@ struct FilterValueItems;
 
 impl Middleware for FilterValueItems {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "echo-strings"
-            && let Some(Val::Stream(stream)) = call.args.first_mut()
-        {
-            *stream = stream
+        if call.function() == "echo-strings" {
+            let Val::Stream(mut stream) = call.args().get("values")?.clone() else {
+                return Err(CallError::trap("values had the wrong shape"));
+            };
+            let stream = stream
                 .take()
                 .filter_items(|item| item != &Val::from("hidden"));
+            call.args_mut().set("values", Val::Stream(stream))?;
         }
         next.run(call).await
     }
@@ -594,7 +596,7 @@ impl Provider for InvalidResourceStreamHost {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            match call.function.as_ref() {
+            match call.function() {
                 "[constructor]session" => {
                     let call = self.0.constructor_calls.fetch_add(1, Ordering::Relaxed);
                     let id = u32::from(call >= 2);
@@ -605,9 +607,7 @@ impl Provider for InvalidResourceStreamHost {
                 }
                 "[method]session.profile" => Ok(vec![Val::from("profile:recovered")]),
                 "accept-sessions" => {
-                    let [Val::Stream(stream)] = <[_; 1]>::try_from(call.args)
-                        .map_err(|_| CallError::trap("accept-sessions expects one stream"))?
-                    else {
+                    let Val::Stream(stream) = call.args().get("values")?.clone() else {
                         return Err(CallError::trap("accept-sessions expects a stream"));
                     };
                     let result = InputStream::<Resource>::from_handle(stream)?
@@ -1091,7 +1091,7 @@ impl Provider for WrongResourceResult {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            match call.function.as_ref() {
+            match call.function() {
                 "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
                     wasm_junction_conformance::RESOURCE_HOST,
                     "file",
@@ -1204,7 +1204,7 @@ struct AwaitTimer(Rc<Cell<bool>>);
 
 impl Middleware for AwaitTimer {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "normalize" {
+        if call.function() == "normalize" {
             JsFuture::from(delay(10))
                 .await
                 .map_err(|error| CallError::trap(format!("timer failed: {error:?}")))?;
@@ -1218,7 +1218,7 @@ struct AwaitRoutedCall(Rc<Cell<bool>>);
 
 impl Middleware for AwaitRoutedCall {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.callee.as_ref() == "translator" {
+        if call.callee() == "translator" {
             JsFuture::from(delay(10))
                 .await
                 .map_err(|error| CallError::trap(format!("timer failed: {error:?}")))?;
@@ -1232,7 +1232,7 @@ struct RecordCalls(Rc<RefCell<Vec<String>>>);
 
 impl Middleware for RecordCalls {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        self.0.borrow_mut().push(call.interface.to_string());
+        self.0.borrow_mut().push(call.interface().to_owned());
         next.run(call).await
     }
 }
@@ -1266,7 +1266,7 @@ impl Provider for CycleBack {
             handle
                 .0
                 .within(context)
-                .call(CYCLE_A, "recurse", call.args)
+                .call(CYCLE_A, "recurse", call.args().values().cloned().collect())
                 .await
         })
     }
@@ -1276,7 +1276,7 @@ struct RefuseDecoration(Rc<Cell<usize>>);
 
 impl Middleware for RefuseDecoration {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == DECORATION {
+        if call.interface() == DECORATION {
             self.0.set(self.0.get() + 1);
             Err(CallError::refused("decoration refused"))
         } else {
@@ -1435,9 +1435,7 @@ impl Provider for DelayedDecoration {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            let [Val::String(text)] = call.args.as_slice() else {
-                return Err(CallError::trap("decoration expected one string"));
-            };
+            let text = call.args().get_as::<String>("text")?;
             JsFuture::from(delay(10))
                 .await
                 .map_err(|error| CallError::trap(format!("timer failed: {error:?}")))?;
