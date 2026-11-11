@@ -3,11 +3,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
 use wasm_junction::__private::Handle;
-use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, InterfaceHandle, Provided, Provider, Val, Vals,
-};
+use wasm_junction::{App, CallContext, CallError, InterfaceHandle, Provided, Val};
 
-use crate::RELOAD_GATE;
+use crate::reload_bindings::gate;
 
 #[derive(Debug, Default)]
 struct GateState {
@@ -26,7 +24,7 @@ impl ReloadHost {
     /// Wraps this host as the fixture's gate provider.
     #[must_use]
     pub fn provided(self) -> Provided {
-        Provided::new(RELOAD_GATE, self)
+        gate::provider(self)
     }
 
     /// Reports whether a guest is waiting at the gate.
@@ -82,38 +80,29 @@ impl ReloadHost {
     }
 }
 
-impl Provider for ReloadHost {
-    fn call<'a>(
-        &'a self,
-        _context: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            if call.function.as_ref() != "wait" {
-                return Err(CallError::unavailable("reload gate has no such function"));
+impl gate::Host for ReloadHost {
+    async fn wait(&self, _context: &CallContext) -> Result<(), CallError> {
+        poll_fn(|context| {
+            let (released, entered_waker) = {
+                let mut state = self.lock();
+                state.entered = true;
+                state.waiting = true;
+                state.waker = Some(context.waker().clone());
+                (state.released, state.entered_waker.take())
+            };
+            if let Some(waker) = entered_waker {
+                waker.wake();
             }
-            poll_fn(|context| {
-                let (released, entered_waker) = {
-                    let mut state = self.lock();
-                    state.entered = true;
-                    state.waiting = true;
-                    state.waker = Some(context.waker().clone());
-                    (state.released, state.entered_waker.take())
-                };
-                if let Some(waker) = entered_waker {
-                    waker.wake();
-                }
-                if released {
-                    let mut state = self.lock();
-                    state.waiting = false;
-                    state.waker = None;
-                    Poll::Ready(Ok(Vec::new()))
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await
+            if released {
+                let mut state = self.lock();
+                state.waiting = false;
+                state.waker = None;
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Pending
+            }
         })
+        .await
     }
 }
 

@@ -24,6 +24,10 @@ mod value_stream_bindings {
     });
 }
 
+mod reload_bindings {
+    wasm_junction::bindgen!({ path: "reload-wit", interfaces: ["example:reload/gate@0.1.0"] });
+}
+
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
