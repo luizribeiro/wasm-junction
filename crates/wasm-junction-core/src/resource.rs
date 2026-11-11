@@ -32,6 +32,20 @@ impl Resource {
         Self::new(interface, name, id, ResourceOwnership::Borrow, None)
     }
 
+    /// Returns a borrowed view of this handle.
+    ///
+    /// Use this to lend a handle received from a call without transferring its ownership.
+    #[must_use]
+    pub fn borrow(&self) -> Self {
+        Self {
+            interface: self.interface.clone(),
+            name: self.name.clone(),
+            id: self.id,
+            ownership: ResourceOwnership::Borrow,
+            invocation: self.invocation,
+        }
+    }
+
     /// Creates an invocation-owned handle for an engine-provided resource.
     #[doc(hidden)]
     #[must_use]
@@ -412,6 +426,22 @@ mod tests {
         assert_eq!(resource.id(), 7);
         assert_eq!(resource.ownership(), ResourceOwnership::Borrow);
         assert_eq!(Val::Resource(resource.clone()), Val::Resource(resource));
+    }
+
+    #[test]
+    fn borrowed_view_preserves_identity_and_invocation() {
+        let invocation = InvocationId::__from_counter(7);
+        let owned =
+            Resource::__owned_for_invocation("example:host/files@1.0.0", "file", 3, invocation);
+
+        let borrowed = owned.borrow();
+
+        assert_eq!(borrowed.interface(), owned.interface());
+        assert_eq!(borrowed.name(), owned.name());
+        assert_eq!(borrowed.id(), owned.id());
+        assert_eq!(borrowed.invocation_id(), Some(invocation));
+        assert_eq!(borrowed.ownership(), ResourceOwnership::Borrow);
+        assert_eq!(owned.ownership(), ResourceOwnership::Own);
     }
 
     #[test]
