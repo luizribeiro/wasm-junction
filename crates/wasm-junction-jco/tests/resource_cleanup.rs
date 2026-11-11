@@ -90,6 +90,14 @@ impl host::Host for FailingDropHost {
         Ok(format!("profile:{user}"))
     }
 
+    fn session_hold(
+        &self,
+        _cx: &CallContext,
+        _session: &Session,
+    ) -> impl Future<Output = Result<(), CallError>> {
+        std::future::ready(Ok(()))
+    }
+
     fn drop_session(&self, cx: &CallContext, session: Session) -> Result<(), CallError> {
         self.0.attempts.borrow_mut().push(DropAttempt {
             resource: session.0,

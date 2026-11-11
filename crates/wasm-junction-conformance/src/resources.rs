@@ -61,6 +61,10 @@ impl host::Host for ResourceHost {
         }
     }
 
+    async fn session_hold(&self, _cx: &CallContext, _session: &String) -> Result<(), CallError> {
+        std::future::pending().await
+    }
+
     fn sessions(
         &self,
         _cx: &CallContext,

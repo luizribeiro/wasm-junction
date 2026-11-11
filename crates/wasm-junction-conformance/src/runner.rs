@@ -554,6 +554,46 @@ pub async fn run_guest_resource_forgery(engine: impl Engine + 'static) -> Result
     Ok(())
 }
 
+/// Checks whether host code can mint a handle for a resource retained by another component.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the second component can use the minted handle.
+pub async fn run_raw_resource_id_lending(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let (app, host) = shared_resource_app(engine).await?;
+    let holding = app.call(
+        "resource-client-a",
+        RESOURCE_CLIENT,
+        "open-and-hold",
+        Vec::new(),
+    );
+    let mut holding = std::pin::pin!(holding);
+    poll_fn(|context| match holding.as_mut().poll(context) {
+        Poll::Pending => Poll::Ready(Ok(())),
+        Poll::Ready(result) => Poll::Ready(Err(FixtureError::new(format!(
+            "component A did not retain its resource: {result:?}"
+        )))),
+    })
+    .await?;
+    if host.active_resources() != 1 {
+        return Err(FixtureError::new("component A did not open one resource"));
+    }
+
+    let borrowed = Resource::borrowed(RESOURCE_HOST, "session", 0);
+    expect_engine_rejection(
+        app.call(
+            "resource-client-b",
+            RESOURCE_CLIENT,
+            "inspect",
+            vec![Val::Resource(borrowed)],
+        )
+        .await,
+        "component B's host-minted resource id 0 (the probe assumes the first allocated id is 0)",
+    )
+}
+
 async fn shared_resource_app(
     engine: impl Engine + 'static,
 ) -> Result<(App, ResourceHost), FixtureError> {

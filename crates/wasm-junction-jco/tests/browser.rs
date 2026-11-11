@@ -28,9 +28,9 @@ use wasm_junction_conformance::{
     TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
     cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
     reload_v2_component, resource_component, resource_stream_component, run_default,
-    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
-    run_streams, sample_note, sample_summary, stream_component, translator_component,
-    trap_component, value_stream_component, writer_component,
+    run_host_owned_resource_lending, run_raw_resource_id_lending, run_reload, run_resource_refusal,
+    run_resources, run_routed, run_streams, sample_note, sample_summary, stream_component,
+    translator_component, trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 
@@ -321,6 +321,12 @@ async fn hosts_can_lend_owned_resources_to_another_component() {
     run_host_owned_resource_lending(JcoEngine::new())
         .await
         .unwrap();
+}
+
+#[wasm_bindgen_test]
+#[ignore = "host code can mint handles from raw ids"]
+async fn host_minted_handles_cannot_reach_another_components_resource() {
+    run_raw_resource_id_lending(JcoEngine::new()).await.unwrap();
 }
 
 #[wasm_bindgen_test]

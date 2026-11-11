@@ -8,6 +8,7 @@ interface host {
     resource session {
         constructor(user: string);
         profile: func() -> string;
+        hold: async func();
     }
 }
 
@@ -21,6 +22,7 @@ interface client {
     round-trip-file: func(value: file) -> file;
     round-trip: func(value: session) -> session;
     return-sessions: func() -> list<session>;
+    open-and-hold: async func();
 }
 
 world resource-client {

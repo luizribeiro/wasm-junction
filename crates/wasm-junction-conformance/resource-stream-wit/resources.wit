@@ -8,6 +8,7 @@ interface host {
     resource session {
         constructor(user: string);
         profile: func() -> string;
+        hold: async func();
     }
     sessions: func(users: list<string>) -> stream<session>;
     accept-sessions: async func(values: stream<session>) -> string;

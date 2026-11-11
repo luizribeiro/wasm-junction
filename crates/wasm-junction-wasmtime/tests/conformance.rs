@@ -20,8 +20,8 @@ use wasm_junction_conformance::{
     ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE,
     WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
     reload_v2_component, resource_component, run, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
-    sample_note, translator_component, trap_component, writer_component,
+    run_host_owned_resource_lending, run_raw_resource_id_lending, run_reload, run_resource_refusal,
+    run_resources, run_routed, sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -280,6 +280,12 @@ fn hosts_can_lend_owned_resources_to_another_component() {
 #[test]
 fn guests_cannot_use_resource_handles_they_do_not_hold() {
     block_on(run_guest_resource_forgery(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+#[ignore = "host code can mint handles from raw ids"]
+fn host_minted_handles_cannot_reach_another_components_resource() {
+    block_on(run_raw_resource_id_lending(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
