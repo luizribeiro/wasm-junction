@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use wasm_junction::__private::Handle;
-use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, TrapCode, Val};
+use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, Loaded, TrapCode, Val};
 use wasm_junction_conformance::{RESOURCE_CLIENT, resource_component};
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -59,15 +59,18 @@ struct FailingDropState {
 struct Session(u32);
 
 impl FailingDropHost {
-    fn app(&self) -> App {
+    fn app(&self) -> (App, Loaded) {
         let app = App::builder()
             .engine(WasmtimeEngine::new().unwrap())
-            .provide(host::provider(self.clone()))
             .build()
             .unwrap();
         let component = Component::from_bytes(resource_component()).unwrap();
-        block_on(app.load("resource-client", component)).unwrap();
-        app
+        let component = block_on(
+            app.load("resource-client", component)
+                .link(host::provider(self.clone())),
+        )
+        .unwrap();
+        (app, component)
     }
 
     fn remove_failed_resource(&self) {
@@ -127,12 +130,9 @@ impl host::Host for FailingDropHost {
 #[test]
 fn successful_calls_report_cleanup_failures_after_attempting_every_drop() {
     let provider = FailingDropHost::default();
-    let handle = Handle::new(
-        provider.app(),
-        Arc::from("resource-client"),
-        RESOURCE_CLIENT,
-    )
-    .with(DropMarker(42));
+    let (app, _) = provider.app();
+    let handle =
+        Handle::new(app, Arc::from("resource-client"), RESOURCE_CLIENT).with(DropMarker(42));
     let error = block_on(handle.call(RESOURCE_CLIENT, "retain", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Trap);
     assert!(error.to_string().contains("drop refused for session#0"));
@@ -158,13 +158,9 @@ fn successful_calls_report_cleanup_failures_after_attempting_every_drop() {
 #[test]
 fn refusals_keep_their_kind_when_cleanup_fails() {
     let provider = FailingDropHost::default();
-    let error = block_on(provider.app().call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "drop-after-refusal",
-        Vec::new(),
-    ))
-    .unwrap_err();
+    let (_, component) = provider.app();
+    let error =
+        block_on(component.call(RESOURCE_CLIENT, "drop-after-refusal", Vec::new())).unwrap_err();
 
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "profile refused");
@@ -189,13 +185,9 @@ fn refusals_keep_their_kind_when_cleanup_fails() {
 #[test]
 fn traps_include_cleanup_failures_after_attempting_every_drop() {
     let provider = FailingDropHost::default();
-    let error = block_on(provider.app().call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "run",
-        vec![Val::Bool(true)],
-    ))
-    .unwrap_err();
+    let (_, component) = provider.app();
+    let error =
+        block_on(component.call(RESOURCE_CLIENT, "run", vec![Val::Bool(true)])).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Trap);
     assert_eq!(
         error.to_string(),

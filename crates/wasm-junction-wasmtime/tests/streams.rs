@@ -115,35 +115,36 @@ fn host_streams_reach_the_guest_and_close_on_early_drop() {
             let host = StreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(host.clone().provided())
                 .build()
                 .unwrap();
-            app.load(
-                "streams",
-                Component::from_bytes(stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
+            let component = app
+                .load(
+                    "streams",
+                    Component::from_bytes(stream_component()).unwrap(),
+                )
+                .link(host.clone().provided())
+                .await
+                .unwrap();
 
-            let output = app
-                .call("streams", STREAM_PROBE, "motd", Vec::new())
+            let output = component
+                .call(STREAM_PROBE, "motd", Vec::new())
                 .await
                 .unwrap();
             assert_eq!(output, [Val::from("Have a good day.")]);
-            app.call("streams", STREAM_PROBE, "audit", Vec::new())
+            component
+                .call(STREAM_PROBE, "audit", Vec::new())
                 .await
                 .unwrap();
             assert_eq!(host.audit(), b"opened note\n");
 
-            let nested_import = app
-                .call("streams", STREAM_PROBE, "optional", Vec::new())
+            let nested_import = component
+                .call(STREAM_PROBE, "optional", Vec::new())
                 .await
                 .unwrap();
             assert_eq!(nested_import, [Val::from("nested import")]);
 
-            let mut nested_export = app
+            let mut nested_export = component
                 .call(
-                    "streams",
                     STREAM_PROBE,
                     "echo-optional",
                     vec![Val::Option(Some(Box::new(
@@ -158,9 +159,8 @@ fn host_streams_reach_the_guest_and_close_on_early_drop() {
             let input = InputStream::try_from(*stream).unwrap();
             assert_eq!(input.read_all().await.unwrap(), b"nested export");
 
-            let accepted = app
+            let accepted = component
                 .call(
-                    "streams",
                     STREAM_PROBE,
                     "accept",
                     vec![OutputStream::from_bytes(b"export argument").into()],
@@ -169,21 +169,22 @@ fn host_streams_reach_the_guest_and_close_on_early_drop() {
                 .unwrap();
             assert_eq!(accepted, [Val::from("export argument")]);
 
-            let mut returned = app
-                .call("streams", STREAM_PROBE, "return-host", Vec::new())
+            let mut returned = component
+                .call(STREAM_PROBE, "return-host", Vec::new())
                 .await
                 .unwrap();
             let input = InputStream::try_from(returned.remove(0)).unwrap();
             assert_eq!(input.read_all().await.unwrap(), b"Have a good day.");
 
-            let error = app
-                .call("streams", STREAM_PROBE, "return-guest", Vec::new())
+            let error = component
+                .call(STREAM_PROBE, "return-guest", Vec::new())
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), CallErrorKind::Refused);
             assert!(error.to_string().contains("store ends with each call"));
 
-            app.call("streams", STREAM_PROBE, "drop-early", Vec::new())
+            component
+                .call(STREAM_PROBE, "drop-early", Vec::new())
                 .await
                 .unwrap();
             assert!(host.reader_closed());
@@ -203,16 +204,18 @@ fn open_guest_stream_is_aborted_when_its_store_ends() {
             let host = RetainHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(host.clone().provided())
                 .build()
                 .unwrap();
-            app.load(
-                "streams",
-                Component::from_bytes(stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
-            app.call("streams", STREAM_PROBE, "leave-open", Vec::new())
+            let component = app
+                .load(
+                    "streams",
+                    Component::from_bytes(stream_component()).unwrap(),
+                )
+                .link(host.clone().provided())
+                .await
+                .unwrap();
+            component
+                .call(STREAM_PROBE, "leave-open", Vec::new())
                 .await
                 .unwrap();
 
@@ -236,23 +239,19 @@ fn string_streams_cross_imports_and_exports_in_order() {
             let host = ValueStreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(host.clone().provided())
                 .build()
                 .unwrap();
-            app.load(
-                "value-streams",
-                Component::from_bytes(value_stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
-
-            let output = app
-                .call(
+            let component = app
+                .load(
                     "value-streams",
-                    VALUE_STREAM_PROBE,
-                    "exchange-strings",
-                    Vec::new(),
+                    Component::from_bytes(value_stream_component()).unwrap(),
                 )
+                .link(host.clone().provided())
+                .await
+                .unwrap();
+
+            let output = component
+                .call(VALUE_STREAM_PROBE, "exchange-strings", Vec::new())
                 .await
                 .unwrap();
             assert_eq!(
@@ -264,36 +263,23 @@ fn string_streams_cross_imports_and_exports_in_order() {
             );
             assert_eq!(host.strings(), ["guest one", "guest two"]);
 
-            app.call(
-                "value-streams",
-                VALUE_STREAM_PROBE,
-                "send-lists",
-                Vec::new(),
-            )
-            .await
-            .unwrap();
+            component
+                .call(VALUE_STREAM_PROBE, "send-lists", Vec::new())
+                .await
+                .unwrap();
             assert_eq!(host.lists(), [vec![1, 2], vec![3]]);
 
             let input = OutputStream::from_items(["first".to_owned(), "second".to_owned()]);
             assert_eq!(
-                app.call(
-                    "value-streams",
-                    VALUE_STREAM_PROBE,
-                    "echo-strings",
-                    vec![input.into()],
-                )
-                .await
-                .unwrap(),
+                component
+                    .call(VALUE_STREAM_PROBE, "echo-strings", vec![input.into()],)
+                    .await
+                    .unwrap(),
                 [Val::List(vec![Val::from("first"), Val::from("second")])]
             );
 
-            let mut returned = app
-                .call(
-                    "value-streams",
-                    VALUE_STREAM_PROBE,
-                    "return-host-strings",
-                    Vec::new(),
-                )
+            let mut returned = component
+                .call(VALUE_STREAM_PROBE, "return-host-strings", Vec::new())
                 .await
                 .unwrap();
             let Val::Stream(stream) = returned.remove(0) else {
@@ -319,29 +305,26 @@ fn nested_value_streams_round_trip_and_middleware_filters_items() {
             let host = ValueStreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(host.provided())
                 .build()
                 .unwrap();
-            app.load(
-                "value-streams",
-                Component::from_bytes(value_stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
+            let component = app
+                .load(
+                    "value-streams",
+                    Component::from_bytes(value_stream_component()).unwrap(),
+                )
+                .link(host.provided())
+                .await
+                .unwrap();
 
             let lists = OutputStream::from_items([vec![1_u32, 2], vec![3]]);
             let lists = lists.__into_handle_with(|items| {
                 Ok(Val::List(items.into_iter().map(Val::U32).collect()))
             });
             assert_eq!(
-                app.call(
-                    "value-streams",
-                    VALUE_STREAM_PROBE,
-                    "echo-lists",
-                    vec![Val::Stream(lists)],
-                )
-                .await
-                .unwrap(),
+                component
+                    .call(VALUE_STREAM_PROBE, "echo-lists", vec![Val::Stream(lists)],)
+                    .await
+                    .unwrap(),
                 [Val::List(vec![
                     Val::List(vec![Val::U32(1), Val::U32(2)]),
                     Val::List(vec![Val::U32(3)]),
@@ -375,14 +358,10 @@ fn nested_value_streams_round_trip_and_middleware_filters_items() {
                     .collect(),
             );
             assert_eq!(
-                app.call(
-                    "value-streams",
-                    VALUE_STREAM_PROBE,
-                    "echo-nested",
-                    vec![Val::Stream(stream)],
-                )
-                .await
-                .unwrap(),
+                component
+                    .call(VALUE_STREAM_PROBE, "echo-nested", vec![Val::Stream(stream)],)
+                    .await
+                    .unwrap(),
                 [expected]
             );
 
@@ -393,14 +372,14 @@ fn nested_value_streams_round_trip_and_middleware_filters_items() {
             ]))
             .filter_items(|item| item != &Val::from("hidden"));
             assert_eq!(
-                app.call(
-                    "value-streams",
-                    VALUE_STREAM_PROBE,
-                    "echo-strings",
-                    vec![Val::Stream(stream)],
-                )
-                .await
-                .unwrap(),
+                component
+                    .call(
+                        VALUE_STREAM_PROBE,
+                        "echo-strings",
+                        vec![Val::Stream(stream)],
+                    )
+                    .await
+                    .unwrap(),
                 [Val::List(vec![Val::from("visible"), Val::from("last")])]
             );
         });
@@ -415,25 +394,22 @@ fn resource_stream_items_are_checked_as_invocation_handles() {
             let host = ResourceHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(host.clone().provided())
                 .build()
                 .unwrap();
-            app.load(
-                "resources",
-                Component::from_bytes(resource_stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
+            let component = app
+                .load(
+                    "resources",
+                    Component::from_bytes(resource_stream_component()).unwrap(),
+                )
+                .link(host.clone().provided())
+                .await
+                .unwrap();
 
             assert_eq!(
-                app.call(
-                    "resources",
-                    RESOURCE_CLIENT,
-                    "use-host-sessions",
-                    Vec::new(),
-                )
-                .await
-                .unwrap(),
+                component
+                    .call(RESOURCE_CLIENT, "use-host-sessions", Vec::new(),)
+                    .await
+                    .unwrap(),
                 [Val::List(vec![
                     Val::from("profile:Ada"),
                     Val::from("profile:Grace")
@@ -446,26 +422,17 @@ fn resource_stream_items_are_checked_as_invocation_handles() {
                 "session",
                 7,
             )]);
-            let error = app
-                .call(
-                    "resources",
-                    RESOURCE_CLIENT,
-                    "use-sessions",
-                    vec![foreign.into()],
-                )
+            let error = component
+                .call(RESOURCE_CLIENT, "use-sessions", vec![foreign.into()])
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), CallErrorKind::Refused);
             assert!(error.to_string().contains("does not import resource"));
             assert!(
-                app.call(
-                    "resources",
-                    RESOURCE_CLIENT,
-                    "use-host-sessions",
-                    Vec::new()
-                )
-                .await
-                .is_ok()
+                component
+                    .call(RESOURCE_CLIENT, "use-host-sessions", Vec::new())
+                    .await
+                    .is_ok()
             );
         });
 }
@@ -479,23 +446,19 @@ fn later_invalid_resource_stream_item_cleans_earlier_items() {
             let host = InvalidResourceStreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(provided(RESOURCE_HOST, host.clone()))
                 .build()
                 .unwrap();
-            app.load(
-                "resources",
-                Component::from_bytes(resource_stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
-
-            let error = app
-                .call(
+            let component = app
+                .load(
                     "resources",
-                    RESOURCE_CLIENT,
-                    "use-host-sessions",
-                    Vec::new(),
+                    Component::from_bytes(resource_stream_component()).unwrap(),
                 )
+                .link(provided(RESOURCE_HOST, host.clone()))
+                .await
+                .unwrap();
+
+            let error = component
+                .call(RESOURCE_CLIENT, "use-host-sessions", Vec::new())
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -513,23 +476,19 @@ fn guest_resource_conversion_failure_aborts_the_host_stream() {
             let host = InvalidResourceStreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(provided(RESOURCE_HOST, host.clone()))
                 .build()
                 .unwrap();
-            app.load(
-                "resources",
-                Component::from_bytes(resource_stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
-
-            let error = app
-                .call(
+            let component = app
+                .load(
                     "resources",
-                    RESOURCE_CLIENT,
-                    "send-invalid-sessions",
-                    Vec::new(),
+                    Component::from_bytes(resource_stream_component()).unwrap(),
                 )
+                .link(provided(RESOURCE_HOST, host.clone()))
+                .await
+                .unwrap();
+
+            let error = component
+                .call(RESOURCE_CLIENT, "send-invalid-sessions", Vec::new())
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -541,7 +500,8 @@ fn guest_resource_conversion_failure_aborts_the_host_stream() {
             );
             assert_eq!(host.0.active.load(Ordering::Relaxed), 0);
             assert_eq!(
-                app.call("resources", RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
+                component
+                    .call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
                     .await
                     .unwrap(),
                 [Val::from("profile:recovered")]
@@ -559,9 +519,9 @@ fn unsupported_stream_items_are_refused_at_load_without_poisoning_the_app() {
             let host = StreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(host.provided())
                 .build()
                 .unwrap();
+            let provider = host.provided();
             let cases = [
                 (
                     "named-result",
@@ -600,17 +560,21 @@ fn unsupported_stream_items_are_refused_at_load_without_poisoning_the_app() {
                 ),
             ];
             let error = app
-                .load("named-record", Component::from_bytes(named_value_stream_component())
-                        .unwrap()
-                        )
+                .load(
+                    "named-record",
+                    Component::from_bytes(named_value_stream_component()).unwrap(),
+                )
+                .link(provider.clone())
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("stream item type `record`"));
             for (name, wit, shape) in cases {
                 let error = app
-                    .load(name, Component::from_bytes(unsupported_stream_component(wit))
-                            .unwrap()
-                            )
+                    .load(
+                        name,
+                        Component::from_bytes(unsupported_stream_component(wit)).unwrap(),
+                    )
+                    .link(provider.clone())
                     .await
                     .unwrap_err();
                 assert_eq!(
@@ -621,13 +585,16 @@ fn unsupported_stream_items_are_refused_at_load_without_poisoning_the_app() {
                 );
             }
 
-            app.load("streams", Component::from_bytes(stream_component())
-                    .unwrap()
-                    )
-            .await
-            .unwrap();
+            let component = app
+                .load(
+                    "streams",
+                    Component::from_bytes(stream_component()).unwrap(),
+                )
+                .link(provider)
+                .await
+                .unwrap();
             assert!(
-                app.call("streams", STREAM_PROBE, "motd", Vec::new())
+                component.call(STREAM_PROBE, "motd", Vec::new())
                     .await
                     .is_ok()
             );
@@ -658,17 +625,18 @@ fn poisoned_invocation_blocks_further_stream_effects() {
             let host = PoisonHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(host.clone().provided())
                 .build()
                 .unwrap();
-            app.load(
-                "streams",
-                Component::from_bytes(stream_component()).unwrap(),
-            )
-            .await
-            .unwrap();
-            let error = app
-                .call("streams", STREAM_PROBE, "poison-streams", Vec::new())
+            let component = app
+                .load(
+                    "streams",
+                    Component::from_bytes(stream_component()).unwrap(),
+                )
+                .link(host.clone().provided())
+                .await
+                .unwrap();
+            let error = component
+                .call(STREAM_PROBE, "poison-streams", Vec::new())
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -696,22 +664,22 @@ fn guest_reads_the_first_chunk_before_requesting_the_second() {
     let host = StreamHost::default();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(host.clone().provided())
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load(
                 "streams",
                 Component::from_bytes(stream_component()).unwrap(),
             )
+            .link(host.clone().provided())
             .into_future(),
         )
         .unwrap();
 
     let (sender, receiver) = mpsc::channel();
     let _worker = std::thread::spawn(move || {
-        let result = runtime.block_on(app.call("streams", STREAM_PROBE, "incremental", Vec::new()));
+        let result = runtime.block_on(component.call(STREAM_PROBE, "incremental", Vec::new()));
         sender.send(result).unwrap();
     });
 

@@ -131,11 +131,24 @@ impl Drop for NotesDirectory {
 fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, agent::Agent) {
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
-        .provide(wasm_junction::wasi::http::provider())
         .middleware(policy)
         .build()
         .unwrap();
+    let notes_tools = block_on(
+        app.load(
+            "notes-tools",
+            Component::from_bytes(NOTES_TOOLS_COMPONENT).unwrap(),
+        )
+        .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
+    let agent = block_on(
+        app.load("agent", Component::from_bytes(AGENT_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider())
+            .link_component(&notes_tools),
+    )
+    .unwrap();
     app.configure_wasi(
         "notes-tools",
         wasm_junction::WasiSettings::new().preopen(&notes.0, "/notes", Access::ReadOnly),
@@ -143,15 +156,7 @@ fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, ag
     .unwrap();
     app.configure_wasi("agent", wasm_junction::WasiSettings::new().network(true))
         .unwrap();
-    block_on(app.load_all([
-        (
-            "notes-tools",
-            Component::from_bytes(NOTES_TOOLS_COMPONENT).unwrap(),
-        ),
-        ("agent", Component::from_bytes(AGENT_COMPONENT).unwrap()),
-    ]))
-    .unwrap();
-    let agent = app.get::<agent::Agent>("agent").unwrap();
+    let agent = agent.get::<agent::Agent>().unwrap();
     (app, agent)
 }
 
