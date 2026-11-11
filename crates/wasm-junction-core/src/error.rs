@@ -221,6 +221,12 @@ impl CallError {
         self.kind
     }
 
+    /// Returns the complete error message, including lines omitted by [`Display`].
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     /// Returns the structured cause when guest WebAssembly raised this trap.
     #[must_use]
     pub const fn trap_code(&self) -> Option<TrapCode> {
@@ -287,7 +293,13 @@ impl Display for CallError {
     }
 }
 
-impl Error for CallError {}
+impl Error for CallError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.cleanup_error
+            .as_deref()
+            .map(|error| error as &(dyn Error + 'static))
+    }
+}
 
 impl From<TypeError> for CallError {
     fn from(error: TypeError) -> Self {
@@ -368,6 +380,10 @@ mod tests {
             error.to_string(),
             "wasm trap: unreachable instruction executed"
         );
+        assert_eq!(
+            error.message(),
+            "wasm trap: unreachable instruction executed\nwasm backtrace follows"
+        );
         assert_eq!(error.kind(), CallErrorKind::Trap);
         assert_eq!(error.trap_code(), Some(TrapCode::Unreachable));
         assert_eq!(
@@ -394,6 +410,11 @@ mod tests {
             caller_cleanup.cleanup_error().unwrap().to_string(),
             "callee cleanup failed"
         );
+        let newest_source = Error::source(&error).unwrap();
+        assert_eq!(newest_source.to_string(), "caller cleanup failed");
+        let earlier_source = newest_source.source().unwrap();
+        assert_eq!(earlier_source.to_string(), "callee cleanup failed");
+        assert!(earlier_source.source().is_none());
     }
 
     #[test]
@@ -404,6 +425,7 @@ mod tests {
         ] {
             assert_eq!(error.trap_code(), None);
             assert_eq!(error.backtrace(), None);
+            assert!(Error::source(&error).is_none());
         }
     }
 }
