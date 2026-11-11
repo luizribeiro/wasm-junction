@@ -6,7 +6,7 @@ use wasmtime_wasi::p2::bindings::sockets::tcp::{self, HostTcpSocket, ShutdownTyp
 use wasmtime_wasi::p2::bindings::sockets::tcp_create_socket;
 use wasmtime_wasi::p2::{DynInputStream, DynOutputStream, DynPollable, SocketError, SocketResult};
 
-use super::super::{Real, ToVal, finish, open_channel, scope_values, shape, trampoline, views};
+use super::super::{Real, finish, into_val, open_channel, scope_values, shape, trampoline, views};
 use super::gate::socket_options;
 use super::{StoreData, copy_context, gate_socket, validate_tcp};
 
@@ -17,7 +17,7 @@ async fn start_bind(
     address: IpSocketAddress,
 ) -> SocketResult<()> {
     let socket_id = socket.rep();
-    let context = address.to_val();
+    let context = into_val(address);
     let result =
         HostTcpSocket::start_bind(&mut views::sockets(store), socket, network, address).await;
     if result.is_ok() {
@@ -33,7 +33,7 @@ fn start_connect(
     address: IpSocketAddress,
 ) -> SocketResult<()> {
     let socket_id = socket.rep();
-    let context = address.to_val();
+    let context = into_val(address);
     let result = HostTcpSocket::start_connect(&mut views::sockets(store), socket, network, address);
     if result.is_ok() {
         store.set_wasi_handle_context(socket_id, context);
@@ -67,9 +67,10 @@ fn accept(
 )> {
     let (socket, input, output) = HostTcpSocket::accept(&mut views::sockets(store), listener)?;
     let socket_id = socket.rep();
-    let address =
-        HostTcpSocket::remote_address(&mut views::sockets(store), Resource::new_borrow(socket_id))?
-            .to_val();
+    let address = into_val(HostTcpSocket::remote_address(
+        &mut views::sockets(store),
+        Resource::new_borrow(socket_id),
+    )?);
     for id in [socket_id, input.rep(), output.rep()] {
         store.set_wasi_handle_context(id, address.clone());
     }

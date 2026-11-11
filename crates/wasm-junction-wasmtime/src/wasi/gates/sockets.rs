@@ -4,9 +4,9 @@ use wasmtime_wasi::p2::bindings::sockets::{ip_name_lookup, network, tcp, udp};
 use wasmtime_wasi::p2::{DynPollable, IoError, SocketResult};
 
 use super::{
-    Real, ToVal, WitResource, add_handle_contexts, close_channel, finish, no_resource_validation,
-    scope_values, shape, trampoline, validate_borrowed, validate_error_borrow,
-    validate_handle_contexts, validate_owned, views,
+    Real, WitResource, add_handle_contexts, close_channel, finish, into_val,
+    no_resource_validation, scope_values, shape, trampoline, validate_borrowed,
+    validate_error_borrow, validate_handle_contexts, validate_owned, views,
 };
 use crate::engine::StoreData;
 
@@ -113,7 +113,7 @@ fn resolve_addresses(
     if !enabled {
         return Err(network::ErrorCode::AccessDenied.into());
     }
-    let context = name.clone().to_val();
+    let context = into_val(name.clone());
     let stream =
         ip_name_lookup::Host::resolve_addresses(&mut views::sockets(store), network, name)?;
     store.set_wasi_handle_context(stream.rep(), context);

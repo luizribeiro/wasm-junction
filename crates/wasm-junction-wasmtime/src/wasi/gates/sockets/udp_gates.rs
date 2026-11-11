@@ -5,7 +5,7 @@ use wasmtime_wasi::p2::bindings::sockets::udp::{self, HostUdpSocket};
 use wasmtime_wasi::p2::bindings::sockets::udp_create_socket;
 use wasmtime_wasi::p2::{DynPollable, SocketError, SocketResult};
 
-use super::super::{Real, ToVal, finish, open_channel, scope_values, shape, trampoline, views};
+use super::super::{Real, finish, into_val, open_channel, scope_values, shape, trampoline, views};
 use super::gate::socket_options;
 use super::{
     StoreData, copy_context, gate_socket, validate_incoming, validate_outgoing, validate_udp,
@@ -18,7 +18,7 @@ async fn start_bind(
     address: IpSocketAddress,
 ) -> SocketResult<()> {
     let socket_id = socket.rep();
-    let context = address.to_val();
+    let context = into_val(address);
     let result =
         HostUdpSocket::start_bind(&mut views::sockets(store), socket, network, address).await;
     if result.is_ok() {
@@ -36,7 +36,7 @@ async fn stream(
     Resource<udp::OutgoingDatagramStream>,
 )> {
     let socket_id = socket.rep();
-    let remote_context = remote.map(ToVal::to_val);
+    let remote_context = remote.map(into_val);
     let streams = HostUdpSocket::stream(&mut views::sockets(store), socket, remote).await?;
     if let Some(context) = remote_context {
         store.set_wasi_handle_context(socket_id, context);
