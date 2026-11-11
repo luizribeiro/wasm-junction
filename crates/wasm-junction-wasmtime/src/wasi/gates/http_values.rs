@@ -1,4 +1,4 @@
-use super::{FromVal, ToVal, shape};
+use super::{FromVal, ToVal, WasiVal, shape};
 use wasm_junction_core::{CallError, Val};
 use wasmtime_wasi_http::p2::bindings::http::types::{
     DnsErrorPayload as P2DnsErrorPayload, ErrorCode as P2ErrorCode,
@@ -61,18 +61,21 @@ fn without_payload<T>(value: Option<Box<Val>>, result: T) -> Result<T, CallError
 
 macro_rules! error_enum {
     ($ty:ty, $expected:literal, $other:ty, $($case:literal => $variant:ident),+ $(,)?) => {
-        impl ToVal for $ty {
-            fn to_val(self) -> Val {
-                match self {
-                    $(Self::$variant => variant($case, None),)+
-                    Self::Other(value) => variant("other", Some(value.to_val())),
-                }
+        impl From<$ty> for WasiVal {
+            fn from(value: $ty) -> Self {
+                type Value = $ty;
+                Self(match value {
+                    $(Value::$variant => variant($case, None),)+
+                    Value::Other(value) => variant("other", Some(value.to_val())),
+                })
             }
         }
 
-        impl FromVal for $ty {
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                let Val::Variant { case, value } = value else {
+        impl TryFrom<WasiVal> for $ty {
+            type Error = CallError;
+
+            fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+                let Val::Variant { case, value } = value.0 else {
                     return Err(shape($expected));
                 };
                 match (case.as_str(), value) {
@@ -87,49 +90,50 @@ macro_rules! error_enum {
 
 macro_rules! error_code {
     ($error:ty, $dns:ident, $field_size:ident, $tls:ident) => {
-        impl ToVal for $error {
+        impl From<$error> for WasiVal {
             #[allow(clippy::too_many_lines, reason = "the WIT variant has 39 cases")]
-            fn to_val(self) -> Val {
-                let (case, value) = match self {
-                    Self::DnsTimeout => ("DNS-timeout", None),
-                    Self::DnsError(value) => (
+            fn from(error: $error) -> Self {
+                type ErrorCode = $error;
+                let (case, value) = match error {
+                    ErrorCode::DnsTimeout => ("DNS-timeout", None),
+                    ErrorCode::DnsError(value) => (
                         "DNS-error",
                         Some(record([
                             ("rcode", value.rcode.to_val()),
                             ("info-code", value.info_code.to_val()),
                         ])),
                     ),
-                    Self::DestinationNotFound => ("destination-not-found", None),
-                    Self::DestinationUnavailable => ("destination-unavailable", None),
-                    Self::DestinationIpProhibited => ("destination-IP-prohibited", None),
-                    Self::DestinationIpUnroutable => ("destination-IP-unroutable", None),
-                    Self::ConnectionRefused => ("connection-refused", None),
-                    Self::ConnectionTerminated => ("connection-terminated", None),
-                    Self::ConnectionTimeout => ("connection-timeout", None),
-                    Self::ConnectionReadTimeout => ("connection-read-timeout", None),
-                    Self::ConnectionWriteTimeout => ("connection-write-timeout", None),
-                    Self::ConnectionLimitReached => ("connection-limit-reached", None),
-                    Self::TlsProtocolError => ("TLS-protocol-error", None),
-                    Self::TlsCertificateError => ("TLS-certificate-error", None),
-                    Self::TlsAlertReceived(value) => (
+                    ErrorCode::DestinationNotFound => ("destination-not-found", None),
+                    ErrorCode::DestinationUnavailable => ("destination-unavailable", None),
+                    ErrorCode::DestinationIpProhibited => ("destination-IP-prohibited", None),
+                    ErrorCode::DestinationIpUnroutable => ("destination-IP-unroutable", None),
+                    ErrorCode::ConnectionRefused => ("connection-refused", None),
+                    ErrorCode::ConnectionTerminated => ("connection-terminated", None),
+                    ErrorCode::ConnectionTimeout => ("connection-timeout", None),
+                    ErrorCode::ConnectionReadTimeout => ("connection-read-timeout", None),
+                    ErrorCode::ConnectionWriteTimeout => ("connection-write-timeout", None),
+                    ErrorCode::ConnectionLimitReached => ("connection-limit-reached", None),
+                    ErrorCode::TlsProtocolError => ("TLS-protocol-error", None),
+                    ErrorCode::TlsCertificateError => ("TLS-certificate-error", None),
+                    ErrorCode::TlsAlertReceived(value) => (
                         "TLS-alert-received",
                         Some(record([
                             ("alert-id", value.alert_id.to_val()),
                             ("alert-message", value.alert_message.to_val()),
                         ])),
                     ),
-                    Self::HttpRequestDenied => ("HTTP-request-denied", None),
-                    Self::HttpRequestLengthRequired => ("HTTP-request-length-required", None),
-                    Self::HttpRequestBodySize(value) => {
+                    ErrorCode::HttpRequestDenied => ("HTTP-request-denied", None),
+                    ErrorCode::HttpRequestLengthRequired => ("HTTP-request-length-required", None),
+                    ErrorCode::HttpRequestBodySize(value) => {
                         ("HTTP-request-body-size", Some(value.to_val()))
                     }
-                    Self::HttpRequestMethodInvalid => ("HTTP-request-method-invalid", None),
-                    Self::HttpRequestUriInvalid => ("HTTP-request-URI-invalid", None),
-                    Self::HttpRequestUriTooLong => ("HTTP-request-URI-too-long", None),
-                    Self::HttpRequestHeaderSectionSize(value) => {
+                    ErrorCode::HttpRequestMethodInvalid => ("HTTP-request-method-invalid", None),
+                    ErrorCode::HttpRequestUriInvalid => ("HTTP-request-URI-invalid", None),
+                    ErrorCode::HttpRequestUriTooLong => ("HTTP-request-URI-too-long", None),
+                    ErrorCode::HttpRequestHeaderSectionSize(value) => {
                         ("HTTP-request-header-section-size", Some(value.to_val()))
                     }
-                    Self::HttpRequestHeaderSize(value) => (
+                    ErrorCode::HttpRequestHeaderSize(value) => (
                         "HTTP-request-header-size",
                         Some(Val::Option(value.map(|value| {
                             Box::new(record([
@@ -138,61 +142,63 @@ macro_rules! error_code {
                             ]))
                         }))),
                     ),
-                    Self::HttpRequestTrailerSectionSize(value) => {
+                    ErrorCode::HttpRequestTrailerSectionSize(value) => {
                         ("HTTP-request-trailer-section-size", Some(value.to_val()))
                     }
-                    Self::HttpRequestTrailerSize(value) => (
+                    ErrorCode::HttpRequestTrailerSize(value) => (
                         "HTTP-request-trailer-size",
                         Some(record([
                             ("field-name", value.field_name.to_val()),
                             ("field-size", value.field_size.to_val()),
                         ])),
                     ),
-                    Self::HttpResponseIncomplete => ("HTTP-response-incomplete", None),
-                    Self::HttpResponseHeaderSectionSize(value) => {
+                    ErrorCode::HttpResponseIncomplete => ("HTTP-response-incomplete", None),
+                    ErrorCode::HttpResponseHeaderSectionSize(value) => {
                         ("HTTP-response-header-section-size", Some(value.to_val()))
                     }
-                    Self::HttpResponseHeaderSize(value) => (
+                    ErrorCode::HttpResponseHeaderSize(value) => (
                         "HTTP-response-header-size",
                         Some(record([
                             ("field-name", value.field_name.to_val()),
                             ("field-size", value.field_size.to_val()),
                         ])),
                     ),
-                    Self::HttpResponseBodySize(value) => {
+                    ErrorCode::HttpResponseBodySize(value) => {
                         ("HTTP-response-body-size", Some(value.to_val()))
                     }
-                    Self::HttpResponseTrailerSectionSize(value) => {
+                    ErrorCode::HttpResponseTrailerSectionSize(value) => {
                         ("HTTP-response-trailer-section-size", Some(value.to_val()))
                     }
-                    Self::HttpResponseTrailerSize(value) => (
+                    ErrorCode::HttpResponseTrailerSize(value) => (
                         "HTTP-response-trailer-size",
                         Some(record([
                             ("field-name", value.field_name.to_val()),
                             ("field-size", value.field_size.to_val()),
                         ])),
                     ),
-                    Self::HttpResponseTransferCoding(value) => {
+                    ErrorCode::HttpResponseTransferCoding(value) => {
                         ("HTTP-response-transfer-coding", Some(value.to_val()))
                     }
-                    Self::HttpResponseContentCoding(value) => {
+                    ErrorCode::HttpResponseContentCoding(value) => {
                         ("HTTP-response-content-coding", Some(value.to_val()))
                     }
-                    Self::HttpResponseTimeout => ("HTTP-response-timeout", None),
-                    Self::HttpUpgradeFailed => ("HTTP-upgrade-failed", None),
-                    Self::HttpProtocolError => ("HTTP-protocol-error", None),
-                    Self::LoopDetected => ("loop-detected", None),
-                    Self::ConfigurationError => ("configuration-error", None),
-                    Self::InternalError(value) => ("internal-error", Some(value.to_val())),
+                    ErrorCode::HttpResponseTimeout => ("HTTP-response-timeout", None),
+                    ErrorCode::HttpUpgradeFailed => ("HTTP-upgrade-failed", None),
+                    ErrorCode::HttpProtocolError => ("HTTP-protocol-error", None),
+                    ErrorCode::LoopDetected => ("loop-detected", None),
+                    ErrorCode::ConfigurationError => ("configuration-error", None),
+                    ErrorCode::InternalError(value) => ("internal-error", Some(value.to_val())),
                 };
-                variant(case, value)
+                Self(variant(case, value))
             }
         }
 
-        impl FromVal for $error {
+        impl TryFrom<WasiVal> for $error {
+            type Error = CallError;
+
             #[allow(clippy::too_many_lines, reason = "the WIT variant has 39 cases")]
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                let Val::Variant { case, value } = value else {
+            fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+                let Val::Variant { case, value } = value.0 else {
                     return Err(shape("error-code"));
                 };
                 match case.as_str() {
