@@ -31,17 +31,17 @@ http = { version = "1", optional = true }
 http-body = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["macros", "sync", "time"], optional = true }
-wasmtime = { version = "=49.0.3", default-features = false, features = ["component-model-async", "cranelift", "runtime", "std"] }
-wasmtime-wasi = { version = "=49.0.3", default-features = false, features = ["p2"], optional = true }
-wasmtime-wasi-http = { version = "=49.0.3", default-features = false, features = ["component-model-async", "default-send-request", "p2"], optional = true }
+wasmtime = { version = "49.0.3", default-features = false, features = ["component-model-async", "cranelift", "runtime", "std"] }
+wasmtime-wasi = { version = "49.0.3", default-features = false, features = ["p2"], optional = true }
+wasmtime-wasi-http = { version = "49.0.3", default-features = false, features = ["component-model-async", "default-send-request", "p2"], optional = true }
 
 [dev-dependencies]
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "time"] }
 wasm-junction = { path = "../wasm-junction", version = "=0.0.0", default-features = false, features = ["wasi"] }
 wasm-junction-conformance = { path = "../wasm-junction-conformance", version = "=0.0.0" }
-wit-parser = { version = "=0.259.0", default-features = false, features = ["std"] }
-wit-component = { version = "=0.259.0", default-features = false, features = ["dummy-module"] }
+wit-parser = { version = "0.259.0", default-features = false, features = ["std"] }
+wit-component = { version = "0.259.0", default-features = false, features = ["dummy-module"] }
 [build-dependencies]
 wasm-junction-guest-build = { path = "../wasm-junction-guest-build", version = "=0.0.0" }
 
