@@ -56,7 +56,7 @@ impl App {
                 &[],
             );
             if !dependents.is_empty() {
-                return Err(UnloadError::HasDependents {
+                return Err(UnloadError::InUse {
                     component: name.to_owned(),
                     dependents,
                 });
@@ -217,7 +217,7 @@ impl App {
                     &replacement.exports,
                 );
                 if !dependents.is_empty() {
-                    return Err(ReloadError::Breaking {
+                    return Err(ReloadError::InUse {
                         component: replacement.name.clone(),
                         dependents,
                     });

@@ -303,7 +303,7 @@ fn breaking_reload_names_component_dependents_and_force_is_clear() {
 
     let replacement = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
     let error = block_on(app.reload("translator", replacement())).unwrap_err();
-    let ReloadError::Breaking { dependents, .. } = error else {
+    let ReloadError::InUse { dependents, .. } = error else {
         panic!("expected a breaking reload");
     };
     assert!(dependents.iter().any(|item| item.contains("linked-writer")));
@@ -343,19 +343,19 @@ fn derived_typed_handles_share_a_dependency_lease() {
 
     let replacement = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
     let error = block_on(app.reload("journal", replacement())).unwrap_err();
-    let ReloadError::Breaking { dependents, .. } = error else {
+    let ReloadError::InUse { dependents, .. } = error else {
         panic!("expected the handle to prevent a breaking reload");
     };
     assert!(dependents[0].contains("host handle"));
     assert!(matches!(
         block_on(app.unload("journal")).unwrap_err(),
-        UnloadError::HasDependents { .. }
+        UnloadError::InUse { .. }
     ));
 
     drop(with_data);
     assert!(matches!(
         block_on(app.reload("journal", replacement())),
-        Err(ReloadError::Breaking { .. })
+        Err(ReloadError::InUse { .. })
     ));
 
     drop(within_call);

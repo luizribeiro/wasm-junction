@@ -1314,9 +1314,9 @@ pub enum ReloadError {
     ResourceExports(Vec<String>),
     /// One or more imported interfaces have no unique provider.
     MissingImports(Vec<String>),
-    /// The replacement drops exports used by other components or live handles.
-    Breaking {
-        /// The component being replaced.
+    /// A reload would remove exports used by components or live handles.
+    InUse {
+        /// The component that could not be replaced.
         component: String,
         /// Human-readable descriptions of each dependent.
         dependents: Vec<String>,
@@ -1348,12 +1348,12 @@ impl Display for ReloadError {
             Self::MissingImports(interfaces) => {
                 write!(formatter, "missing imports: {}", interfaces.join(", "))
             }
-            Self::Breaking {
+            Self::InUse {
                 component,
                 dependents,
             } => write!(
                 formatter,
-                "breaking reload of `{component}` refused; dependents: {}",
+                "component `{component}` is in use; dependents: {}",
                 dependents.join(", ")
             ),
             Self::WouldMakeAmbiguous { issues } => write!(
@@ -1378,7 +1378,7 @@ impl Error for ReloadError {
             | Self::DuplicateTarget(_)
             | Self::ResourceExports(_)
             | Self::MissingImports(_)
-            | Self::Breaking { .. }
+            | Self::InUse { .. }
             | Self::WouldMakeAmbiguous { .. } => None,
         }
     }
@@ -1391,7 +1391,7 @@ pub enum UnloadError {
     /// No component is loaded under the requested name.
     UnknownComponent(String),
     /// Other components or live handles still use the component.
-    HasDependents {
+    InUse {
         /// The component that could not be removed.
         component: String,
         /// Human-readable descriptions of each dependent.
@@ -1403,12 +1403,12 @@ impl Display for UnloadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
-            Self::HasDependents {
+            Self::InUse {
                 component,
                 dependents,
             } => write!(
                 formatter,
-                "unload of `{component}` refused; dependents: {}",
+                "component `{component}` is in use; dependents: {}",
                 dependents.join(", ")
             ),
         }
