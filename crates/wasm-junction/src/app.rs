@@ -5,8 +5,6 @@ use std::fmt::{self, Display};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
-use semver::Version;
-
 #[cfg(feature = "wasi")]
 use crate::__engine::WASI_PROVIDER_NAME;
 use crate::__engine::{
@@ -18,7 +16,7 @@ use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{ProvidedKind, Provider};
 use crate::{
     BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, HostBound,
-    InvocationId, Middleware, Provided, Resource, Val, Vals,
+    InvocationId, Middleware, Provided, Resource, Val, Vals, interfaces_compatible,
 };
 
 mod lifecycle;
@@ -1836,42 +1834,6 @@ fn default_engine() -> Result<Arc<dyn Engine>, BuildError> {
 )))]
 fn default_engine() -> Result<Arc<dyn Engine>, BuildError> {
     Err(BuildError::MissingEngine)
-}
-
-fn interfaces_compatible(requested: &str, provided: &str) -> bool {
-    if requested == provided {
-        return true;
-    }
-    let (Some((requested_name, requested_version)), Some((provided_name, provided_version))) =
-        (requested.rsplit_once('@'), provided.rsplit_once('@'))
-    else {
-        return false;
-    };
-    if requested_name != provided_name {
-        return false;
-    }
-    let (Ok(requested), Ok(provided)) = (
-        Version::parse(requested_version),
-        Version::parse(provided_version),
-    ) else {
-        return false;
-    };
-    if requested.major == provided.major
-        && requested.minor == provided.minor
-        && requested.patch == provided.patch
-        && requested.pre == provided.pre
-    {
-        return true;
-    }
-    if !requested.pre.is_empty() || !provided.pre.is_empty() {
-        return false;
-    }
-    requested.major == provided.major
-        && if requested.major == 0 {
-            requested.minor != 0 && requested.minor == provided.minor
-        } else {
-            true
-        }
 }
 
 fn linked_imports(

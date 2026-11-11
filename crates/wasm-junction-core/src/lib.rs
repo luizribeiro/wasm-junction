@@ -8,9 +8,11 @@ mod engine;
 mod error;
 mod future;
 mod future_value;
+mod interface;
 mod invocation;
 mod resource;
 mod stream;
+mod val_type;
 mod values;
 
 pub use context::{Extensions, InvocationContext};
@@ -21,10 +23,12 @@ pub use engine::{
 pub use error::{CallError, CallErrorKind, GuestBacktrace, GuestFrame, TrapCode};
 pub use future::{BoxFuture, HostBound, MaybeSend};
 pub use future_value::FutureHandle;
+pub use interface::interfaces_compatible;
 pub use invocation::InvocationId;
 pub use resource::{
     Resource, ResourceOwnership, ResourceTable, validate_resource_for_invocation,
     validate_resource_lowering,
 };
 pub use stream::{InputStream, OutputStream, OutputStreamWriter, StreamError, StreamHandle};
+pub use val_type::ValType;
 pub use values::{TypeError, Val, Vals};
