@@ -21,6 +21,8 @@ mod handles {
 
 struct EventLog(Arc<Mutex<Vec<Event>>>);
 
+struct CallLog(Arc<Mutex<Vec<Call>>>);
+
 struct Export<const MARKER: bool>;
 
 impl<const MARKER: bool> InterfaceHandle for Export<MARKER> {
@@ -42,6 +44,13 @@ impl Middleware for EventLog {
 
     fn event(&self, event: &Event) {
         self.0.lock().unwrap().push(event.clone());
+    }
+}
+
+impl Middleware for CallLog {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        self.0.lock().unwrap().push(call.clone());
+        next.run(call).await
     }
 }
 
@@ -166,6 +175,53 @@ fn a_writer_in_flight_finishes_on_the_old_translator_generation() {
         .unwrap(),
         [Val::from("new")]
     );
+}
+
+#[test]
+fn writer_relinks_between_translator_components() {
+    let state = Arc::new(GenerationState::default());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(RoutingGenerationEngine(state.clone()))
+        .middleware(CallLog(calls.clone()))
+        .build()
+        .unwrap();
+    let deepl = block_on(app.load(
+        "deepl",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+    let google = block_on(app.load(
+        "google",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    state.release();
+
+    assert_eq!(
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("hello")],
+        ))
+        .unwrap(),
+        [Val::from("old")]
+    );
+    writer.relink_component(&google).unwrap();
+    assert_eq!(
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("hello")],
+        ))
+        .unwrap(),
+        [Val::from("new")]
+    );
+    assert!(calls.lock().unwrap().iter().any(|call| {
+        call.caller == wasm_junction::Caller::Component(Arc::from("writer"))
+            && call.callee.as_ref() == "google"
+    }));
 }
 
 #[test]
@@ -512,6 +568,10 @@ fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
     assert_eq!(call_error.kind(), CallErrorKind::Unavailable);
 
     let replacement = block_on(app.load("translator", component())).unwrap();
+    assert_eq!(
+        loaded.relink_component(&replacement).unwrap_err(),
+        LifecycleError::Unloaded
+    );
     assert_eq!(
         loaded.get::<Export<false>>().err(),
         Some(LookupError::Unloaded)

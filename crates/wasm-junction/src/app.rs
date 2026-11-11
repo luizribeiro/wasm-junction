@@ -114,9 +114,20 @@ struct LinksMut<'a> {
     providers: &'a mut LinkTable,
 }
 
+impl LinksMut<'_> {
+    fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.legacy.retain(|interface, _| keep(interface));
+        self.components.retain(|interface, _| keep(interface));
+        self.providers
+            .providers
+            .retain(|interface, _| keep(interface));
+    }
+}
+
 #[derive(Clone, Copy)]
 enum LinkReplacement<'a> {
     Provider(&'a LinkTable),
+    Component(&'a HashMap<String, ComponentLink>),
 }
 
 struct ClaimedLinks<'a> {
@@ -148,24 +159,6 @@ impl LoadedComponent {
 
     fn exports_interface(&self, interface: &str) -> bool {
         self.export_name(interface).is_some()
-    }
-
-    fn links_mut(&mut self) -> LinksMut<'_> {
-        LinksMut {
-            legacy: &mut self.links,
-            components: &mut self.component_links,
-            providers: &mut self.provider_links,
-        }
-    }
-}
-
-impl ProspectiveComponent {
-    fn links_mut(&mut self) -> LinksMut<'_> {
-        LinksMut {
-            legacy: &mut self.links,
-            components: &mut self.component_links,
-            providers: &mut self.provider_links,
-        }
     }
 }
 
@@ -704,13 +697,83 @@ impl App {
         let replacement = linked_providers(vec![provided], &*self.0.engine, &imports)?;
         let mut prospective = prospective_components(&components);
         let next = prospective.get_mut(name).ok_or(LifecycleError::Unloaded)?;
-        apply_replacement(next.links_mut(), LinkReplacement::Provider(&replacement));
+        apply_replacement(
+            links_mut(
+                &mut next.links,
+                &mut next.component_links,
+                &mut next.provider_links,
+            ),
+            LinkReplacement::Provider(&replacement),
+        );
         let problems = self.resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
         load_resolution_result(problems.missing, problems.ambiguous)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         apply_replacement(
-            component.links_mut(),
+            links_mut(
+                &mut component.links,
+                &mut component.component_links,
+                &mut component.provider_links,
+            ),
             LinkReplacement::Provider(&replacement),
+        );
+        Ok(())
+    }
+
+    fn relink_component_loaded(
+        &self,
+        name: &str,
+        identity: &Arc<()>,
+        target: &Loaded,
+    ) -> Result<(), LifecycleError> {
+        let mut components = self.lock_components();
+        let component = components
+            .get(name)
+            .filter(|component| Arc::ptr_eq(&component.identity, identity))
+            .ok_or(LifecycleError::Unloaded)?;
+        let imports = component
+            .generation
+            .imports
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let replacement = self.linked_components(
+            name,
+            Some(identity),
+            &imports,
+            ClaimedLinks {
+                provider_links: &LinkTable::default(),
+                legacy_links: &HashMap::new(),
+                component_links: &HashMap::new(),
+                additions: HashMap::new(),
+            },
+            std::slice::from_ref(target),
+            &components,
+        )?;
+        if replacement.is_empty() {
+            return Err(LifecycleError::NoMatchingImports {
+                component: target.name().to_owned(),
+            });
+        }
+        let mut prospective = prospective_components(&components);
+        let next = prospective.get_mut(name).ok_or(LifecycleError::Unloaded)?;
+        apply_replacement(
+            links_mut(
+                &mut next.links,
+                &mut next.component_links,
+                &mut next.provider_links,
+            ),
+            LinkReplacement::Component(&replacement),
+        );
+        let problems = self.resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
+        load_resolution_result(problems.missing, problems.ambiguous)?;
+        let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
+        apply_replacement(
+            links_mut(
+                &mut component.links,
+                &mut component.component_links,
+                &mut component.provider_links,
+            ),
+            LinkReplacement::Component(&replacement),
         );
         Ok(())
     }
@@ -1664,6 +1727,24 @@ impl Loaded {
         self.app
             .relink_loaded(self.name(), &self.identity, provided.into())
     }
+
+    /// Replaces compatible links with links to `component`.
+    ///
+    /// Each import call resolves its link when it is made. A later import call within the same
+    /// running guest call can therefore observe this replacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LifecycleError::Unloaded`] when either component identity was unloaded,
+    /// [`LifecycleError::ForeignApp`] when `component` belongs to another application,
+    /// [`LifecycleError::SelfLink`] when both handles name the same component,
+    /// [`LifecycleError::NoMatchingImports`] when `component` exports none of this component's
+    /// imports, or [`LifecycleError::MissingImports`] if the replacement leaves an import
+    /// unsatisfied.
+    pub fn relink_component(&self, component: &Loaded) -> Result<(), LifecycleError> {
+        self.app
+            .relink_component_loaded(self.name(), &self.identity, component)
+    }
 }
 
 impl fmt::Debug for Loaded {
@@ -1812,6 +1893,11 @@ pub enum LifecycleError {
     },
     /// A component cannot link one of its imports to itself.
     SelfLink,
+    /// A target component exports none of the consumer's imported interfaces.
+    NoMatchingImports {
+        /// The target component that could not serve an import.
+        component: String,
+    },
     /// No component is loaded under the requested name.
     UnknownComponent(String),
     /// Another component is already loaded under this name.
@@ -1857,6 +1943,10 @@ impl Display for LifecycleError {
                 "component `{component}` belongs to a different application"
             ),
             Self::SelfLink => formatter.write_str("a component cannot link to itself"),
+            Self::NoMatchingImports { component } => write!(
+                formatter,
+                "component `{component}` exports none of the consumer's imports"
+            ),
             Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
             Self::DuplicateName(name) => write!(formatter, "component `{name}` is already loaded"),
             Self::DuplicateTarget(name) => write!(
@@ -1909,6 +1999,7 @@ impl Error for LifecycleError {
             Self::Unloaded
             | Self::ForeignApp { .. }
             | Self::SelfLink
+            | Self::NoMatchingImports { .. }
             | Self::UnknownComponent(_)
             | Self::DuplicateName(_)
             | Self::DuplicateTarget(_)
@@ -2374,20 +2465,36 @@ fn prospective_components(
         .collect()
 }
 
-fn apply_replacement(links: LinksMut<'_>, replacement: LinkReplacement<'_>) {
-    let LinksMut {
+fn component_links_serve(links: &HashMap<String, ComponentLink>, requested: &str) -> bool {
+    links
+        .keys()
+        .any(|interface| interfaces_compatible(requested, interface))
+}
+
+fn links_mut<'a>(
+    legacy: &'a mut HashMap<String, String>,
+    components: &'a mut HashMap<String, ComponentLink>,
+    providers: &'a mut LinkTable,
+) -> LinksMut<'a> {
+    LinksMut {
         legacy,
         components,
         providers,
-    } = links;
+    }
+}
+
+fn apply_replacement(mut links: LinksMut<'_>, replacement: LinkReplacement<'_>) {
     match replacement {
         LinkReplacement::Provider(replacement) => {
-            legacy.retain(|interface, _| replacement.serves(interface).is_none());
-            components.retain(|interface, _| replacement.serves(interface).is_none());
-            providers
+            links.retain(|interface| replacement.serves(interface).is_none());
+            links
                 .providers
-                .retain(|interface, _| replacement.serves(interface).is_none());
-            providers.providers.extend(replacement.providers.clone());
+                .providers
+                .extend(replacement.providers.clone());
+        }
+        LinkReplacement::Component(replacement) => {
+            links.retain(|interface| !component_links_serve(replacement, interface));
+            links.components.extend(replacement.clone());
         }
     }
 }

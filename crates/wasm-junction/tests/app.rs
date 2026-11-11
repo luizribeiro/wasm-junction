@@ -554,6 +554,46 @@ fn two_component_links_for_one_import_conflict() {
 }
 
 #[test]
+fn loaded_component_cannot_link_to_itself() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let translator = block_on(app.load(
+        "translator",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap();
+
+    let error = translator.relink_component(&translator).unwrap_err();
+    assert_eq!(error, LifecycleError::SelfLink);
+    assert_eq!(error.to_string(), "a component cannot link to itself");
+}
+
+#[test]
+fn relink_component_refuses_a_target_without_matching_exports() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let translator = block_on(app.load(
+        "translator",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap();
+    let writer = block_on(app.load("writer", writer_component("writer"))).unwrap();
+    let notes = block_on(app.load(
+        "notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
+    ))
+    .unwrap();
+
+    let error = writer.relink_component(&notes).unwrap_err();
+    assert_eq!(
+        error,
+        LifecycleError::NoMatchingImports {
+            component: "notes".to_owned(),
+        }
+    );
+    assert!(error.to_string().contains("notes"));
+    drop(translator);
+}
+
+#[test]
 fn component_links_distinguish_foreign_apps_and_duplicate_names() {
     let first = App::builder().engine(FakeEngine).build().unwrap();
     let foreign = block_on(first.load(
