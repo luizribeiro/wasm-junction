@@ -101,6 +101,24 @@
 //! let _ = app.load_all(components);
 //! # Ok::<(), wasm_junction::BuildError>(())
 //! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! app.configure("component", ());
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use wasm_junction::WasiSettings;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use wasm_junction::Access;
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let _ = wasm_junction::LookupError::ProviderNotRegistered;
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -202,10 +220,10 @@ pub use context::CallContext;
 pub use middleware::{Event, Middleware, Next};
 pub use provider::Provided;
 pub use wasm_junction_core::{
-    Access, BoxFuture, CallError, CallErrorKind, ChannelDirection, EngineError, Extensions,
-    FutureHandle, GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId, MaybeSend,
-    OutputStream, OutputStreamWriter, Resource, ResourceOwnership, StreamError, StreamHandle,
-    TrapCode, TypeError, Val, Vals, WasiSettings,
+    BoxFuture, CallError, CallErrorKind, ChannelDirection, EngineError, Extensions, FutureHandle,
+    GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId, MaybeSend, OutputStream,
+    OutputStreamWriter, Resource, ResourceOwnership, StreamError, StreamHandle, TrapCode,
+    TypeError, Val, Vals,
 };
 /// Generates bindings for every interface in a local WIT package.
 ///

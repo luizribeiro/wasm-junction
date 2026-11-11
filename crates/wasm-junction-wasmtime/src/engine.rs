@@ -716,11 +716,7 @@ async fn cleanup_resources(store: &mut Store<StoreData>) -> Result<(), wasmtime:
 
 #[cfg(feature = "wasi")]
 fn wasi_settings(context: &InvocationContext) -> WasiSettings {
-    context
-        .settings()
-        .get::<WasiSettings>()
-        .cloned()
-        .unwrap_or_default()
+    context.wasi().clone()
 }
 
 #[cfg(feature = "wasi")]

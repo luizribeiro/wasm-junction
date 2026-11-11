@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use wasm_junction_core::{
-    BoxFuture, Extensions, ImportDispatcher, ImportTarget, InvocationContext, InvocationId,
+    BoxFuture, ImportDispatcher, ImportTarget, InvocationContext, InvocationId,
     Resource as JunctionResource, Vals, WasiSettings,
 };
 use wasmtime::{Config, Engine, Store};
@@ -58,11 +58,9 @@ pub(super) fn store() -> Store<StoreData> {
         .allow_tcp(true)
         .allow_udp(true)
         .allow_ip_name_lookup(true);
-    let mut settings = Extensions::default();
-    settings.insert(WasiSettings::new());
     let context = InvocationContext::default()
         .with_invocation_id(InvocationId::__from_counter(1))
-        .with_settings(settings);
+        .with_wasi(WasiSettings::new());
     Store::new(
         &engine,
         StoreData::for_wasi_test(Arc::new(Pass), context, WasiState::new(builder.build())),

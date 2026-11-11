@@ -7,6 +7,9 @@ use crate::{BoxFuture, Call, CallContext, CallError, HostBound, Resource, Vals};
 /// An object-safe implementation of one host or component interface.
 pub trait Provider: HostBound {
     /// Invokes a function through its engine-neutral call representation.
+    ///
+    /// Provider-specific configuration belongs in the provider's constructor arguments. The
+    /// [`CallContext`] carries request-scoped data, not application configuration.
     fn call<'a>(
         &'a self,
         cx: &'a CallContext,

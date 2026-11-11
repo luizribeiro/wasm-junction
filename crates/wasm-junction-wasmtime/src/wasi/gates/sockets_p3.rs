@@ -39,11 +39,7 @@ fn validate_udp(values: &[Val], store: &mut StoreData) -> Result<(), CallError> 
 }
 
 fn sockets_enabled(store: &StoreData) -> bool {
-    store
-        .context
-        .settings()
-        .get::<wasm_junction_core::WasiSettings>()
-        .is_some_and(wasm_junction_core::WasiSettings::sockets_enabled)
+    store.context.wasi().sockets_enabled()
 }
 
 fn require_sockets(store: &StoreData) -> Result<(), CallError> {

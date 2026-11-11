@@ -15,11 +15,9 @@ use support::component_bytes_from;
 #[cfg(feature = "wasi")]
 use wasm_junction::__engine::WASI_PROVIDER_NAME;
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher};
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-use wasm_junction::WasiSettings;
 use wasm_junction::{App, BoxFuture, EngineError};
 #[cfg(feature = "wasi")]
-use wasm_junction::{Component, LifecycleError, LookupError};
+use wasm_junction::{Component, LifecycleError};
 
 struct FakeEngine;
 
@@ -81,54 +79,6 @@ fn load_rejects_a_wasi_link_the_engine_cannot_serve() {
     assert_eq!(compiles.load(Ordering::Relaxed), 0);
 }
 
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-fn empty_component() -> Component {
-    Component::from_bytes(component_bytes_from(
-        &[(
-            "fixture.wit",
-            "package test:configured@1.0.0; world plugin {}",
-        )],
-        "test:configured/plugin@1.0.0",
-    ))
-    .unwrap()
-}
-
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-#[test]
-fn configure_wasi_refuses_a_component_without_a_wasi_link() {
-    let app = App::builder().build().unwrap();
-    block_on(app.load("configured", empty_component())).unwrap();
-
-    let error = app
-        .configure_wasi("configured", WasiSettings::new())
-        .unwrap_err();
-
-    assert_eq!(
-        error,
-        LookupError::ProviderNotRegistered {
-            provider: WASI_PROVIDER_NAME,
-        }
-    );
-    assert_eq!(
-        error.to_string(),
-        "WASI settings require the WASI provider to be linked"
-    );
-}
-
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-#[test]
-fn configure_wasi_accepts_a_loaded_component_with_a_wasi_link() {
-    let app = App::builder().build().unwrap();
-    block_on(
-        app.load("configured", empty_component())
-            .link(wasm_junction::wasi::provider()),
-    )
-    .unwrap();
-
-    app.configure_wasi("configured", WasiSettings::new())
-        .unwrap();
-}
-
 #[cfg(not(any(
     all(feature = "wasmtime", not(target_family = "wasm")),
     all(feature = "jco", target_family = "wasm", target_os = "unknown")
@@ -185,24 +135,6 @@ fn outgoing_http_provider_is_supported_by_wasmtime() {
             .link(wasm_junction::wasi::http::provider()),
     )
     .unwrap();
-}
-
-#[cfg(all(
-    feature = "wasi-http",
-    feature = "wasmtime",
-    not(target_family = "wasm")
-))]
-#[test]
-fn outgoing_http_provider_accepts_wasi_settings() {
-    let app = App::builder().build().unwrap();
-    block_on(
-        app.load("http-client", http_client_component())
-            .link(wasm_junction::wasi::http::provider()),
-    )
-    .unwrap();
-
-    app.configure_wasi("http-client", WasiSettings::new().network(true))
-        .unwrap();
 }
 
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]

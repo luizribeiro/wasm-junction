@@ -55,7 +55,6 @@ impl App {
         let removed = components.remove(name).ok_or(LifecycleError::Unloaded)?;
         lock_or_recover(&self.0.unloaded)
             .insert(name.to_owned(), removed.generation.exports.clone());
-        lock_or_recover(&self.0.settings).remove(name);
         drop(components);
         self.emit(&crate::Event::Unload {
             component: Arc::from(name),

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::{InvocationId, future::HostBound};
+use crate::{InvocationId, WasiSettings, future::HostBound};
 
 #[cfg(not(target_arch = "wasm32"))]
 type ExtensionValue = dyn Any + Send + Sync;
@@ -43,7 +43,7 @@ impl fmt::Debug for Extensions {
 pub struct InvocationContext {
     id: Option<InvocationId>,
     extensions: Extensions,
-    settings: Extensions,
+    wasi: WasiSettings,
     call_depth: usize,
 }
 
@@ -56,7 +56,7 @@ impl InvocationContext {
         Self {
             id: None,
             extensions,
-            settings: Extensions::default(),
+            wasi: WasiSettings::default(),
             call_depth: 0,
         }
     }
@@ -83,11 +83,11 @@ impl InvocationContext {
         &self.extensions
     }
 
-    /// Returns the component settings captured for this invocation.
+    /// Returns the WASI configuration captured for this invocation.
     #[doc(hidden)]
     #[must_use]
-    pub fn settings(&self) -> &Extensions {
-        &self.settings
+    pub const fn wasi(&self) -> &WasiSettings {
+        &self.wasi
     }
 
     /// Replaces the attached data while preserving the invocation depth.
@@ -97,19 +97,19 @@ impl InvocationContext {
         Self {
             id: self.id,
             extensions,
-            settings: self.settings.clone(),
+            wasi: self.wasi.clone(),
             call_depth: self.call_depth,
         }
     }
 
-    /// Replaces the component settings while preserving per-call data and invocation depth.
+    /// Replaces the captured WASI configuration while preserving per-call data and depth.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_settings(&self, settings: Extensions) -> Self {
+    pub fn with_wasi(&self, wasi: WasiSettings) -> Self {
         Self {
             id: self.id,
             extensions: self.extensions.clone(),
-            settings,
+            wasi,
             call_depth: self.call_depth,
         }
     }
@@ -124,7 +124,7 @@ impl InvocationContext {
         Self {
             id: self.id,
             extensions: self.extensions.clone(),
-            settings: self.settings.clone(),
+            wasi: self.wasi.clone(),
             call_depth: self.call_depth.saturating_add(1),
         }
     }

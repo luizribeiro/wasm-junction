@@ -1,4 +1,4 @@
-use wasm_junction_core::{CallError, EngineEvent, Resource as JunctionResource, Val, WasiSettings};
+use wasm_junction_core::{CallError, EngineEvent, Resource as JunctionResource, Val};
 use wasmtime::component::{Linker, Resource};
 use wasmtime_wasi::p2::bindings::sockets::{ip_name_lookup, network, tcp, udp};
 use wasmtime_wasi::p2::{DynPollable, IoError, SocketResult};
@@ -105,11 +105,7 @@ fn resolve_addresses(
     name: String,
 ) -> SocketResult<Resource<ip_name_lookup::ResolveAddressStream>> {
     // Wasmtime reports disabled DNS as permanent-resolver-failure; the gate promises access-denied.
-    let enabled = store
-        .context
-        .settings()
-        .get::<WasiSettings>()
-        .is_some_and(WasiSettings::sockets_enabled);
+    let enabled = store.context.wasi().sockets_enabled();
     if !enabled {
         return Err(network::ErrorCode::AccessDenied.into());
     }

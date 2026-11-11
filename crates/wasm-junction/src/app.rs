@@ -8,17 +8,17 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use semver::Version;
 
 #[cfg(feature = "wasi")]
-use crate::__engine::WASI_HTTP_PROVIDER_NAME;
+use crate::__engine::WASI_PROVIDER_NAME;
 use crate::__engine::{
     CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget, InvocationContext,
-    WASI_PROVIDER_NAME,
+    WasiSettings,
 };
 use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{ProvidedKind, Provider};
 use crate::{
-    BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, Extensions,
-    HostBound, InvocationId, Middleware, Provided, Resource, Val, Vals, WasiSettings,
+    BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, HostBound,
+    InvocationId, Middleware, Provided, Resource, Val, Vals,
 };
 
 mod lifecycle;
@@ -53,7 +53,6 @@ pub(crate) struct AppInner {
     middleware: Arc<[Arc<dyn ErasedMiddleware>]>,
     max_call_depth: usize,
     components: Mutex<BTreeMap<String, LoadedComponent>>,
-    settings: Mutex<BTreeMap<String, Extensions>>,
     handle_counts: Mutex<HashMap<(String, &'static str), usize>>,
     unloaded: Mutex<BTreeMap<String, Vec<Arc<str>>>>,
     next_invocation: AtomicU64,
@@ -125,71 +124,6 @@ impl App {
                 .serves(requested)
                 .is_some_and(|(_, provider)| matches!(provider, LinkedProvider::Engine { .. }))
         })
-    }
-
-    /// Configures one component with a setting selected by its concrete type.
-    ///
-    /// The setting may be configured before or after the component is loaded. Reconfiguring the
-    /// same type replaces its value for the component's next invocation. Configuration never
-    /// fails or checks whether an engine provider understands the setting.
-    ///
-    /// [`WasiSettings`] satisfies this method's generic bound and takes effect when the component
-    /// has a WASI provider link. Prefer [`App::configure_wasi`] after loading when the application
-    /// should validate that link immediately.
-    ///
-    /// ```
-    /// # use wasm_junction::App;
-    /// # fn configure(app: &App) {
-    /// #[derive(Clone)]
-    /// struct NotesSettings { notebook: String }
-    ///
-    /// app.configure(
-    ///     "summarizer",
-    ///     NotesSettings { notebook: "research".into() },
-    /// );
-    /// # }
-    /// ```
-    pub fn configure<T>(&self, name: impl Into<String>, setting: T)
-    where
-        T: Any + HostBound,
-    {
-        lock_or_recover(&self.0.settings)
-            .entry(name.into())
-            .or_default()
-            .insert(setting);
-    }
-
-    /// Configures a component's WebAssembly System Interface capabilities.
-    ///
-    /// The component must already be loaded with [`wasi::provider`](crate::wasi::provider) or,
-    /// when enabled, [`wasi::http::provider`](crate::wasi::http::provider). Reconfiguring the
-    /// setting replaces its value for the component's next invocation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LookupError::ProviderNotRegistered`] when the component is not loaded or has no
-    /// WASI link. Linking only the outgoing HTTP provider is sufficient because its network policy
-    /// also uses [`WasiSettings`].
-    pub fn configure_wasi(
-        &self,
-        name: impl Into<String>,
-        setting: WasiSettings,
-    ) -> Result<(), LookupError> {
-        let name = name.into();
-        #[cfg(feature = "wasi")]
-        let linked = self.lock_components().get(&name).is_some_and(|component| {
-            component.links.has_engine_provider(WASI_PROVIDER_NAME)
-                || component.links.has_engine_provider(WASI_HTTP_PROVIDER_NAME)
-        });
-        #[cfg(not(feature = "wasi"))]
-        let linked = false;
-        if !linked {
-            return Err(LookupError::ProviderNotRegistered {
-                provider: WASI_PROVIDER_NAME,
-            });
-        }
-        self.configure(name, setting);
-        Ok(())
     }
 
     /// Starts configuring a named component for loading.
@@ -487,7 +421,7 @@ impl App {
                 resolved,
             )
         };
-        let context = context.with_settings(self.settings_for(&component_name));
+        let context = context.with_wasi(Self::wasi_for(self, &component_name));
         let call = call_for_invocation(
             &context,
             Call::new(
@@ -550,7 +484,7 @@ impl App {
                 }) => {
                     let context = context
                         .descend()
-                        .with_settings(self.settings_for(&name))
+                        .with_wasi(Self::wasi_for(self, &name))
                         .with_invocation_id(self.next_invocation_id()?);
                     self.check_call_depth(&context)?;
                     let invocation = context.invocation_id();
@@ -683,23 +617,18 @@ impl App {
         }
     }
 
-    fn settings_for(&self, component: &str) -> Extensions {
-        let settings = lock_or_recover(&self.0.settings)
+    #[cfg(feature = "wasi")]
+    fn wasi_for(app: &Self, component: &str) -> WasiSettings {
+        app.lock_components()
             .get(component)
+            .and_then(|component| component.links.wasi_settings())
             .cloned()
-            .unwrap_or_default();
-        #[cfg(feature = "wasi")]
-        let mut settings = settings;
-        #[cfg(feature = "wasi")]
-        if settings.get::<WasiSettings>().is_none()
-            && let Some(linked) = self
-                .lock_components()
-                .get(component)
-                .and_then(|component| component.links.wasi_settings())
-        {
-            settings.insert(linked.clone());
-        }
-        settings
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(feature = "wasi"))]
+    fn wasi_for(_app: &Self, _component: &str) -> WasiSettings {
+        WasiSettings::default()
     }
 
     fn ensure_invocation_id(
@@ -1560,7 +1489,7 @@ fn sorted_resource_exports(mut interfaces: Vec<String>) -> Vec<String> {
     interfaces
 }
 
-/// A failure to find a loaded component, export, or required provider link.
+/// A failure to find a loaded component or export.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookupError {
@@ -1572,11 +1501,6 @@ pub enum LookupError {
         component: String,
         /// The requested interface.
         interface: String,
-    },
-    /// A built-in setting was configured without the required provider link.
-    ProviderNotRegistered {
-        /// The provider required by the setting.
-        provider: &'static str,
     },
 }
 
@@ -1591,12 +1515,6 @@ impl Display for LookupError {
                 formatter,
                 "component `{component}` does not export `{interface}`"
             ),
-            Self::ProviderNotRegistered { provider } => {
-                write!(
-                    formatter,
-                    "{provider} settings require the {provider} provider to be linked"
-                )
-            }
         }
     }
 }
@@ -1678,7 +1596,6 @@ impl AppBuilder {
             middleware: self.middleware.into(),
             max_call_depth: self.max_call_depth.unwrap_or(64),
             components: Mutex::new(BTreeMap::new()),
-            settings: Mutex::new(BTreeMap::new()),
             handle_counts: Mutex::new(HashMap::new()),
             unloaded: Mutex::new(BTreeMap::new()),
             next_invocation: AtomicU64::new(InvocationId::__first_counter()),
@@ -1873,13 +1790,6 @@ impl LinkTable {
         if replacement.wasi.is_some() {
             self.wasi.clone_from(&replacement.wasi);
         }
-    }
-
-    #[cfg(feature = "wasi")]
-    fn has_engine_provider(&self, requested: &str) -> bool {
-        self.entries.values().any(
-            |provider| matches!(provider, LinkedProvider::Engine { provider, .. } if *provider == requested),
-        )
     }
 
     #[cfg(feature = "wasi")]

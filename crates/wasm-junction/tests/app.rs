@@ -4,7 +4,7 @@ mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use support::{
@@ -271,35 +271,6 @@ impl context_bindings::target::Host for ContextProvider {
     fn attach(&self, cx: &CallContext) -> Result<u32, CallError> {
         let marker = cx.extensions().get::<MiddlewareMarker>().unwrap();
         Ok(marker.0)
-    }
-}
-
-#[derive(Clone)]
-struct NotesSettings(&'static str);
-
-struct SettingsGate {
-    first: AtomicBool,
-    barrier: Barrier,
-}
-
-struct SettingsProvider {
-    seen: Arc<Mutex<Vec<Option<&'static str>>>>,
-    gate: Option<Arc<SettingsGate>>,
-}
-
-impl journal_bindings::notes::Host for SettingsProvider {
-    fn read(&self, cx: &CallContext, _name: String) -> Result<String, CallError> {
-        if let Some(gate) = &self.gate
-            && gate.first.swap(false, Ordering::SeqCst)
-        {
-            gate.barrier.wait();
-            gate.barrier.wait();
-        }
-        self.seen
-            .lock()
-            .unwrap()
-            .push(cx.settings::<NotesSettings>().map(|value| value.0));
-        Ok("note".to_owned())
     }
 }
 
@@ -994,46 +965,6 @@ fn middleware_data_reaches_provider_context() {
     ))
     .unwrap();
     assert_eq!(values, [Val::U32(7)]);
-}
-
-#[test]
-fn component_settings_are_type_indexed_per_name_and_replace_live() {
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let gate = Arc::new(SettingsGate {
-        first: AtomicBool::new(true),
-        barrier: Barrier::new(2),
-    });
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    let notes = journal_bindings::notes::provider(SettingsProvider {
-        seen: seen.clone(),
-        gate: Some(gate.clone()),
-    });
-    let clock = journal_bindings::clock::provider(UnusedHost);
-    app.configure("alpha", NotesSettings("research"));
-    let alpha = block_on(
-        app.load("alpha", component("alpha"))
-            .link(notes.clone())
-            .link(clock.clone()),
-    )
-    .unwrap();
-    let beta = block_on(app.load("beta", component("beta")).link(notes).link(clock)).unwrap();
-
-    let summaries = alpha.get::<Summaries>().unwrap();
-    let in_flight = std::thread::spawn(move || block_on(summaries.summarize("daily")).unwrap());
-    gate.barrier.wait();
-    app.configure("alpha", NotesSettings("drafts"));
-    gate.barrier.wait();
-    in_flight.join().unwrap();
-
-    block_on(alpha.get::<Summaries>().unwrap().summarize("daily")).unwrap();
-    block_on(beta.get::<Summaries>().unwrap().summarize("daily")).unwrap();
-    app.configure("beta", NotesSettings("archive"));
-    block_on(beta.get::<Summaries>().unwrap().summarize("daily")).unwrap();
-
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [Some("research"), Some("drafts"), None, Some("archive")]
-    );
 }
 
 #[test]
