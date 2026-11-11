@@ -16,7 +16,7 @@ use wasm_junction::__engine::{
     CompiledComponent, Engine, ImportDispatcher, ImportTarget, InvocationContext,
 };
 use wasm_junction::{
-    App, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component,
+    App, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component, Event,
     InterfaceHandle, IssueKind, LifecycleError, LookupError, Middleware, Next, OutputStream,
     Resource, Val, Vals,
 };
@@ -133,6 +133,8 @@ impl Summaries {
 
 struct Trace(Arc<Mutex<Vec<Call>>>);
 
+struct EventTrace(Arc<Mutex<Vec<Event>>>);
+
 struct PauseLinkedCall {
     first: Arc<AtomicBool>,
     entered: SyncSender<()>,
@@ -228,6 +230,16 @@ impl Middleware for Trace {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         self.0.lock().unwrap().push(call.clone());
         next.run(call).await
+    }
+}
+
+impl Middleware for EventTrace {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        next.run(call).await
+    }
+
+    fn event(&self, event: &Event) {
+        self.0.lock().unwrap().push(event.clone());
     }
 }
 
@@ -1307,9 +1319,11 @@ fn cloned_component_links_share_provider_state() {
 
 #[test]
 fn loaded_relink_switches_the_next_call() {
+    let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(FakeEngine)
         .provide(journal_bindings::clock::provider(UnusedHost))
+        .middleware(EventTrace(events.clone()))
         .build()
         .unwrap();
     let loaded = block_on(
@@ -1330,6 +1344,11 @@ fn loaded_relink_switches_the_next_call() {
         block_on(tools.summarize("today")).unwrap(),
         [Val::from("home:today:1")]
     );
+    assert!(matches!(
+        events.lock().unwrap().iter().find(|event| matches!(event, Event::Relink { .. })),
+        Some(Event::Relink { component, interfaces })
+            if component.as_ref() == "tools" && interfaces == &[Arc::from(NOTES)]
+    ));
 }
 
 #[test]

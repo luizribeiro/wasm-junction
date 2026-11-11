@@ -695,6 +695,7 @@ impl App {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         let replacement = linked_providers(vec![provided], &*self.0.engine, &imports)?;
+        let interfaces = sorted_link_interfaces(replacement.providers.keys().copied());
         let mut prospective = prospective_components(&components);
         let next = prospective.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         apply_replacement(
@@ -716,6 +717,11 @@ impl App {
             ),
             LinkReplacement::Provider(&replacement),
         );
+        drop(components);
+        self.emit(&Event::Relink {
+            component: Arc::from(name),
+            interfaces,
+        });
         Ok(())
     }
 
@@ -754,6 +760,7 @@ impl App {
                 component: target.name().to_owned(),
             });
         }
+        let interfaces = sorted_link_interfaces(replacement.keys().map(String::as_str));
         let mut prospective = prospective_components(&components);
         let next = prospective.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         apply_replacement(
@@ -775,6 +782,11 @@ impl App {
             ),
             LinkReplacement::Component(&replacement),
         );
+        drop(components);
+        self.emit(&Event::Relink {
+            component: Arc::from(name),
+            interfaces,
+        });
         Ok(())
     }
 
@@ -2497,6 +2509,12 @@ fn apply_replacement(mut links: LinksMut<'_>, replacement: LinkReplacement<'_>) 
             links.components.extend(replacement.clone());
         }
     }
+}
+
+fn sorted_link_interfaces<'a>(interfaces: impl Iterator<Item = &'a str>) -> Vec<Arc<str>> {
+    let mut interfaces = interfaces.map(Arc::from).collect::<Vec<_>>();
+    interfaces.sort();
+    interfaces
 }
 fn prospective_candidates(
     providers: &HashMap<&'static str, Arc<dyn Provider>>,

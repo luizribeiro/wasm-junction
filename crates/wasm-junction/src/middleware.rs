@@ -31,6 +31,13 @@ pub enum Event {
         /// The interfaces exported by the new generation.
         new_exports: Vec<Arc<str>>,
     },
+    /// A loaded component's interface links were replaced.
+    Relink {
+        /// The application component name.
+        component: Arc<str>,
+        /// The versioned interfaces now served by the replacement link.
+        interfaces: Vec<Arc<str>>,
+    },
     /// An invocation of the named component is beginning.
     InvocationStart {
         /// The application-local invocation identifier.
