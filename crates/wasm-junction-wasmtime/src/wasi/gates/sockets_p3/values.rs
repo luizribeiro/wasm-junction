@@ -4,24 +4,27 @@ use wasm_junction_core::{CallError, Val};
 use wasmtime::component::Resource;
 use wasmtime_wasi::p3::bindings::sockets::{ip_name_lookup, types};
 
-use super::{FromVal, INTERFACE, TCP_SOCKET, TcpSocket, ToVal, shape};
+use super::{FromVal, INTERFACE, TCP_SOCKET, TcpSocket, ToVal, WasiVal, shape};
 use crate::engine::StoreData;
 
 macro_rules! variant_value {
     ($ty:ty { $($variant:ident => $name:literal),+; $other:ident => $other_name:literal }) => {
-        impl ToVal for $ty {
-            fn to_val(self) -> Val {
-                let (case, value) = match self {
-                    $(Self::$variant => ($name, None),)+
-                    Self::$other(value) => ($other_name, Some(Box::new(value.to_val()))),
+        impl From<$ty> for WasiVal {
+            fn from(value: $ty) -> Self {
+                type Value = $ty;
+                let (case, value) = match value {
+                    $(Value::$variant => ($name, None),)+
+                    Value::$other(value) => ($other_name, Some(Box::new(value.to_val()))),
                 };
-                Val::Variant { case: case.to_owned(), value }
+                Self(Val::Variant { case: case.to_owned(), value })
             }
         }
 
-        impl FromVal for $ty {
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                let Val::Variant { case, value } = value else { return Err(shape("variant")); };
+        impl TryFrom<WasiVal> for $ty {
+            type Error = CallError;
+
+            fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+                let Val::Variant { case, value } = value.0 else { return Err(shape("variant")); };
                 match (case.as_str(), value) {
                     $(($name, None) => Ok(Self::$variant),)+
                     ($other_name, Some(value)) => Option::<String>::from_val(*value).map(Self::$other),
@@ -53,27 +56,35 @@ variant_value!(ip_name_lookup::ErrorCode {
 
 enum_value!(types::IpAddressFamily { Ipv4 => "ipv4", Ipv6 => "ipv6" });
 
-impl ToVal for types::IpAddress {
-    fn to_val(self) -> Val {
-        super::super::sockets::values::encode_ip_address(IpAddr::from(self))
+impl From<types::IpAddress> for WasiVal {
+    fn from(address: types::IpAddress) -> Self {
+        Self(super::super::sockets::values::encode_ip_address(
+            IpAddr::from(address),
+        ))
     }
 }
 
-impl FromVal for types::IpAddress {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        super::super::sockets::values::decode_ip_address(value).map(Into::into)
+impl TryFrom<WasiVal> for types::IpAddress {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        super::super::sockets::values::decode_ip_address(value.0).map(Into::into)
     }
 }
 
-impl ToVal for types::IpSocketAddress {
-    fn to_val(self) -> Val {
-        super::super::sockets::values::encode_socket_address(SocketAddr::from(self))
+impl From<types::IpSocketAddress> for WasiVal {
+    fn from(address: types::IpSocketAddress) -> Self {
+        Self(super::super::sockets::values::encode_socket_address(
+            SocketAddr::from(address),
+        ))
     }
 }
 
-impl FromVal for types::IpSocketAddress {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        super::super::sockets::values::decode_socket_address(value).map(Into::into)
+impl TryFrom<WasiVal> for types::IpSocketAddress {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        super::super::sockets::values::decode_socket_address(value.0).map(Into::into)
     }
 }
 
