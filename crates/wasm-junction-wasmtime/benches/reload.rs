@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use wasm_junction::{App, Component, Val};
+use wasm_junction::{App, Component, Loaded, Val};
 use wasm_junction_conformance::{
     RELOAD_GREETER, ReloadHost, reload_v1_component, reload_v2_component,
 };
@@ -20,18 +20,21 @@ const SAMPLES: usize = 5;
 fn main() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(ReloadHost::default().provided())
         .build()
         .unwrap();
-    block_on(app.load("greeter", component(reload_v1_component()))).unwrap();
-    call(&app);
+    let greeter = block_on(
+        app.load("greeter", component(reload_v1_component()))
+            .link(ReloadHost::default().provided()),
+    )
+    .unwrap();
+    call(&greeter);
 
     let active = Arc::new(AtomicUsize::new(0));
     let completed = Arc::new(AtomicUsize::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let concurrent = Arc::new(Mutex::new(vec![Vec::new(); SAMPLES]));
     let runner = {
-        let app = app.clone();
+        let greeter = greeter.clone();
         let active = active.clone();
         let completed = completed.clone();
         let stop = stop.clone();
@@ -40,7 +43,7 @@ fn main() {
             while !stop.load(Ordering::Acquire) {
                 let sample = active.load(Ordering::Acquire);
                 let start = Instant::now();
-                call(&app);
+                call(&greeter);
                 let elapsed = start.elapsed();
                 completed.fetch_add(1, Ordering::Release);
                 if sample > 0 && sample == active.load(Ordering::Acquire) {
@@ -63,7 +66,7 @@ fn main() {
         };
         let replacement = component(bytes);
         let start = Instant::now();
-        block_on(app.reload("greeter", replacement)).unwrap();
+        block_on(greeter.reload(replacement)).unwrap();
         reloads.push(start.elapsed());
         active.store(0, Ordering::Release);
     }
@@ -99,9 +102,8 @@ fn component(bytes: &'static [u8]) -> Component {
     Component::from_bytes(bytes).unwrap()
 }
 
-fn call(app: &App) {
-    let output =
-        block_on(app.call("greeter", RELOAD_GREETER, "greet", vec![Val::from("Ada")])).unwrap();
+fn call(component: &Loaded) {
+    let output = block_on(component.call(RELOAD_GREETER, "greet", vec![Val::from("Ada")])).unwrap();
     assert!(matches!(output.as_slice(), [Val::String(_)]));
 }
 

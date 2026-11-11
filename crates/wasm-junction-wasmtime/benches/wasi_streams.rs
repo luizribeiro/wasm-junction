@@ -92,16 +92,15 @@ fn main() {
     let gated = runtime.block_on(async {
         let app = App::builder()
             .engine(WasmtimeEngine::new().unwrap())
-            .provide(wasm_junction::wasi::provider())
             .build()
             .unwrap();
         app.load(
             "streams",
             JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT)).unwrap(),
         )
+        .link(wasm_junction::wasi::provider())
         .await
-        .unwrap();
-        app
+        .unwrap()
     });
     black_box(runtime.block_on(ungated.round_trip(&bytes)));
     black_box(runtime.block_on(gated_round_trip(&gated, &bytes)));
@@ -112,10 +111,9 @@ fn main() {
     print("gated", &gated_samples);
 }
 
-async fn gated_round_trip(app: &App, bytes: &[u8]) -> Vec<u8> {
-    let values = app
+async fn gated_round_trip(component: &wasm_junction::Loaded, bytes: &[u8]) -> Vec<u8> {
+    let values = component
         .call(
-            "streams",
             INTERFACE,
             "benchmark-write",
             vec![Val::Bytes(bytes.to_vec())],

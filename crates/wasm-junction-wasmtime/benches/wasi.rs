@@ -95,18 +95,19 @@ fn main() {
     let gated = runtime.block_on(async {
         let app = App::builder()
             .engine(WasmtimeEngine::new().unwrap())
-            .provide(wasm_junction::wasi::provider())
             .build()
+            .unwrap();
+        let component = app
+            .load(
+                "wasi",
+                JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT)).unwrap(),
+            )
+            .link(wasm_junction::wasi::provider())
+            .await
             .unwrap();
         app.configure_wasi("wasi", WasiSettings::new().env("GREETING", "hello"))
             .unwrap();
-        app.load(
-            "wasi",
-            JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT)).unwrap(),
-        )
-        .await
-        .unwrap();
-        app
+        component
     });
 
     let ungated_samples = samples(|| {
@@ -117,7 +118,7 @@ fn main() {
     let gated_samples = samples(|| {
         for _ in 0..CALLS {
             let values = runtime
-                .block_on(gated.call("wasi", INTERFACE, "read", vec![Val::from("GREETING")]))
+                .block_on(gated.call(INTERFACE, "read", vec![Val::from("GREETING")]))
                 .unwrap();
             black_box(values);
         }

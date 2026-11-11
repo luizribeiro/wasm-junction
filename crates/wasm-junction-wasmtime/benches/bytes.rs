@@ -35,10 +35,9 @@ fn main() {
     print(&samples);
 }
 
-async fn echo(app: &wasm_junction::App, bytes: &[u8]) -> Vec<u8> {
-    let values = app
+async fn echo(component: &wasm_junction::Loaded, bytes: &[u8]) -> Vec<u8> {
+    let values = component
         .call(
-            "dispatch",
             DISPATCH_RUNNER,
             "echo-bytes",
             vec![Val::Bytes(bytes.to_vec())],

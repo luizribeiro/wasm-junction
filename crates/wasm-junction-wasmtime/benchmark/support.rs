@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use wasm_junction::{
-    App, AppBuilder, Call, CallContext, CallError, Component, Middleware, Next, Val, Vals,
+    App, AppBuilder, Call, CallContext, CallError, Component, Loaded, Middleware, Next, Val, Vals,
 };
 use wasm_junction_conformance::{DISPATCH_RUNNER, dispatch_component};
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -35,18 +35,16 @@ impl Middleware for Counting {
     }
 }
 
-pub(crate) async fn loaded(middleware: Option<Counting>) -> App {
-    let builder = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
-        .provide(pinger::provider(Ping));
+pub(crate) async fn loaded(middleware: Option<Counting>) -> Loaded {
+    let builder = App::builder().engine(WasmtimeEngine::new().unwrap());
     let app = add_middleware(builder, middleware).build().unwrap();
     app.load(
         "dispatch",
         Component::from_bytes(dispatch_component()).unwrap(),
     )
+    .link(pinger::provider(Ping))
     .await
-    .unwrap();
-    app
+    .unwrap()
 }
 
 fn add_middleware(builder: AppBuilder, middleware: Option<Counting>) -> AppBuilder {
@@ -56,22 +54,17 @@ fn add_middleware(builder: AppBuilder, middleware: Option<Counting>) -> AppBuild
     }
 }
 
-pub(crate) async fn imports(app: &App, iterations: u32) {
-    let values = app
-        .call(
-            "dispatch",
-            DISPATCH_RUNNER,
-            "imports",
-            vec![Val::U32(iterations)],
-        )
+pub(crate) async fn imports(component: &Loaded, iterations: u32) {
+    let values = component
+        .call(DISPATCH_RUNNER, "imports", vec![Val::U32(iterations)])
         .await
         .unwrap();
     assert_eq!(values, [Val::U32(iterations)]);
 }
 
-pub(crate) async fn noop(app: &App) {
-    let values = app
-        .call("dispatch", DISPATCH_RUNNER, "noop", Vec::new())
+pub(crate) async fn noop(component: &Loaded) {
+    let values = component
+        .call(DISPATCH_RUNNER, "noop", Vec::new())
         .await
         .unwrap();
     assert_eq!(values, [Val::U32(0)]);
