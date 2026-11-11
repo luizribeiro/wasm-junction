@@ -69,6 +69,7 @@ struct LoadedComponent {
     name: Arc<str>,
     generation: Arc<Generation>,
     links: HashMap<String, String>,
+    providers: HashMap<&'static str, Arc<dyn Provider>>,
 }
 
 #[derive(Clone)]
@@ -242,6 +243,7 @@ impl App {
                     compiled,
                 }),
                 links: HashMap::new(),
+                providers: HashMap::new(),
             },
         );
         drop(components);
@@ -319,6 +321,7 @@ impl App {
                         compiled,
                     }),
                     links: HashMap::new(),
+                    providers: HashMap::new(),
                 },
             );
         }
@@ -809,6 +812,17 @@ impl App {
         requested: &str,
     ) -> Result<ResolvedImport, ResolveError> {
         let components = self.lock_components();
+        if let Some((interface, provider)) = components.get(caller).and_then(|component| {
+            component
+                .providers
+                .iter()
+                .find(|(provided, _)| interfaces_compatible(requested, provided))
+        }) {
+            return Ok(ResolvedImport::Host {
+                interface,
+                provider: provider.clone(),
+            });
+        }
         if let Some(provider_name) = components
             .get(caller)
             .and_then(|component| component.links.get(requested))
@@ -1940,6 +1954,7 @@ mod tests {
                     compiled: Arc::new(StreamGeneration),
                 }),
                 links: HashMap::new(),
+                providers: HashMap::new(),
             },
         );
 
@@ -1968,6 +1983,36 @@ mod tests {
             ExplicitProvider,
         ));
         assert!(format!("{builder:?}").contains("example:greet/greeter@1.0.0"));
+    }
+
+    #[test]
+    fn component_provider_precedes_the_app_fallback() {
+        const INTERFACE: &str = "example:greet/greeter@1.0.0";
+        let app = App::builder()
+            .engine(ExplicitEngine)
+            .provide(crate::provider::provided(INTERFACE, ExplicitProvider))
+            .build()
+            .unwrap();
+        let linked: Arc<dyn Provider> = Arc::new(ExplicitProvider);
+        lock_or_recover(&app.0.components).insert(
+            "greeter".into(),
+            LoadedComponent {
+                name: Arc::from("greeter"),
+                generation: Arc::new(Generation {
+                    imports: vec![Arc::from(INTERFACE)],
+                    exports: Vec::new(),
+                    compiled: Arc::new(StreamGeneration),
+                }),
+                links: HashMap::new(),
+                providers: HashMap::from([(INTERFACE, linked.clone())]),
+            },
+        );
+
+        let Ok(ResolvedImport::Host { provider, .. }) = app.resolve_import("greeter", INTERFACE)
+        else {
+            panic!("expected the linked host provider");
+        };
+        assert!(Arc::ptr_eq(&provider, &linked));
     }
 
     #[test]
