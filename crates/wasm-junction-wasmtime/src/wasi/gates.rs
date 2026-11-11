@@ -606,15 +606,17 @@ impl WitResource for TerminalOutput {
     const NAME: &'static str = TERMINAL_OUTPUT;
 }
 
-impl<T: WitResource> ToVal for Resource<T> {
-    fn to_val(self) -> Val {
-        resource_to_val(&self, T::INTERFACE, T::NAME)
+impl<T: WitResource> From<Resource<T>> for WasiVal {
+    fn from(value: Resource<T>) -> Self {
+        Self(resource_to_val(&value, T::INTERFACE, T::NAME))
     }
 }
 
-impl<T: WitResource> FromVal for Resource<T> {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        resource_from_val(value, T::INTERFACE, T::NAME)
+impl<T: WitResource> TryFrom<WasiVal> for Resource<T> {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        resource_from_val(value.0, T::INTERFACE, T::NAME)
     }
 }
 
@@ -640,15 +642,19 @@ fn resource_from_val<T>(value: Val, interface: &str, name: &str) -> Result<Resou
 
 macro_rules! list_value {
     ($ty:ty) => {
-        impl ToVal for Vec<$ty> {
-            fn to_val(self) -> Val {
-                Val::List(self.into_iter().map(ToVal::to_val).collect())
+        impl From<Vec<$ty>> for $crate::wasi::gates::WasiVal {
+            fn from(value: Vec<$ty>) -> Self {
+                $crate::wasi::gates::WasiVal(Val::List(
+                    value.into_iter().map(ToVal::to_val).collect(),
+                ))
             }
         }
 
-        impl FromVal for Vec<$ty> {
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                match value {
+        impl TryFrom<$crate::wasi::gates::WasiVal> for Vec<$ty> {
+            type Error = CallError;
+
+            fn try_from(value: $crate::wasi::gates::WasiVal) -> Result<Self, Self::Error> {
+                match value.0 {
                     Val::List(items) => items.into_iter().map(FromVal::from_val).collect(),
                     _ => Err(shape("list")),
                 }
@@ -666,15 +672,17 @@ list_value!(Vec<u8>);
 list_value!(u32);
 list_value!(Resource<DynPollable>);
 
-impl ToVal for Vec<u8> {
-    fn to_val(self) -> Val {
-        Val::Bytes(self)
+impl From<Vec<u8>> for WasiVal {
+    fn from(value: Vec<u8>) -> Self {
+        Self(Val::Bytes(value))
     }
 }
 
-impl FromVal for Vec<u8> {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for Vec<u8> {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Bytes(bytes) => Ok(bytes),
             _ => Err(shape("bytes")),
         }
