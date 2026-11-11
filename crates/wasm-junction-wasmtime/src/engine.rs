@@ -216,9 +216,8 @@ impl WasmtimeEngine {
         })
     }
 
-    /// Returns the number of stores instantiated for export calls.
     #[must_use]
-    pub fn instantiations(&self) -> u64 {
+    pub(crate) fn instantiations(&self) -> u64 {
         self.instantiations.load(Ordering::Relaxed)
     }
 }

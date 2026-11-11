@@ -94,6 +94,8 @@ const P3_WASI_INTERFACES: [&str; 21] = [
 /// This module is not part of the public API and may change in any release.
 #[doc(hidden)]
 pub mod __engine {
+    use crate::WasmtimeEngine;
+
     #[cfg(feature = "wasi")]
     use super::P2_WASI_INTERFACES;
     #[cfg(feature = "wasi-p3")]
@@ -136,4 +138,10 @@ pub mod __engine {
         "wasi:http/client@0.3.0",
         "wasi:http/types@0.3.0",
     ];
+
+    /// Returns the number of stores instantiated by an engine under test.
+    #[must_use]
+    pub fn instantiations(engine: &WasmtimeEngine) -> u64 {
+        engine.instantiations()
+    }
 }

@@ -541,7 +541,7 @@ fn routed_calls_use_fresh_callee_instances() {
         block_on(fixture.write("write", "two")).unwrap(),
         "host[session=42, hop=writer-to-translator]: two #1"
     );
-    assert_eq!(engine.instantiations(), 4);
+    assert_eq!(wasm_junction_wasmtime::__engine::instantiations(&engine), 4);
 }
 
 #[test]
@@ -551,7 +551,7 @@ fn every_call_uses_a_fresh_store() {
     let output = block_on(fixture.call("echo", vec![sample_note()])).unwrap();
     assert_eq!(output, [sample_note()]);
     block_on(fixture.call("echo", vec![sample_note()])).unwrap();
-    assert_eq!(engine.instantiations(), 2);
+    assert_eq!(wasm_junction_wasmtime::__engine::instantiations(&engine), 2);
     assert_eq!(fixture.host().normalizations(), 2);
 }
 
