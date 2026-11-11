@@ -80,8 +80,8 @@ pub mod __engine {
 pub mod wasi;
 
 pub use app::{
-    App, AppBuilder, BuildError, Candidate, ConfigureError, GetError, InterfaceHandle, IssueKind,
-    LinkError, LoadError, MissingImports, ReloadError, ResolutionIssue, UnloadError,
+    App, AppBuilder, BuildError, Candidate, InterfaceHandle, IssueKind, LoadError, LookupError,
+    MissingImports, ReloadError, ResolutionIssue, UnloadError,
 };
 pub use call::{Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};

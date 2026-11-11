@@ -174,15 +174,17 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigureError::ProviderNotRegistered`] when the application was built without
-    /// the WASI provider.
+    /// Returns [`LookupError::ProviderNotRegistered`] when the application was built without
+    /// either [`wasi::provider`](crate::wasi::provider) or, when enabled,
+    /// [`wasi::http::provider`](crate::wasi::http::provider). Registering only the outgoing HTTP
+    /// provider is sufficient because its network policy also uses [`WasiSettings`].
     pub fn configure_wasi(
         &self,
         name: impl Into<String>,
         setting: WasiSettings,
-    ) -> Result<(), ConfigureError> {
+    ) -> Result<(), LookupError> {
         if !self.0.wasi_provider {
-            return Err(ConfigureError::ProviderNotRegistered {
+            return Err(LookupError::ProviderNotRegistered {
                 provider: WASI_PROVIDER_NAME,
             });
         }
@@ -399,16 +401,17 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`GetError`] if the component is unknown or does not export the interface.
-    pub fn get<I: InterfaceHandle>(&self, name: &str) -> Result<I, GetError> {
+    /// - [`LookupError::UnknownComponent`] when `name` is not loaded.
+    /// - [`LookupError::MissingExport`] when the component does not export `I`.
+    pub fn get<I: InterfaceHandle>(&self, name: &str) -> Result<I, LookupError> {
         let components = self.lock_components();
         let component = components
             .get(name)
-            .ok_or_else(|| GetError::UnknownComponent(name.to_owned()))?;
+            .ok_or_else(|| LookupError::UnknownComponent(name.to_owned()))?;
         if !component.exports_interface(I::INTERFACE) {
-            return Err(GetError::MissingExport {
+            return Err(LookupError::MissingExport {
                 component: name.to_owned(),
-                interface: I::INTERFACE,
+                interface: I::INTERFACE.to_owned(),
             });
         }
         Ok(I::from_app(self.clone(), component.name.clone()))
@@ -444,28 +447,28 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`LinkError`] when either component is unknown or the provider does not export a
-    /// compatible interface.
+    /// - [`LookupError::UnknownComponent`] when either `consumer` or `provider` is not loaded.
+    /// - [`LookupError::MissingExport`] when `provider` does not export a compatible `interface`.
     pub fn link(
         &self,
         consumer: &str,
         interface: impl Into<String>,
         provider: &str,
-    ) -> Result<(), LinkError> {
+    ) -> Result<(), LookupError> {
         let interface = interface.into();
         let mut components = self.lock_components();
         let target = components
             .get(provider)
-            .ok_or_else(|| LinkError::UnknownComponent(provider.to_owned()))?;
+            .ok_or_else(|| LookupError::UnknownComponent(provider.to_owned()))?;
         if !target.exports_interface(&interface) {
-            return Err(LinkError::MissingExport {
+            return Err(LookupError::MissingExport {
                 component: provider.to_owned(),
                 interface,
             });
         }
         components
             .get_mut(consumer)
-            .ok_or_else(|| LinkError::UnknownComponent(consumer.to_owned()))?
+            .ok_or_else(|| LookupError::UnknownComponent(consumer.to_owned()))?
             .links
             .insert(interface, provider.to_owned());
         Ok(())
@@ -1436,10 +1439,10 @@ impl Display for UnloadError {
 
 impl Error for UnloadError {}
 
-/// A failure to obtain a typed interface handle.
+/// A failure to find a component, export, or registered engine provider.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GetError {
+pub enum LookupError {
     /// No component is loaded under this name.
     UnknownComponent(String),
     /// The named component does not export the requested interface.
@@ -1447,43 +1450,16 @@ pub enum GetError {
         /// The application component name.
         component: String,
         /// The requested interface.
-        interface: &'static str,
-    },
-}
-
-impl Display for GetError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
-            Self::MissingExport {
-                component,
-                interface,
-            } => write!(
-                formatter,
-                "component `{component}` does not export `{interface}`"
-            ),
-        }
-    }
-}
-
-impl Error for GetError {}
-
-/// A failure to link one component import to another component.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LinkError {
-    /// No component is loaded under the given name.
-    UnknownComponent(String),
-    /// The selected provider does not export a compatible interface.
-    MissingExport {
-        /// The provider component name.
-        component: String,
-        /// The requested interface.
         interface: String,
     },
+    /// A built-in setting was configured without its engine provider.
+    ProviderNotRegistered {
+        /// The provider required by the setting.
+        provider: &'static str,
+    },
 }
 
-impl Display for LinkError {
+impl Display for LookupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
@@ -1494,11 +1470,17 @@ impl Display for LinkError {
                 formatter,
                 "component `{component}` does not export `{interface}`"
             ),
+            Self::ProviderNotRegistered { provider } => {
+                write!(
+                    formatter,
+                    "{provider} settings require the {provider} provider to be registered"
+                )
+            }
         }
     }
 }
 
-impl Error for LinkError {}
+impl Error for LookupError {}
 
 /// A provider considered while resolving a component import.
 #[non_exhaustive]
@@ -1790,32 +1772,6 @@ fn register_location(
         Ok(())
     }
 }
-
-/// An error from configuring a component setting.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ConfigureError {
-    /// A reserved setting was configured without its engine provider.
-    ProviderNotRegistered {
-        /// The provider required by the setting.
-        provider: &'static str,
-    },
-}
-
-impl Display for ConfigureError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ProviderNotRegistered { provider } => {
-                write!(
-                    formatter,
-                    "{provider} settings require its provider to be registered"
-                )
-            }
-        }
-    }
-}
-
-impl Error for ConfigureError {}
 
 #[cfg(all(feature = "wasmtime", not(target_family = "wasm")))]
 fn default_engine() -> Result<Arc<dyn Engine>, BuildError> {

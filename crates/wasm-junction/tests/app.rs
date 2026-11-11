@@ -12,7 +12,7 @@ use support::{
 use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component,
-    GetError, InterfaceHandle, IssueKind, LoadError, Middleware, Next, OutputStream, Provided,
+    InterfaceHandle, IssueKind, LoadError, LookupError, Middleware, Next, OutputStream, Provided,
     Provider, Resource, TypedCall, Val, Vals,
 };
 
@@ -679,15 +679,28 @@ fn typed_handle_queries_report_names_and_export_mismatches() {
             .collect::<Vec<_>>(),
         ["home", "work"]
     );
-    assert!(matches!(
-        app.get::<Summaries>("missing"),
-        Err(GetError::UnknownComponent(name)) if name == "missing"
-    ));
-    assert!(matches!(
-        app.get::<Notes>("work"),
-        Err(GetError::MissingExport { component, interface })
-            if component == "work" && interface == NOTES
-    ));
+    let Err(error) = app.get::<Summaries>("missing") else {
+        panic!("expected an unknown component error");
+    };
+    assert_eq!(error, LookupError::UnknownComponent("missing".to_owned()));
+    assert_eq!(error.to_string(), "component `missing` is not loaded");
+
+    let error = app.link("missing", SUMMARIES, "work").unwrap_err();
+    assert_eq!(error, LookupError::UnknownComponent("missing".to_owned()));
+    assert_eq!(error.to_string(), "component `missing` is not loaded");
+
+    let error = app.link("home", NOTES, "work").unwrap_err();
+    assert_eq!(
+        error,
+        LookupError::MissingExport {
+            component: "work".to_owned(),
+            interface: NOTES.to_owned(),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("component `work` does not export `{NOTES}`")
+    );
 }
 
 #[test]

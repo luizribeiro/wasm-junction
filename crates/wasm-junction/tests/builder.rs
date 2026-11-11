@@ -9,8 +9,8 @@ use support::component_bytes_from;
 use support::{NOTES, block_on};
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, Component, ConfigureError, EngineError,
-    LoadError, Provided, Provider, Vals, WasiSettings,
+    App, BoxFuture, Call, CallContext, CallError, Component, EngineError, LoadError, LookupError,
+    Provided, Provider, Vals, WasiSettings,
 };
 
 struct UnusedProvider;
@@ -54,11 +54,11 @@ fn wasi_settings_require_the_wasi_provider() {
         .unwrap_err();
     assert_eq!(
         error,
-        ConfigureError::ProviderNotRegistered { provider: "WASI" }
+        LookupError::ProviderNotRegistered { provider: "WASI" }
     );
     assert_eq!(
         error.to_string(),
-        "WASI settings require its provider to be registered"
+        "WASI settings require the WASI provider to be registered"
     );
 }
 
