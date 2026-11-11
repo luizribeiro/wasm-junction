@@ -8,7 +8,7 @@ mod middleware;
 use std::error::Error;
 
 use middleware::{FixedClock, Trace};
-use wasm_junction::{App, Component, Val, WasiSettings, wasi};
+use wasm_junction::{App, Component, Val, wasi};
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clock.wasm"));
 const CLOCK: &str = "example:clock/clock@0.1.0";
@@ -21,12 +21,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .build()?;
     let clock = app
         .load("clock", Component::from_bytes(COMPONENT)?)
-        .link(wasi::provider())
+        .link(wasi::provider().env("GREETING", "Hello from WASI"))
         .await?;
-    app.configure_wasi(
-        "clock",
-        WasiSettings::new().env("GREETING", "Hello from WASI"),
-    )?;
 
     let values = clock.call(CLOCK, "run", Vec::new()).await?;
     let [Val::String(output)] = values.as_slice() else {

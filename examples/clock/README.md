@@ -3,9 +3,9 @@
 This example runs an ordinary Rust `wasm32-wasip2` guest with deterministic WASI settings. The
 guest reads `GREETING` through `wasi:cli/environment` and the current time through
 `wasi:clocks/wall-clock`. Both calls pass through the same middleware as the exported `run` call.
-The application links WASI directly while loading the component, then configures that loaded
-component with `app.configure_wasi("clock", WasiSettings::new().env(...))`. The exported call goes
-through the resulting loaded component handle.
+The application declares the environment variable on `wasi::provider().env(...)` while linking
+WASI at the component's load site. The exported call goes through the resulting loaded component
+handle.
 
 Run it from the repository root:
 
