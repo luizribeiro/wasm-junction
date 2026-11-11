@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use wasm_junction::WasiSettings;
+use wasm_junction::wasi::{self, WasiProvider};
 
 #[derive(Clone)]
 pub(crate) struct Settings {
@@ -39,18 +39,30 @@ impl Settings {
         }))
     }
 
-    pub(crate) fn wasi(&self, names: Option<&BTreeSet<String>>) -> Result<WasiSettings, String> {
+    pub(crate) fn wasi(&self, names: Option<&BTreeSet<String>>) -> Result<WasiProvider, String> {
+        self.requested_environment(names).map(|environment| {
+            environment
+                .into_iter()
+                .fold(wasi::provider(), |provider, (name, value)| {
+                    provider.env(name, value)
+                })
+        })
+    }
+
+    fn requested_environment<'a>(
+        &'a self,
+        names: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<(&'a str, &'a str)>, String> {
         names
             .into_iter()
             .flatten()
-            .try_fold(WasiSettings::new(), |wasi, name| {
-                match self.environment.get(name) {
-                    Some(value) => Ok(wasi.env(name, value)),
-                    None => Err(format!(
-                        "policy requests unknown environment variable {name}"
-                    )),
-                }
+            .map(|name| match self.environment.get_key_value(name) {
+                Some((name, value)) => Ok((name.as_str(), value.as_str())),
+                None => Err(format!(
+                    "policy requests unknown environment variable {name}"
+                )),
             })
+            .collect()
     }
 
     pub(crate) fn model_host(&self) -> &str {
@@ -131,10 +143,9 @@ mod tests {
         let names = BTreeSet::from(["OPENAI_MODEL".into()]);
         assert_eq!(
             settings
-                .wasi(Some(&names))
+                .requested_environment(Some(&names))
                 .unwrap()
-                .environment()
-                .collect::<Vec<_>>(),
+                .as_slice(),
             [("OPENAI_MODEL", "model")]
         );
         let unknown = BTreeSet::from(["MISSING".into()]);
