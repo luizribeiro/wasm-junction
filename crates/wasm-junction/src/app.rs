@@ -2181,73 +2181,80 @@ fn validate_provider_signatures(
         else {
             return signature_mismatch(&expected, "function", "present", "missing");
         };
-        if expected.matches(provided, interfaces_compatible) {
-            continue;
-        }
-        if expected.is_async() != provided.is_async() {
-            return signature_mismatch(
-                &expected,
-                "function mode",
-                if expected.is_async() { "async" } else { "sync" },
-                if provided.is_async() { "async" } else { "sync" },
-            );
-        }
-        if expected.params().len() != provided.params().len() {
-            return signature_mismatch(
-                &expected,
-                "parameters",
-                &expected.params().len().to_string(),
-                &provided.params().len().to_string(),
-            );
-        }
-        for ((expected_name, expected_ty), (provided_name, provided_ty)) in
-            expected.params().iter().zip(provided.params())
-        {
-            if expected_name != provided_name
-                || !expected_ty.matches(provided_ty, &mut interfaces_compatible)
-            {
-                return signature_mismatch(
-                    &expected,
-                    expected_name.as_ref(),
-                    &format!("{expected_name}: {expected_ty}"),
-                    &format!("{provided_name}: {provided_ty}"),
-                );
-            }
-        }
-        if !match (expected.result(), provided.result()) {
-            (Some(expected), Some(provided)) => {
-                expected.matches(provided, &mut interfaces_compatible)
-            }
-            (None, None) => true,
-            _ => false,
-        } {
-            return signature_mismatch(
-                &expected,
-                "result",
-                &expected
-                    .result()
-                    .map_or_else(|| "none".to_owned(), ToString::to_string),
-                &provided
-                    .result()
-                    .map_or_else(|| "none".to_owned(), ToString::to_string),
-            );
+        if let Some(mismatch) = expected.mismatch(provided, interfaces_compatible) {
+            return provider_signature_mismatch(&expected, provided, mismatch);
         }
     }
     Ok(())
 }
 
+fn provider_signature_mismatch<T>(
+    expected: &Signature,
+    provided: &Signature,
+    mismatch: wasm_junction_core::SignatureMismatch,
+) -> Result<T, LifecycleError> {
+    use wasm_junction_core::SignatureMismatch;
+
+    match mismatch {
+        SignatureMismatch::Interface => signature_mismatch(
+            expected,
+            "interface",
+            expected.interface(),
+            provided.interface(),
+        ),
+        SignatureMismatch::Function => signature_mismatch(
+            expected,
+            "function",
+            expected.function(),
+            provided.function(),
+        ),
+        SignatureMismatch::FunctionMode => signature_mismatch(
+            expected,
+            "function mode",
+            if expected.is_async() { "async" } else { "sync" },
+            if provided.is_async() { "async" } else { "sync" },
+        ),
+        SignatureMismatch::ParameterCount => signature_mismatch(
+            expected,
+            "parameters",
+            expected.params().len().to_string(),
+            provided.params().len().to_string(),
+        ),
+        SignatureMismatch::Parameter(index) => {
+            let (expected_name, expected_ty) = &expected.params()[index];
+            let (provided_name, provided_ty) = &provided.params()[index];
+            signature_mismatch(
+                expected,
+                expected_name.as_ref(),
+                format!("{expected_name}: {expected_ty}"),
+                format!("{provided_name}: {provided_ty}"),
+            )
+        }
+        SignatureMismatch::Result => signature_mismatch(
+            expected,
+            "result",
+            expected
+                .result()
+                .map_or_else(|| "none".to_owned(), ToString::to_string),
+            provided
+                .result()
+                .map_or_else(|| "none".to_owned(), ToString::to_string),
+        ),
+    }
+}
+
 fn signature_mismatch<T>(
     signature: &Signature,
     parameter: impl Into<String>,
-    expected: &str,
-    provided: &str,
+    expected: impl Into<String>,
+    provided: impl Into<String>,
 ) -> Result<T, LifecycleError> {
     Err(LifecycleError::SignatureMismatch {
         interface: signature.interface().to_owned(),
         function: signature.function().to_owned(),
         parameter: parameter.into(),
-        expected: expected.to_owned(),
-        provided: provided.to_owned(),
+        expected: expected.into(),
+        provided: provided.into(),
     })
 }
 

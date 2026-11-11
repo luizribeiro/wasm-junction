@@ -14,6 +14,23 @@ pub struct Signature {
     result: Option<ValType>,
 }
 
+/// The first incompatible part of two function signatures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignatureMismatch {
+    /// The defining interfaces are incompatible.
+    Interface,
+    /// The function names differ.
+    Function,
+    /// One function is synchronous and the other is asynchronous.
+    FunctionMode,
+    /// The functions declare different numbers of parameters.
+    ParameterCount,
+    /// The parameter at this declaration-order index has a different name or type.
+    Parameter(usize),
+    /// The result types differ.
+    Result,
+}
+
 impl Signature {
     /// Creates a signature from its WIT names and value types.
     #[must_use]
@@ -75,9 +92,17 @@ impl Signature {
         self.result.as_ref()
     }
 
-    #[cfg(test)]
-    fn check_args(&self, args: &[Val]) -> Result<(), TypeError> {
-        if args.len() != self.params.len() {
+    /// Checks the declared argument prefix against this signature.
+    ///
+    /// Values after the declared parameters are ignored because engines temporarily append policy
+    /// context to some WASI calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypeError`] when a declared argument is absent or has the wrong type.
+    #[doc(hidden)]
+    pub fn check_args(&self, args: &[Val]) -> Result<(), TypeError> {
+        if args.len() < self.params.len() {
             return Err(TypeError::new(format!(
                 "{}.{}: expected {} arguments, found {}",
                 self.interface,
@@ -128,25 +153,49 @@ impl Signature {
         TypeError::new(format!("{}.{}: {error}", self.interface, self.function))
     }
 
+    /// Returns the first way this signature differs from `other`.
+    ///
+    /// `interface_eq` decides compatibility for the function and any nested resource interfaces.
+    #[must_use]
+    pub fn mismatch(
+        &self,
+        other: &Self,
+        mut interface_eq: impl FnMut(&str, &str) -> bool,
+    ) -> Option<SignatureMismatch> {
+        if !interface_eq(self.interface(), other.interface()) {
+            return Some(SignatureMismatch::Interface);
+        }
+        if self.function != other.function {
+            return Some(SignatureMismatch::Function);
+        }
+        if self.is_async != other.is_async {
+            return Some(SignatureMismatch::FunctionMode);
+        }
+        if self.params.len() != other.params.len() {
+            return Some(SignatureMismatch::ParameterCount);
+        }
+        for (index, ((left_name, left), (right_name, right))) in
+            self.params.iter().zip(&other.params).enumerate()
+        {
+            if left_name != right_name || !left.matches(right, &mut interface_eq) {
+                return Some(SignatureMismatch::Parameter(index));
+            }
+        }
+        match (&self.result, &other.result) {
+            (Some(left), Some(right)) if !left.matches(right, &mut interface_eq) => {
+                Some(SignatureMismatch::Result)
+            }
+            (Some(_), Some(_)) | (None, None) => None,
+            _ => Some(SignatureMismatch::Result),
+        }
+    }
+
     /// Returns whether this signature has the same WIT shape as `other`.
     ///
     /// `interface_eq` decides compatibility for the function and any nested resource interfaces.
     #[must_use]
-    pub fn matches(&self, other: &Self, mut interface_eq: impl FnMut(&str, &str) -> bool) -> bool {
-        interface_eq(self.interface(), other.interface())
-            && self.function == other.function
-            && self.is_async == other.is_async
-            && self.params.len() == other.params.len()
-            && self.params.iter().zip(&other.params).all(
-                |((left_name, left), (right_name, right))| {
-                    left_name == right_name && left.matches(right, &mut interface_eq)
-                },
-            )
-            && match (&self.result, &other.result) {
-                (Some(left), Some(right)) => left.matches(right, &mut interface_eq),
-                (None, None) => true,
-                _ => false,
-            }
+    pub fn matches(&self, other: &Self, interface_eq: impl FnMut(&str, &str) -> bool) -> bool {
+        self.mismatch(other, interface_eq).is_none()
     }
 }
 
@@ -163,6 +212,10 @@ mod tests {
             Some(ValType::String),
         );
         assert_eq!(signature.check_args(&[Val::from("draft")]), Ok(()));
+        assert_eq!(
+            signature.check_args(&[Val::from("draft"), Val::from("/data")]),
+            Ok(())
+        );
         assert_eq!(signature.check_result(&[Val::from("summary")]), Ok(()));
         assert_eq!(
             signature.check_args(&[Val::U32(7)]),
@@ -200,7 +253,13 @@ mod tests {
         let compatible = signature("example:notes/resources@1.0.1", false);
         let asynchronous = signature("example:notes/resources@1.0.1", true);
 
-        assert!(expected.matches(&compatible, crate::interfaces_compatible));
-        assert!(!expected.matches(&asynchronous, crate::interfaces_compatible));
+        assert_eq!(
+            expected.mismatch(&compatible, crate::interfaces_compatible),
+            None
+        );
+        assert_eq!(
+            expected.mismatch(&asynchronous, crate::interfaces_compatible),
+            Some(SignatureMismatch::FunctionMode)
+        );
     }
 }
