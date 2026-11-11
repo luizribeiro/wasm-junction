@@ -23,28 +23,28 @@ struct RecordGates(Arc<Mutex<BTreeSet<(String, String)>>>);
 impl Middleware for RecordGates {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         tokio::task::yield_now().await;
-        if call.interface.starts_with("wasi:") {
+        if call.interface().starts_with("wasi:") {
             validate_io_call(&call);
             self.0
                 .lock()
                 .unwrap()
-                .insert((call.interface.to_string(), call.function.to_string()));
+                .insert((call.interface().to_owned(), call.function().to_owned()));
         }
         if matches!(
-            call.function.as_ref(),
+            call.function(),
             "[drop]terminal-input" | "[drop]terminal-output"
         ) {
             return Ok(Vec::new());
         }
-        if call.function.as_ref() == "[method]output-stream.write"
-            && call.args.get(1) == Some(&Val::Bytes(vec![0xfa]))
+        if call.function() == "[method]output-stream.write"
+            && call.args().get("contents")? == &Val::Bytes(vec![0xfa])
         {
             return Err(CallError::refused("fixture write denied"));
         }
         let invocation = call.invocation_id();
-        let function = call.function.clone();
+        let function = call.function().to_owned();
         let mut values = next.run(call).await?;
-        let terminal = match function.as_ref() {
+        let terminal = match function.as_str() {
             "get-terminal-stdin" => Some(("wasi:cli/terminal-input@0.2.12", "terminal-input", 10)),
             "get-terminal-stdout" | "get-terminal-stderr" => {
                 Some(("wasi:cli/terminal-output@0.2.12", "terminal-output", 11))
@@ -61,7 +61,7 @@ impl Middleware for RecordGates {
 }
 
 fn validate_io_call(call: &Call) {
-    let function = call.function.as_ref();
+    let function = call.function();
     let expected = match function {
         "[method]input-stream.read"
         | "[method]input-stream.blocking-read"
@@ -91,14 +91,15 @@ fn validate_io_call(call: &Call) {
         "exit-with-code" => &["u8"][..],
         _ => return,
     };
-    let args = match call.args.split_last() {
-        Some((Val::Variant { case, .. }, declared))
-            if declared.len() == expected.len() && matches!(case.as_str(), "ipv4" | "ipv6") =>
-        {
-            declared
-        }
-        _ => call.args.as_slice(),
-    };
+    let args = call
+        .args()
+        .iter()
+        .map(|(_, value)| value)
+        .collect::<Vec<_>>();
+    assert!(
+        call.args().appended().is_empty()
+            || matches!(call.args().appended(), [Val::Variant { case, .. }] if matches!(case.as_str(), "ipv4" | "ipv6"))
+    );
     assert_eq!(args.len(), expected.len(), "wrong arguments for {function}");
     for (value, expected) in args.iter().zip(expected) {
         match (value, *expected) {
@@ -128,8 +129,8 @@ struct RewriteRandom;
 
 impl Middleware for RewriteRandom {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        let rewrites = call.interface.as_ref() == "wasi:random/random@0.2.12"
-            && call.function.as_ref() == "get-random-bytes";
+        let rewrites = call.interface() == "wasi:random/random@0.2.12"
+            && call.function() == "get-random-bytes";
         let mut values = next.run(call).await?;
         if rewrites {
             values = vec![Val::Bytes(vec![3, 1, 4, 1])];
@@ -142,7 +143,7 @@ struct RefuseRandom;
 
 impl Middleware for RefuseRandom {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "get-random-bytes" {
+        if call.function() == "get-random-bytes" {
             Err(CallError::refused("random denied by policy"))
         } else {
             next.run(call).await
@@ -154,8 +155,11 @@ struct RefuseExit(Arc<Mutex<Option<(String, Vals)>>>);
 
 impl Middleware for RefuseExit {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == "wasi:cli/exit@0.2.12" {
-            *self.0.lock().unwrap() = Some((call.function.to_string(), call.args.clone()));
+        if call.interface() == "wasi:cli/exit@0.2.12" {
+            *self.0.lock().unwrap() = Some((
+                call.function().to_owned(),
+                call.args().values().cloned().collect(),
+            ));
             Err(CallError::refused("exit denied by policy"))
         } else {
             next.run(call).await
@@ -172,8 +176,8 @@ enum RewriteTerminalInput {
 
 impl Middleware for RewriteTerminalInput {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[drop]terminal-input" {
-            let Val::Resource(current) = &call.args[0] else {
+        if call.function() == "[drop]terminal-input" {
+            let Some(Val::Resource(current)) = call.args().values().next() else {
                 panic!("terminal drop did not receive a resource");
             };
             let replacement = match self {
@@ -199,10 +203,11 @@ impl Middleware for RewriteTerminalInput {
                 )),
                 Self::Unknown => Some(current.clone()),
             };
-            call.args[0] = Val::Resource(replacement.unwrap());
+            call.args_mut()
+                .set("self", Val::Resource(replacement.unwrap()))?;
         }
         let invocation = call.invocation_id();
-        let terminal_stdin = call.function.as_ref() == "get-terminal-stdin";
+        let terminal_stdin = call.function() == "get-terminal-stdin";
         let mut values = next.run(call).await?;
         if terminal_stdin {
             values = vec![Val::Option(Some(Box::new(Val::Resource(
@@ -222,7 +227,7 @@ struct RefuseOutputDrop(Arc<Mutex<Vec<&'static str>>>);
 
 impl Middleware for RefuseOutputDrop {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[drop]output-stream" {
+        if call.function() == "[drop]output-stream" {
             Err(CallError::refused("keep output open"))
         } else {
             next.run(call).await
@@ -248,7 +253,7 @@ struct RefuseWrite;
 
 impl Middleware for RefuseWrite {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]output-stream.write" {
+        if call.function() == "[method]output-stream.write" {
             Err(CallError::refused("write denied by policy"))
         } else {
             next.run(call).await
@@ -260,10 +265,11 @@ struct RewriteOversizedWrite;
 
 impl Middleware for RewriteOversizedWrite {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]output-stream.blocking-write-and-flush"
-            && matches!(call.args.get(1), Some(Val::Bytes(bytes)) if bytes.len() == 4097)
+        if call.function() == "[method]output-stream.blocking-write-and-flush"
+            && matches!(call.args().get("contents")?, Val::Bytes(bytes) if bytes.len() == 4097)
         {
-            call.args[1] = Val::Bytes(b"rewritten".to_vec());
+            call.args_mut()
+                .set("contents", Val::Bytes(b"rewritten".to_vec()))?;
         }
         next.run(call).await
     }
@@ -273,8 +279,8 @@ struct RecordWriteBytes(Arc<Mutex<Vec<Vec<u8>>>>);
 
 impl Middleware for RecordWriteBytes {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]output-stream.blocking-write-and-flush" {
-            let Some(Val::Bytes(bytes)) = call.args.get(1) else {
+        if call.function() == "[method]output-stream.blocking-write-and-flush" {
+            let Val::Bytes(bytes) = call.args().get("contents")? else {
                 panic!("blocking write did not receive bytes");
             };
             self.0.lock().unwrap().push(bytes.clone());
@@ -291,9 +297,9 @@ enum RewriteOutputStream {
 
 impl Middleware for RewriteOutputStream {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]output-stream.write" {
+        if call.function() == "[method]output-stream.write" {
             let invocation = call.invocation_id();
-            let Val::Resource(current) = &call.args[0] else {
+            let Some(Val::Resource(current)) = call.args().values().next() else {
                 panic!("write did not receive a stream");
             };
             let replacement = match self {
@@ -319,7 +325,7 @@ impl Middleware for RewriteOutputStream {
                 )),
             };
             if let Some(replacement) = replacement {
-                call.args[0] = Val::Resource(replacement);
+                call.args_mut().set("self", Val::Resource(replacement))?;
             }
         }
         next.run(call).await
@@ -330,15 +336,13 @@ struct UnscopeInputStream;
 
 impl Middleware for UnscopeInputStream {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]input-stream.read" {
-            let Val::Resource(current) = &call.args[0] else {
+        if call.function() == "[method]input-stream.read" {
+            let Some(Val::Resource(current)) = call.args().values().next() else {
                 panic!("read did not receive a stream");
             };
-            call.args[0] = Val::Resource(Resource::__borrowed(
-                current.interface(),
-                current.name(),
-                current.id(),
-            ));
+            let replacement =
+                Resource::__borrowed(current.interface(), current.name(), current.id());
+            call.args_mut().set("self", Val::Resource(replacement))?;
         }
         next.run(call).await
     }
@@ -351,14 +355,14 @@ enum RewriteError {
 
 impl Middleware for RewriteError {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]output-stream.write" {
+        if call.function() == "[method]output-stream.write" {
             return Err(CallError::refused("create an error resource"));
         }
-        if call.function.as_ref() == "[method]error.to-debug-string" {
-            let Val::Resource(current) = &call.args[0] else {
+        if call.function() == "[method]error.to-debug-string" {
+            let Some(Val::Resource(current)) = call.args().values().next() else {
                 panic!("to-debug-string did not receive an error");
             };
-            call.args[0] = Val::Resource(match self {
+            let replacement = match self {
                 Self::Mistyped => Resource::__borrowed_for_invocation(
                     "wasi:io/streams@0.2.12",
                     "input-stream",
@@ -368,7 +372,8 @@ impl Middleware for RewriteError {
                 Self::Unscoped => {
                     Resource::__borrowed(current.interface(), current.name(), current.id())
                 }
-            });
+            };
+            call.args_mut().set("self", Val::Resource(replacement))?;
         }
         next.run(call).await
     }
@@ -379,7 +384,7 @@ struct RecordResourceScope(Arc<Mutex<Option<(InvocationId, InvocationId)>>>);
 impl Middleware for RecordResourceScope {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         let invocation = call.invocation_id();
-        let records_subscription = call.function.as_ref() == "subscribe-duration";
+        let records_subscription = call.function() == "subscribe-duration";
         let values = next.run(call).await?;
         if records_subscription {
             let Val::Resource(resource) = &values[0] else {
@@ -399,9 +404,9 @@ enum RewritePollable {
 
 impl Middleware for RewritePollable {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]pollable.ready" {
+        if call.function() == "[method]pollable.ready" {
             let invocation = call.invocation_id();
-            let Val::Resource(current) = &call.args[0] else {
+            let Some(Val::Resource(current)) = call.args().values().next() else {
                 panic!("ready did not receive a resource");
             };
             let replacement = match self {
@@ -427,7 +432,7 @@ impl Middleware for RewritePollable {
                 )),
             };
             if let Some(replacement) = replacement {
-                call.args[0] = Val::Resource(replacement);
+                call.args_mut().set("self", Val::Resource(replacement))?;
             }
         }
         next.run(call).await
@@ -465,10 +470,10 @@ struct RecordPollableDrop(Arc<Mutex<Vec<DropObservation>>>);
 
 impl Middleware for RecordPollableDrop {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[drop]pollable" {
+        if call.function() == "[drop]pollable" {
             self.0.lock().unwrap().push(DropObservation {
                 invocation: call.invocation_id(),
-                interface: call.interface.to_string(),
+                interface: call.interface().to_owned(),
                 resource: "pollable".to_owned(),
             });
         }
@@ -507,7 +512,7 @@ struct RecordChannels {
 
 impl Middleware for RecordChannels {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == "wasi:io/streams@0.2.12" {
+        if call.interface() == "wasi:io/streams@0.2.12" {
             self.calls.lock().unwrap().push(call.invocation_id());
         }
         next.run(call).await
@@ -641,12 +646,16 @@ fn refused_exit_is_observed_and_ends_the_invocation() {
     );
 }
 
-fn assert_invalid_terminal_handle(middleware: RewriteTerminalInput, expected: &str) {
+fn assert_invalid_terminal_handle(
+    middleware: RewriteTerminalInput,
+    kind: CallErrorKind,
+    expected: &str,
+) {
     let (app, runtime) = checked_app(middleware);
     let error = runtime
         .block_on(app.call(EXPORT, "terminal-handles", Vec::new()))
         .unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Refused);
+    assert_eq!(error.kind(), kind);
     assert!(error.to_string().contains(expected));
 }
 
@@ -671,7 +680,8 @@ fn foreign_terminal_handle_is_refused() {
 fn mistyped_terminal_handle_is_refused() {
     assert_invalid_terminal_handle(
         RewriteTerminalInput::Mistyped,
-        "does not match the resource type",
+        CallErrorKind::Trap,
+        "does not match",
     );
 }
 
@@ -679,6 +689,7 @@ fn mistyped_terminal_handle_is_refused() {
 fn unscoped_terminal_handle_is_refused() {
     assert_invalid_terminal_handle(
         RewriteTerminalInput::Unscoped,
+        CallErrorKind::Refused,
         "does not belong to this invocation",
     );
 }
@@ -687,6 +698,7 @@ fn unscoped_terminal_handle_is_refused() {
 fn unknown_terminal_handle_is_refused() {
     assert_invalid_terminal_handle(
         RewriteTerminalInput::Unknown,
+        CallErrorKind::Refused,
         "unknown terminal-input handle",
     );
 }
@@ -756,11 +768,8 @@ fn mistyped_pollable_is_refused() {
     let error = runtime
         .block_on(app.call(EXPORT, "coverage", Vec::new()))
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not match the resource type")
-    );
+    assert_eq!(error.kind(), CallErrorKind::Trap);
+    assert!(error.to_string().contains("does not match"));
 }
 
 #[test]
@@ -833,13 +842,11 @@ fn foreign_output_stream_is_refused() {
 #[test]
 fn mistyped_output_stream_is_refused() {
     let (app, runtime) = checked_app(RewriteOutputStream::Mistyped);
-    let values = runtime
+    let error = runtime
         .block_on(app.call(EXPORT, "refused-write", Vec::new()))
-        .unwrap();
-    let [Val::String(message)] = values.as_slice() else {
-        panic!("mistyped stream returned the wrong shape");
-    };
-    assert!(message.contains("does not match the resource type"));
+        .unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Trap);
+    assert!(error.to_string().contains("does not match"));
 }
 
 #[test]
@@ -872,11 +879,8 @@ fn mistyped_error_handle_is_refused() {
     let error = runtime
         .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("does not match the resource type")
-    );
+    assert_eq!(error.kind(), CallErrorKind::Trap);
+    assert!(error.to_string().contains("does not match"));
 }
 
 #[test]
