@@ -25,10 +25,10 @@ struct RewriteHandle {
 
 impl Middleware for RewriteHandle {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() != self.target {
+        if call.function() != self.target {
             return next.run(call).await;
         }
-        let Val::Resource(current) = &call.args[0] else {
+        let Some(Val::Resource(current)) = call.args().values().next() else {
             panic!("socket call did not receive a resource")
         };
         let replacement = match self.replacement {
@@ -63,7 +63,9 @@ impl Middleware for RewriteHandle {
                 call.invocation_id(),
             ),
         };
-        call.args[0] = Val::Resource(replacement);
+        let parameter = call.signature().params()[0].0.clone();
+        call.args_mut()
+            .set(parameter.as_ref(), Val::Resource(replacement))?;
         next.run(call).await
     }
 }
@@ -94,10 +96,17 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
             .block_on(component.call(EXPORT, export, Vec::new()))
             .unwrap_or_else(|error| panic!("{export} setup failed: {error}"));
     }
-    let result = runtime
-        .block_on(component.call(EXPORT, export, Vec::new()))
-        .unwrap_or_else(|error| panic!("{export} replacement failed: {error}"));
-    assert_eq!(result, [Val::Bool(true)]);
+    let result = runtime.block_on(component.call(EXPORT, export, Vec::new()));
+    if matches!(replacement, InvalidHandle::Mistyped) {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), wasm_junction::CallErrorKind::Trap);
+        assert!(error.to_string().contains("does not match"));
+    } else {
+        assert_eq!(
+            result.unwrap_or_else(|error| panic!("{export} replacement failed: {error}")),
+            [Val::Bool(true)]
+        );
+    }
 }
 
 #[test]
