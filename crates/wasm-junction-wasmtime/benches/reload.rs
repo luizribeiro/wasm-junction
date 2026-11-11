@@ -23,7 +23,7 @@ fn main() {
         .provide(ReloadHost::default().provided())
         .build()
         .unwrap();
-    block_on(app.load(component(reload_v1_component(), "greeter"))).unwrap();
+    block_on(app.load("greeter", component(reload_v1_component()))).unwrap();
     call(&app);
 
     let active = Arc::new(AtomicUsize::new(0));
@@ -61,7 +61,7 @@ fn main() {
         } else {
             reload_v1_component()
         };
-        let replacement = component(bytes, "unused");
+        let replacement = component(bytes);
         let start = Instant::now();
         block_on(app.reload("greeter", replacement)).unwrap();
         reloads.push(start.elapsed());
@@ -95,8 +95,8 @@ fn main() {
     );
 }
 
-fn component(bytes: &'static [u8], name: &str) -> Component {
-    Component::from_bytes(bytes).unwrap().named(name)
+fn component(bytes: &'static [u8]) -> Component {
+    Component::from_bytes(bytes).unwrap()
 }
 
 fn call(app: &App) {

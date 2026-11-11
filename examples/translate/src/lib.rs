@@ -30,13 +30,13 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
         .middleware(Trace::new(output.clone()))
         .build()?;
 
-    app.load(component(DEEPL, "deepl")?).await?;
-    app.load(component(WRITER, "writer")?).await?;
+    app.load("deepl", component(DEEPL)?).await?;
+    app.load("writer", component(WRITER)?).await?;
     let writer = app.get::<writer::Writer>("writer")?;
     draft(&writer, "deepl", &output).await?;
 
-    let google = component(GOOGLE, "google")?;
-    match app.load(google.clone()).await {
+    let google = component(GOOGLE)?;
+    match app.load("google", google.clone()).await {
         Err(error @ LoadError::WouldMakeAmbiguous { .. }) => {
             output(format!("google refused: {error}"));
         }
@@ -45,7 +45,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
     }
 
     app.link("writer", translator::INTERFACE, "deepl")?;
-    app.load(google).await?;
+    app.load("google", google).await?;
     draft(&writer, "linked to deepl", &output).await?;
 
     app.link("writer", translator::INTERFACE, "google")?;
@@ -56,8 +56,8 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
     Ok(())
 }
 
-fn component(bytes: &'static [u8], name: &str) -> Result<Component, Box<dyn Error>> {
-    Ok(Component::from_bytes(bytes)?.named(name))
+fn component(bytes: &'static [u8]) -> Result<Component, Box<dyn Error>> {
+    Ok(Component::from_bytes(bytes)?)
 }
 
 async fn draft(

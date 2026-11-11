@@ -41,7 +41,7 @@ fn load(middleware: impl Middleware + 'static, network: bool) -> App {
         .unwrap();
     app.configure("http-p2", WasiSettings::new().network(network))
         .unwrap();
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("http-p2"))).unwrap();
+    block_on(app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
 }
 
@@ -449,15 +449,8 @@ fn one_middleware_refuses_both_http_versions() {
         app.configure(name, WasiSettings::new().network(true))
             .unwrap();
     }
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("http-p2"))).unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(P3_COMPONENT)
-                .unwrap()
-                .named("http-p3"),
-        ),
-    )
-    .unwrap();
+    block_on(app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())).unwrap();
+    block_on(app.load("http-p3", Component::from_bytes(P3_COMPONENT).unwrap())).unwrap();
 
     assert_eq!(
         request(&app, "example.invalid".into(), "/p2"),

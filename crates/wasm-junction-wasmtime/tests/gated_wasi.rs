@@ -445,7 +445,7 @@ fn checked_app(middleware: impl Middleware + 'static) -> (App, tokio::runtime::R
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("checked")))
+        .block_on(app.load("checked", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
     (app, runtime)
 }
@@ -717,7 +717,7 @@ fn wasi_resources_carry_their_invocation() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("scope")))
+        .block_on(app.load("scope", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
     runtime
         .block_on(app.call("scope", EXPORT, "start-timer", Vec::new()))
@@ -796,7 +796,7 @@ fn rewritten_write_bytes_reach_wasmtime_wasi() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("rewrite")))
+        .block_on(app.load("rewrite", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
     let values = runtime
         .block_on(app.call("rewrite", EXPORT, "rewritten-write", Vec::new()))
@@ -896,7 +896,7 @@ fn pollable_drop_is_a_call_and_an_event() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("drop")))
+        .block_on(app.load("drop", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
     runtime
         .block_on(app.call("drop", EXPORT, "start-timer", Vec::new()))
@@ -927,7 +927,7 @@ fn stdout_getter_opens_one_channel_and_drop_closes_it() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("channels")))
+        .block_on(app.load("channels", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
     runtime
         .block_on(app.call("channels", EXPORT, "stdout-channel", Vec::new()))
@@ -972,7 +972,7 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     )
     .unwrap();
     runtime
-        .block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("coverage")))
+        .block_on(app.load("coverage", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
     runtime
         .block_on(app.call("coverage", EXPORT, "coverage", Vec::new()))

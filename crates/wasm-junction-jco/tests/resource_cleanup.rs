@@ -54,9 +54,8 @@ impl FailingDropHost {
             .build()
             .unwrap();
         app.load(
-            Component::from_bytes(resource_component())
-                .unwrap()
-                .named("resource-client"),
+            "resource-client",
+            Component::from_bytes(resource_component()).unwrap(),
         )
         .await
         .unwrap();

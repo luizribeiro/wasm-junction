@@ -38,8 +38,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
         .provide(gate.clone().provided())
         .middleware(Trace::new(output.clone()))
         .build()?;
-    app.load(Component::from_bytes(V1)?.named("greeter"))
-        .await?;
+    app.load("greeter", Component::from_bytes(V1)?).await?;
     let greeter = app.get::<greeter::Greeter>("greeter")?;
     output(format!("first: {}", greeter.greet("Ada").await?));
 

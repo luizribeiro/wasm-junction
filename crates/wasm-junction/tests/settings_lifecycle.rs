@@ -33,14 +33,36 @@ impl Provider for SettingsHost {
     }
 }
 
-fn component(name: &str) -> Component {
-    Component::from_bytes(component_bytes(SETTINGS_WIT, "component"))
-        .unwrap()
-        .named(name)
+fn component() -> Component {
+    Component::from_bytes(component_bytes(SETTINGS_WIT, "component")).unwrap()
 }
 
 fn call(app: &App, name: &str) -> Vals {
     block_on(app.call(name, SETTINGS_TARGET, "run", Vec::new())).unwrap()
+}
+
+#[test]
+fn one_component_loaded_under_two_names_keeps_instances_separate() {
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(Provided::new(SETTINGS_HOST, SettingsHost))
+        .build()
+        .unwrap();
+    let notes = component();
+    app.configure("work", Label("work notes")).unwrap();
+    app.configure("home", Label("home notes")).unwrap();
+
+    block_on(app.load("work", notes.clone())).unwrap();
+    block_on(app.load("home", notes)).unwrap();
+    assert_eq!(call(&app, "work"), [Val::from("work notes")]);
+    assert_eq!(call(&app, "home"), [Val::from("home notes")]);
+
+    app.configure("work", Label("updated work notes")).unwrap();
+    assert_eq!(call(&app, "work"), [Val::from("updated work notes")]);
+    assert_eq!(call(&app, "home"), [Val::from("home notes")]);
+
+    block_on(app.unload("work")).unwrap();
+    assert_eq!(call(&app, "home"), [Val::from("home notes")]);
 }
 
 #[test]
@@ -50,24 +72,24 @@ fn reloads_keep_settings_and_unloads_clear_them() {
         .provide(Provided::new(SETTINGS_HOST, SettingsHost))
         .build()
         .unwrap();
+    let reusable = component();
     for (name, label) in [("alpha", "A"), ("beta", "B")] {
         app.configure(name, Label(label)).unwrap();
-        block_on(app.load(component(name))).unwrap();
+        block_on(app.load(name, reusable.clone())).unwrap();
     }
 
-    block_on(app.reload("alpha", component("replacement"))).unwrap();
-    block_on(app.reload_all([
-        ("alpha", component("replacement-alpha")),
-        ("beta", component("replacement-beta")),
-    ]))
-    .unwrap();
+    assert_eq!(call(&app, "alpha"), [Val::from("A")]);
+    assert_eq!(call(&app, "beta"), [Val::from("B")]);
+
+    block_on(app.reload("alpha", component())).unwrap();
+    block_on(app.reload_all([("alpha", component()), ("beta", component())])).unwrap();
     assert_eq!(call(&app, "alpha"), [Val::from("A")]);
     assert_eq!(call(&app, "beta"), [Val::from("B")]);
 
     block_on(app.unload("alpha")).unwrap();
     block_on(app.unload_force("beta")).unwrap();
     for name in ["alpha", "beta"] {
-        block_on(app.load(component(name))).unwrap();
+        block_on(app.load(name, component())).unwrap();
         assert_eq!(call(&app, name), [Val::from("missing")]);
     }
 }

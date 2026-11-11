@@ -55,7 +55,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
         .middleware(Trace::new(output.clone()))
         .build()?;
 
-    app.load(Component::from_bytes(COMPONENT)?.named("greeter"))
+    app.load("greeter", Component::from_bytes(COMPONENT)?)
         .await?;
     let greeter = app.get::<greeter::Greeter>("greeter")?;
     for id in [1, 2, 99] {

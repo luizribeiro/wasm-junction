@@ -147,9 +147,8 @@ async fn awaits_an_import_and_uses_a_fresh_instance() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(translator_component())
-            .unwrap()
-            .named("translator"),
+        "translator",
+        Component::from_bytes(translator_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -231,9 +230,8 @@ async fn integer_divide_by_zero_guest_trap_has_a_portable_code() {
 async fn common_guest_trap(function: &str) -> CallError {
     let app = App::builder().engine(JcoEngine::new()).build().unwrap();
     app.load(
-        Component::from_bytes(trap_component())
-            .unwrap()
-            .named("trap-probe"),
+        "trap-probe",
+        Component::from_bytes(trap_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -350,9 +348,8 @@ async fn host_value_stream_items_reach_the_guest_in_order() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(value_stream_component())
-            .unwrap()
-            .named("value-streams"),
+        "value-streams",
+        Component::from_bytes(value_stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -417,9 +414,8 @@ async fn value_stream_recovers_after_the_guest_drops_early() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(value_stream_component())
-            .unwrap()
-            .named("value-streams"),
+        "value-streams",
+        Component::from_bytes(value_stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -462,16 +458,14 @@ async fn nested_and_named_value_streams_round_trip() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(value_stream_component())
-            .unwrap()
-            .named("values"),
+        "values",
+        Component::from_bytes(value_stream_component()).unwrap(),
     )
     .await
     .unwrap();
     app.load(
-        Component::from_bytes(named_value_stream_component())
-            .unwrap()
-            .named("named"),
+        "named",
+        Component::from_bytes(named_value_stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -569,9 +563,8 @@ async fn resource_streams_reject_foreign_handles_and_recover() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(resource_stream_component())
-            .unwrap()
-            .named("resources"),
+        "resources",
+        Component::from_bytes(resource_stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -644,9 +637,8 @@ async fn browser_dispatch_benchmark() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(dispatch_component())
-            .unwrap()
-            .named("dispatch"),
+        "dispatch",
+        Component::from_bytes(dispatch_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -726,7 +718,7 @@ async fn browser_reload_benchmark() {
         .provide(host.provided())
         .build()
         .unwrap();
-    app.load(benchmark_component(reload_v1_component()))
+    app.load("greeter", benchmark_component(reload_v1_component()))
         .await
         .unwrap();
 
@@ -765,7 +757,7 @@ async fn browser_reload_benchmark() {
 }
 
 fn benchmark_component(bytes: &'static [u8]) -> Component {
-    Component::from_bytes(bytes).unwrap().named("greeter")
+    Component::from_bytes(bytes).unwrap()
 }
 
 fn median(samples: &[f64]) -> f64 {
@@ -784,9 +776,8 @@ async fn retired_generation_drops_after_its_last_call() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(reload_v1_component())
-            .unwrap()
-            .named("greeter"),
+        "greeter",
+        Component::from_bytes(reload_v1_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -821,9 +812,8 @@ async fn old_generation_stays_alive_until_its_returned_stream_ends() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(stream_component())
-            .unwrap()
-            .named("streams"),
+        "streams",
+        Component::from_bytes(stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -854,9 +844,8 @@ async fn host_streams_reach_the_guest_and_close_on_early_drop() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(stream_component())
-            .unwrap()
-            .named("streams"),
+        "streams",
+        Component::from_bytes(stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -910,9 +899,8 @@ async fn guest_reads_the_first_chunk_before_requesting_the_second() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(stream_component())
-            .unwrap()
-            .named("streams"),
+        "streams",
+        Component::from_bytes(stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -933,9 +921,8 @@ async fn open_guest_stream_is_aborted_when_its_store_ends() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(stream_component())
-            .unwrap()
-            .named("streams"),
+        "streams",
+        Component::from_bytes(stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -961,9 +948,8 @@ async fn poisoned_invocation_blocks_further_stream_effects() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(stream_component())
-            .unwrap()
-            .named("streams"),
+        "streams",
+        Component::from_bytes(stream_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -996,9 +982,8 @@ async fn completed_invocation_cleans_up_retained_host_resources() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(resource_component())
-            .unwrap()
-            .named("resource-client"),
+        "resource-client",
+        Component::from_bytes(resource_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -1113,9 +1098,8 @@ async fn provider_resource_results_match_the_import_signature() {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(resource_component())
-            .unwrap()
-            .named("resource-client"),
+        "resource-client",
+        Component::from_bytes(resource_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -1143,9 +1127,8 @@ async fn resource_app(host: ResourceHost) -> App {
         .build()
         .unwrap();
     app.load(
-        Component::from_bytes(resource_component())
-            .unwrap()
-            .named("resource-client"),
+        "resource-client",
+        Component::from_bytes(resource_component()).unwrap(),
     )
     .await
     .unwrap();
@@ -1269,12 +1252,11 @@ async fn nested_routed_call_can_await_a_timer() {
         .build()
         .unwrap();
     app.load_all([
-        Component::from_bytes(translator_component())
-            .unwrap()
-            .named("translator"),
-        Component::from_bytes(writer_component())
-            .unwrap()
-            .named("writer"),
+        (
+            "translator",
+            Component::from_bytes(translator_component()).unwrap(),
+        ),
+        ("writer", Component::from_bytes(writer_component()).unwrap()),
     ])
     .await
     .unwrap();
@@ -1297,12 +1279,11 @@ async fn refusal_in_a_routed_callee_stops_its_later_import() {
         .build()
         .unwrap();
     app.load_all([
-        Component::from_bytes(translator_component())
-            .unwrap()
-            .named("translator"),
-        Component::from_bytes(writer_component())
-            .unwrap()
-            .named("writer"),
+        (
+            "translator",
+            Component::from_bytes(translator_component()).unwrap(),
+        ),
+        ("writer", Component::from_bytes(writer_component()).unwrap()),
     ])
     .await
     .unwrap();
@@ -1328,18 +1309,13 @@ async fn cyclic_routed_calls_stop_at_the_depth_limit_without_leaking_errors() {
         .build()
         .unwrap();
     app.load_all([
-        Component::from_bytes(cycle_a_component())
-            .unwrap()
-            .named("a"),
-        Component::from_bytes(cycle_b_component())
-            .unwrap()
-            .named("b"),
-        Component::from_bytes(translator_component())
-            .unwrap()
-            .named("translator"),
-        Component::from_bytes(writer_component())
-            .unwrap()
-            .named("writer"),
+        ("a", Component::from_bytes(cycle_a_component()).unwrap()),
+        ("b", Component::from_bytes(cycle_b_component()).unwrap()),
+        (
+            "translator",
+            Component::from_bytes(translator_component()).unwrap(),
+        ),
+        ("writer", Component::from_bytes(writer_component()).unwrap()),
     ])
     .await
     .unwrap();
@@ -1373,13 +1349,9 @@ async fn middleware_can_await_a_timer_during_a_plain_import() {
         .middleware(AwaitTimer(waited.clone()))
         .build()
         .unwrap();
-    app.load(
-        Component::from_bytes(component())
-            .unwrap()
-            .named("summarizer"),
-    )
-    .await
-    .unwrap();
+    app.load("summarizer", Component::from_bytes(component()).unwrap())
+        .await
+        .unwrap();
     let values = app
         .call("summarizer", SUMMARIZER, "echo", vec![sample_note()])
         .await

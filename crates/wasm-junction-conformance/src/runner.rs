@@ -86,9 +86,8 @@ impl StreamFixture {
             .build()
             .map_err(FixtureError::source)?;
         app.load(
-            Component::from_bytes(stream_component())
-                .map_err(FixtureError::source)?
-                .named("streams"),
+            "streams",
+            Component::from_bytes(stream_component()).map_err(FixtureError::source)?,
         )
         .await
         .map_err(FixtureError::source)?;
@@ -120,10 +119,11 @@ impl ResourceFixture {
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
-        let component = Component::from_bytes(resource_component())
-            .map_err(FixtureError::source)?
-            .named("resource-client");
-        app.load(component).await.map_err(FixtureError::source)?;
+        let component =
+            Component::from_bytes(resource_component()).map_err(FixtureError::source)?;
+        app.load("resource-client", component)
+            .await
+            .map_err(FixtureError::source)?;
         Ok(Self { app, host, trace })
     }
 
@@ -175,13 +175,10 @@ impl RoutedFixture {
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
-        let translator = Component::from_bytes(translator_component())
-            .map_err(FixtureError::source)?
-            .named("translator");
-        let writer = Component::from_bytes(writer_component())
-            .map_err(FixtureError::source)?
-            .named("writer");
-        app.load_all([translator, writer])
+        let translator =
+            Component::from_bytes(translator_component()).map_err(FixtureError::source)?;
+        let writer = Component::from_bytes(writer_component()).map_err(FixtureError::source)?;
+        app.load_all([("translator", translator), ("writer", writer)])
             .await
             .map_err(FixtureError::source)?;
         let writer = app
@@ -252,10 +249,10 @@ impl Fixture {
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
-        let component = Component::from_bytes(component())
-            .map_err(FixtureError::source)?
-            .named("summarizer");
-        app.load(component).await.map_err(FixtureError::source)?;
+        let component = Component::from_bytes(component()).map_err(FixtureError::source)?;
+        app.load("summarizer", component)
+            .await
+            .map_err(FixtureError::source)?;
         Ok(Self { app, host, trace })
     }
 
@@ -554,10 +551,10 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
-    app.load(reload_component(reload_v1_component(), "greeter")?)
+    app.load("greeter", reload_component(reload_v1_component())?)
         .await
         .map_err(FixtureError::source)?;
-    app.load(reload_component(reload_writer_component(), "writer")?)
+    app.load("writer", reload_component(reload_writer_component())?)
         .await
         .map_err(FixtureError::source)?;
     app.link("writer", RELOAD_GREETER, "greeter")
@@ -577,12 +574,9 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     .await?;
     host.wait_until_entered().await;
 
-    app.reload(
-        "greeter",
-        reload_component(reload_v2_component(), "unused")?,
-    )
-    .await
-    .map_err(FixtureError::source)?;
+    app.reload("greeter", reload_component(reload_v2_component())?)
+        .await
+        .map_err(FixtureError::source)?;
     expect_call(
         &app,
         "greeter",
@@ -606,7 +600,7 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
         return Err(FixtureError::new("slow call did not finish on v1"));
     }
 
-    let breaking = reload_component(reload_breaking_component(), "unused")?;
+    let breaking = reload_component(reload_breaking_component())?;
     let Err(error) = app.reload("greeter", breaking.clone()).await else {
         return Err(FixtureError::new("breaking reload unexpectedly succeeded"));
     };
@@ -640,10 +634,8 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     Ok(())
 }
 
-fn reload_component(bytes: &'static [u8], name: &str) -> Result<Component, FixtureError> {
-    Component::from_bytes(bytes)
-        .map(|component| component.named(name))
-        .map_err(FixtureError::source)
+fn reload_component(bytes: &'static [u8]) -> Result<Component, FixtureError> {
+    Component::from_bytes(bytes).map_err(FixtureError::source)
 }
 
 async fn expect_call(

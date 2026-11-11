@@ -96,9 +96,8 @@ fn main() {
             .build()
             .unwrap();
         app.load(
-            JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT))
-                .unwrap()
-                .named("streams"),
+            "streams",
+            JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT)).unwrap(),
         )
         .await
         .unwrap();

@@ -143,16 +143,13 @@ fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, ag
     .unwrap();
     app.configure("agent", wasm_junction::WasiSettings::new().network(true))
         .unwrap();
-    block_on(
-        app.load_all([
-            Component::from_bytes(NOTES_TOOLS_COMPONENT)
-                .unwrap()
-                .named("notes-tools"),
-            Component::from_bytes(AGENT_COMPONENT)
-                .unwrap()
-                .named("agent"),
-        ]),
-    )
+    block_on(app.load_all([
+        (
+            "notes-tools",
+            Component::from_bytes(NOTES_TOOLS_COMPONENT).unwrap(),
+        ),
+        ("agent", Component::from_bytes(AGENT_COMPONENT).unwrap()),
+    ]))
     .unwrap();
     let agent = app.get::<agent::Agent>("agent").unwrap();
     (app, agent)

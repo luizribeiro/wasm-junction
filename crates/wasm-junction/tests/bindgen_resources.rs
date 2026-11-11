@@ -425,7 +425,7 @@ fn resource_app_with_builder(builder: wasm_junction::AppBuilder) -> App {
         ],
         "test:resource-plugin/plugin@1.0.0",
     );
-    support::block_on(app.load(Component::from_bytes(bytes).unwrap().named("plugin"))).unwrap();
+    support::block_on(app.load("plugin", Component::from_bytes(bytes).unwrap())).unwrap();
     app
 }
 

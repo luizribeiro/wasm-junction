@@ -114,9 +114,8 @@ fn host_streams_reach_the_guest_and_close_on_early_drop() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(stream_component())
-                    .unwrap()
-                    .named("streams"),
+                "streams",
+                Component::from_bytes(stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -203,9 +202,8 @@ fn open_guest_stream_is_aborted_when_its_store_ends() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(stream_component())
-                    .unwrap()
-                    .named("streams"),
+                "streams",
+                Component::from_bytes(stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -237,9 +235,8 @@ fn string_streams_cross_imports_and_exports_in_order() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(value_stream_component())
-                    .unwrap()
-                    .named("value-streams"),
+                "value-streams",
+                Component::from_bytes(value_stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -321,9 +318,8 @@ fn nested_value_streams_round_trip_and_middleware_filters_items() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(value_stream_component())
-                    .unwrap()
-                    .named("value-streams"),
+                "value-streams",
+                Component::from_bytes(value_stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -418,9 +414,8 @@ fn resource_stream_items_are_checked_as_invocation_handles() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(resource_stream_component())
-                    .unwrap()
-                    .named("resources"),
+                "resources",
+                Component::from_bytes(resource_stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -483,9 +478,8 @@ fn later_invalid_resource_stream_item_cleans_earlier_items() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(resource_stream_component())
-                    .unwrap()
-                    .named("resources"),
+                "resources",
+                Component::from_bytes(resource_stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -518,9 +512,8 @@ fn guest_resource_conversion_failure_aborts_the_host_stream() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(resource_stream_component())
-                    .unwrap()
-                    .named("resources"),
+                "resources",
+                Component::from_bytes(resource_stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -602,21 +595,17 @@ fn unsupported_stream_items_are_refused_at_load_without_poisoning_the_app() {
                 ),
             ];
             let error = app
-                .load(
-                    Component::from_bytes(named_value_stream_component())
+                .load("named-record", Component::from_bytes(named_value_stream_component())
                         .unwrap()
-                        .named("named-record"),
-                )
+                        )
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("stream item type `record`"));
             for (name, wit, shape) in cases {
                 let error = app
-                    .load(
-                        Component::from_bytes(unsupported_stream_component(wit))
+                    .load(name, Component::from_bytes(unsupported_stream_component(wit))
                             .unwrap()
-                            .named(name),
-                    )
+                            )
                     .await
                     .unwrap_err();
                 assert_eq!(
@@ -627,11 +616,9 @@ fn unsupported_stream_items_are_refused_at_load_without_poisoning_the_app() {
                 );
             }
 
-            app.load(
-                Component::from_bytes(stream_component())
+            app.load("streams", Component::from_bytes(stream_component())
                     .unwrap()
-                    .named("streams"),
-            )
+                    )
             .await
             .unwrap();
             assert!(
@@ -670,9 +657,8 @@ fn poisoned_invocation_blocks_further_stream_effects() {
                 .build()
                 .unwrap();
             app.load(
-                Component::from_bytes(stream_component())
-                    .unwrap()
-                    .named("streams"),
+                "streams",
+                Component::from_bytes(stream_component()).unwrap(),
             )
             .await
             .unwrap();
@@ -709,13 +695,10 @@ fn guest_reads_the_first_chunk_before_requesting_the_second() {
         .build()
         .unwrap();
     runtime
-        .block_on(
-            app.load(
-                Component::from_bytes(stream_component())
-                    .unwrap()
-                    .named("streams"),
-            ),
-        )
+        .block_on(app.load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        ))
         .unwrap();
 
     let (sender, receiver) = mpsc::channel();

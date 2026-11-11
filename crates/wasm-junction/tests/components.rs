@@ -32,9 +32,8 @@ fn with_custom_section(mut bytes: Vec<u8>, name: &str, data: &[u8]) -> Vec<u8> {
 #[test]
 fn bytes_expose_versioned_interfaces_without_an_engine() {
     let bytes = with_custom_section(component_bytes(), "journal:needs", b"notes");
-    let component = Component::from_bytes(bytes).unwrap().named("summarizer");
+    let component = Component::from_bytes(bytes).unwrap();
 
-    assert_eq!(component.name(), Some("summarizer"));
     assert_eq!(component.imports(), ["example:journal/notes@0.1.0"]);
     assert_eq!(component.exports(), ["example:journal/summaries@0.1.0"]);
     assert_eq!(
@@ -70,7 +69,7 @@ fn core_modules_and_malformed_bytes_are_rejected() {
 }
 
 #[test]
-fn file_stem_supplies_the_default_component_name() {
+fn component_can_be_read_from_a_file() {
     let mut path = std::env::temp_dir();
     path.push(format!(
         "wasm-junction-notebook-{}.wasm",
@@ -81,6 +80,5 @@ fn file_stem_supplies_the_default_component_name() {
     let component = Component::from_file(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
 
-    assert_eq!(component.name(), path.file_stem().unwrap().to_str());
     assert_eq!(component.exports(), ["example:journal/summaries@0.1.0"]);
 }

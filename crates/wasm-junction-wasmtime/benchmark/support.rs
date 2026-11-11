@@ -49,9 +49,8 @@ pub(crate) async fn loaded(middleware: Option<Counting>) -> App {
         .provide(Provided::new(DISPATCH_PINGER, Ping));
     let app = add_middleware(builder, middleware).build().unwrap();
     app.load(
-        Component::from_bytes(dispatch_component())
-            .unwrap()
-            .named("dispatch"),
+        "dispatch",
+        Component::from_bytes(dispatch_component()).unwrap(),
     )
     .await
     .unwrap();

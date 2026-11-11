@@ -80,13 +80,7 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
         .build()
         .unwrap();
     runtime
-        .block_on(
-            app.load(
-                Component::from_bytes(COMPONENT)
-                    .unwrap()
-                    .named("socket-policy"),
-            ),
-        )
+        .block_on(app.load("socket-policy", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
 
     let denied = runtime

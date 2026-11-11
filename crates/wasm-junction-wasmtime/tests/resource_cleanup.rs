@@ -69,10 +69,8 @@ impl FailingDropHost {
             .provide(Provided::new(RESOURCE_HOST, self.clone()))
             .build()
             .unwrap();
-        let component = Component::from_bytes(resource_component())
-            .unwrap()
-            .named("resource-client");
-        block_on(app.load(component)).unwrap();
+        let component = Component::from_bytes(resource_component()).unwrap();
+        block_on(app.load("resource-client", component)).unwrap();
         app
     }
 

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fmt::{self, Display};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use wasmparser::component_types::{
@@ -18,7 +18,6 @@ use wasmparser::{
 #[derive(Clone, Debug)]
 pub struct Component {
     bytes: Arc<[u8]>,
-    name: Option<String>,
     imports: Vec<String>,
     type_imports: Vec<String>,
     exports: Vec<String>,
@@ -37,7 +36,6 @@ impl Component {
         let metadata = inspect(&bytes)?;
         Ok(Self {
             bytes,
-            name: None,
             imports: metadata.imports,
             type_imports: metadata.type_imports,
             exports: metadata.exports,
@@ -46,35 +44,13 @@ impl Component {
         })
     }
 
-    /// Reads and inspects a component from a file, using its file stem as the name.
+    /// Reads and inspects a component from a file.
     ///
     /// # Errors
     ///
-    /// Returns [`ComponentError`] if the file cannot be read, has no file stem, or is not a
-    /// well-formed component.
+    /// Returns [`ComponentError`] if the file cannot be read or is not a well-formed component.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self, ComponentError> {
-        let path = path.as_ref();
-        let name = path
-            .file_stem()
-            .ok_or_else(|| ComponentError::MissingFileStem(path.to_owned()))?
-            .to_string_lossy()
-            .into_owned();
-        let mut component = Self::from_bytes(std::fs::read(path).map_err(ComponentError::Io)?)?;
-        component.name = Some(name);
-        Ok(component)
-    }
-
-    /// Replaces the application name used when this component is loaded.
-    #[must_use]
-    pub fn named(mut self, name: impl Into<String>) -> Self {
-        self.name = Some(name.into());
-        self
-    }
-
-    /// Returns the application name assigned to this component, if any.
-    #[must_use]
-    pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
+        Self::from_bytes(std::fs::read(path).map_err(ComponentError::Io)?)
     }
 
     /// Returns the versioned names of imported interfaces.
@@ -104,7 +80,6 @@ impl Component {
     pub(crate) fn into_parts(self) -> ComponentParts {
         ComponentParts {
             bytes: self.bytes,
-            name: self.name,
             imports: self.imports,
             exports: self.exports,
             resource_exports: self.resource_exports,
@@ -114,7 +89,6 @@ impl Component {
 
 pub(crate) struct ComponentParts {
     pub(crate) bytes: Arc<[u8]>,
-    pub(crate) name: Option<String>,
     pub(crate) imports: Vec<String>,
     pub(crate) exports: Vec<String>,
     pub(crate) resource_exports: Vec<String>,
@@ -301,8 +275,6 @@ pub enum ComponentError {
     CoreModule,
     /// A section offset cannot be represented on this target.
     ComponentTooLarge,
-    /// A file path did not contain a usable file stem.
-    MissingFileStem(PathBuf),
 }
 
 impl Display for ComponentError {
@@ -326,13 +298,6 @@ impl Display for ComponentError {
             Self::ComponentTooLarge => {
                 formatter.write_str("component is too large for this target")
             }
-            Self::MissingFileStem(path) => {
-                write!(
-                    formatter,
-                    "component path `{}` has no file stem",
-                    path.display()
-                )
-            }
         }
     }
 }
@@ -341,10 +306,7 @@ impl Error for ComponentError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Parse { .. }
-            | Self::CoreModule
-            | Self::ComponentTooLarge
-            | Self::MissingFileStem(_) => None,
+            Self::Parse { .. } | Self::CoreModule | Self::ComponentTooLarge => None,
         }
     }
 }

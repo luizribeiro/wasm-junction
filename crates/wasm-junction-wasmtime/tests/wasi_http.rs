@@ -51,7 +51,7 @@ fn load(middleware: impl Middleware + 'static, network: bool) -> App {
         .unwrap();
     app.configure("http", WasiSettings::new().network(network))
         .unwrap();
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("http"))).unwrap();
+    block_on(app.load("http", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
 }
 
@@ -514,8 +514,7 @@ fn http_imports_are_missing_without_the_http_provider() {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    let error =
-        block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("http"))).unwrap_err();
+    let error = block_on(app.load("http", Component::from_bytes(COMPONENT).unwrap())).unwrap_err();
     let LoadError::MissingImports(missing) = error else {
         panic!("expected missing HTTP imports")
     };

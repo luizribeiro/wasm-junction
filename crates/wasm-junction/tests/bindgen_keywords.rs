@@ -136,7 +136,7 @@ fn reserved_interface_names_generate_distinct_handles() {
         .build()
         .unwrap();
     let component = component_bytes(include_str!("fixtures/keywords/wit/package.wit"), "plugin");
-    block_on(app.load(Component::from_bytes(component).unwrap().named("plugin"))).unwrap();
+    block_on(app.load("plugin", Component::from_bytes(component).unwrap())).unwrap();
 
     let handle = app.get::<host::HostHandle>("plugin").unwrap();
     assert_eq!(
@@ -169,7 +169,7 @@ fn host_mediated_cycles_keep_depth_and_host_callers() {
         .build()
         .unwrap();
     let component = component_bytes(include_str!("fixtures/keywords/wit/package.wit"), "plugin");
-    block_on(app.load(Component::from_bytes(component).unwrap().named("plugin"))).unwrap();
+    block_on(app.load("plugin", Component::from_bytes(component).unwrap())).unwrap();
     let handle = app.get::<host::HostHandle>("plugin").unwrap();
     *provider.0.lock().unwrap() = Some(handle.clone());
 

@@ -59,7 +59,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
         .provide(support::provider(support.clone()))
         .middleware(ProtectTickets)
         .build()?;
-    app.load(Component::from_bytes(COMPONENT)?.named("support-plugin"))
+    app.load("support-plugin", Component::from_bytes(COMPONENT)?)
         .await?;
 
     let summary = app.get::<runner::Runner>("support-plugin")?.run().await?;

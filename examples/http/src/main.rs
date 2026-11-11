@@ -26,8 +26,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .middleware(OriginPolicy::new(authority.clone()))
         .build()?;
     app.configure("http", WasiSettings::new().network(true))?;
-    app.load(Component::from_bytes(COMPONENT)?.named("http"))
-        .await?;
+    app.load("http", Component::from_bytes(COMPONENT)?).await?;
 
     let allowed = fetch(&app, &authority, "/message").await?;
     println!("allowed: {allowed}");

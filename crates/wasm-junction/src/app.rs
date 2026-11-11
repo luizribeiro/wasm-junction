@@ -178,17 +178,20 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`LoadError`] if the component is unnamed, its name is already loaded, an import
-    /// is missing, or the engine cannot compile it.
-    pub async fn load(&self, component: Component) -> Result<(), LoadError> {
+    /// Returns [`LoadError`] if the name is already loaded, an import is missing, or the engine
+    /// cannot compile it.
+    pub async fn load(
+        &self,
+        name: impl Into<String>,
+        component: Component,
+    ) -> Result<(), LoadError> {
+        let name = name.into();
         let ComponentParts {
             bytes,
-            name,
             imports,
             exports,
             resource_exports,
         } = component.into_parts();
-        let name = name.ok_or(LoadError::UnnamedComponent)?;
         let resource_exports = sorted_resource_exports(resource_exports);
         if !resource_exports.is_empty() {
             return Err(LoadError::ResourceExports(resource_exports));
@@ -231,15 +234,17 @@ impl App {
     ///
     /// Returns [`LoadError`] without loading any component when a name is invalid or duplicated,
     /// resolution would fail or become ambiguous, or an engine compilation fails.
-    pub async fn load_all(
+    pub async fn load_all<N>(
         &self,
-        components: impl IntoIterator<Item = Component>,
-    ) -> Result<(), LoadError> {
+        components: impl IntoIterator<Item = (N, Component)>,
+    ) -> Result<(), LoadError>
+    where
+        N: Into<String>,
+    {
         let mut pending = Vec::new();
-        for component in components {
+        for (name, component) in components {
             let ComponentParts {
                 bytes,
-                name,
                 imports,
                 exports,
                 resource_exports,
@@ -250,7 +255,7 @@ impl App {
             }
             pending.push(PendingComponent {
                 bytes,
-                name: name.ok_or(LoadError::UnnamedComponent)?,
+                name: name.into(),
                 imports,
                 exports,
             });
@@ -1252,8 +1257,6 @@ impl Error for MissingImports {}
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadError {
-    /// Components created from bytes must be named before loading.
-    UnnamedComponent,
     /// Another component is already loaded under this name.
     DuplicateName(String),
     /// Exported interfaces define resources, which cannot yet be routed between components.
@@ -1272,7 +1275,6 @@ pub enum LoadError {
 impl Display for LoadError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnnamedComponent => formatter.write_str("component has no application name"),
             Self::DuplicateName(name) => write!(formatter, "component `{name}` is already loaded"),
             Self::ResourceExports(interfaces) => write!(
                 formatter,
@@ -1299,10 +1301,9 @@ impl Error for LoadError {
         match self {
             Self::MissingImports(error) => Some(error),
             Self::Compile(error) => Some(error),
-            Self::UnnamedComponent
-            | Self::DuplicateName(_)
-            | Self::ResourceExports(_)
-            | Self::WouldMakeAmbiguous { .. } => None,
+            Self::DuplicateName(_) | Self::ResourceExports(_) | Self::WouldMakeAmbiguous { .. } => {
+                None
+            }
         }
     }
 }

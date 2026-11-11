@@ -17,9 +17,8 @@ fn handles_encode_borrowed_arguments_and_decode_every_result_shape() {
         include_str!("fixtures/handles/wit/package.wit"),
         "plugin",
     ))
-    .unwrap()
-    .named("journal");
-    support::block_on(app.load(component)).unwrap();
+    .unwrap();
+    support::block_on(app.load("journal", component)).unwrap();
 
     let handle = app.get::<summaries::Summaries>("journal").unwrap();
     let attached = handle

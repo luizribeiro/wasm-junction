@@ -93,14 +93,13 @@ async fn repl(
         "weather-tools",
         weather_wasi(settings.wasi(policy.environment("weather-tools"))?),
     )?;
-    app.load(Component::from_bytes(NOTES_TOOLS)?.named("notes-tools"))
+    app.load("notes-tools", Component::from_bytes(NOTES_TOOLS)?)
         .await?;
-    app.load(Component::from_bytes(WEB_TOOLS)?.named("web-tools"))
+    app.load("web-tools", Component::from_bytes(WEB_TOOLS)?)
         .await?;
-    app.load(Component::from_bytes(WEATHER_TOOLS)?.named("weather-tools"))
+    app.load("weather-tools", Component::from_bytes(WEATHER_TOOLS)?)
         .await?;
-    app.load(Component::from_bytes(AGENT)?.named("agent"))
-        .await?;
+    app.load("agent", Component::from_bytes(AGENT)?).await?;
     app.check()?;
     let agent = app.get::<Agent>("agent")?;
 

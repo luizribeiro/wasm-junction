@@ -116,10 +116,8 @@ impl Provider for SettingsHost {
     }
 }
 
-fn component(world: &str, name: &str) -> Component {
-    Component::from_bytes(component_bytes(SETTINGS_WIT, world))
-        .unwrap()
-        .named(name)
+fn component(world: &str) -> Component {
+    Component::from_bytes(component_bytes(SETTINGS_WIT, world)).unwrap()
 }
 
 #[test]
@@ -137,8 +135,8 @@ fn routed_components_use_their_own_settings() {
     app.configure("caller", Label("A")).unwrap();
     app.configure("callee", Label("B")).unwrap();
     block_on(app.load_all([
-        component("caller-component", "caller"),
-        component("target-component", "callee"),
+        ("caller", component("caller-component")),
+        ("callee", component("target-component")),
     ]))
     .unwrap();
 
@@ -179,7 +177,7 @@ fn within_uses_the_reached_components_settings() {
         .unwrap();
     for (name, label) in [("within-caller", "A"), ("callee", "B")] {
         app.configure(name, Label(label)).unwrap();
-        block_on(app.load(component("target-component", name))).unwrap();
+        block_on(app.load(name, component("target-component"))).unwrap();
     }
     *host.nested.lock().unwrap() = Some(app.get::<Target>("callee").unwrap());
 

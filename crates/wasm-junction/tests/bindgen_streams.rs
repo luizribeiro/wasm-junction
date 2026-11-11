@@ -88,9 +88,8 @@ fn app() -> (App, guest::Guest) {
         include_str!("fixtures/streams/wit/package.wit"),
         "plugin",
     ))
-    .unwrap()
-    .named("echo");
-    support::block_on(app.load(component)).unwrap();
+    .unwrap();
+    support::block_on(app.load("echo", component)).unwrap();
     let handle = app.get::<guest::Guest>("echo").unwrap();
     (app, handle)
 }

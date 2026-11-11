@@ -24,8 +24,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         "clock",
         WasiSettings::new().env("GREETING", "Hello from WASI"),
     )?;
-    app.load(Component::from_bytes(COMPONENT)?.named("clock"))
-        .await?;
+    app.load("clock", Component::from_bytes(COMPONENT)?).await?;
 
     let values = app.call("clock", CLOCK, "run", Vec::new()).await?;
     let [Val::String(output)] = values.as_slice() else {

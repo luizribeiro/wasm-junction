@@ -94,19 +94,15 @@ const RESOURCE_COLLISION_WIT: &str = r"
     world plugin { import host; export client; }
 ";
 
-fn component(name: &str) -> Component {
-    Component::from_bytes(component_bytes(PLUGIN_WIT, "plugin"))
-        .unwrap()
-        .named(name)
+fn component(_name: &str) -> Component {
+    Component::from_bytes(component_bytes(PLUGIN_WIT, "plugin")).unwrap()
 }
 
-fn wit_component(wit: &str, world: &str, name: &str) -> Component {
-    Component::from_bytes(component_bytes(wit, world))
-        .unwrap()
-        .named(name)
+fn wit_component(wit: &str, world: &str, _name: &str) -> Component {
+    Component::from_bytes(component_bytes(wit, world)).unwrap()
 }
 
-fn writer_component(name: &str) -> Component {
+fn writer_component(_name: &str) -> Component {
     Component::from_bytes(component_bytes_from(
         &[
             ("translator.wit", TRANSLATOR_API_WIT),
@@ -115,13 +111,10 @@ fn writer_component(name: &str) -> Component {
         "example:writer/writer@1.0.0",
     ))
     .unwrap()
-    .named(name)
 }
 
-fn cyclic_component(world: &str, name: &str) -> Component {
-    Component::from_bytes(component_bytes(CYCLE_WIT, world))
-        .unwrap()
-        .named(name)
+fn cyclic_component(world: &str, _name: &str) -> Component {
+    Component::from_bytes(component_bytes(CYCLE_WIT, world)).unwrap()
 }
 
 #[derive(Clone)]
@@ -257,7 +250,7 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
         .provide(Provided::new(NOTES, UnusedProvider))
         .build()
         .unwrap();
-    let error = block_on(missing.load(component("summarizer"))).unwrap_err();
+    let error = block_on(missing.load("summarizer", component("summarizer"))).unwrap_err();
     let LoadError::MissingImports(missing) = error else {
         panic!("expected missing imports");
     };
@@ -269,9 +262,9 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
         .provide(Provided::new(CLOCK, UnusedProvider))
         .build()
         .unwrap();
-    block_on(app.load(component("summarizer"))).unwrap();
+    block_on(app.load("summarizer", component("summarizer"))).unwrap();
     assert!(matches!(
-        block_on(app.load(component("summarizer"))),
+        block_on(app.load("summarizer", component("summarizer"))),
         Err(LoadError::DuplicateName(name)) if name == "summarizer"
     ));
 }
@@ -280,7 +273,7 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
 fn load_refuses_interfaces_that_export_resources() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let component = wit_component(RESOURCE_EXPORT_WIT, "plugin", "resources");
-    let error = block_on(app.load(component)).unwrap_err();
+    let error = block_on(app.load("resources", component)).unwrap_err();
     assert_eq!(
         error,
         LoadError::ResourceExports(vec![
@@ -298,7 +291,7 @@ fn load_accepts_exports_that_only_reuse_a_host_resource() {
         .build()
         .unwrap();
     let component = wit_component(RESOURCE_ALIAS_WIT, "plugin", "resource-client");
-    block_on(app.load(component)).unwrap();
+    block_on(app.load("resource-client", component)).unwrap();
 }
 
 #[test]
@@ -310,7 +303,7 @@ fn load_refuses_a_local_resource_with_an_imported_resource_name() {
         .unwrap();
     let component = wit_component(RESOURCE_COLLISION_WIT, "plugin", "resource-client");
     assert_eq!(
-        block_on(app.load(component)).unwrap_err(),
+        block_on(app.load("resource-client", component)).unwrap_err(),
         LoadError::ResourceExports(vec!["example:hosted/client@1.0.0".to_owned()])
     );
 }
@@ -318,8 +311,12 @@ fn load_refuses_a_local_resource_with_an_imported_resource_name() {
 #[test]
 fn loaded_component_exports_satisfy_compatible_imports() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "translator"))).unwrap();
-    block_on(app.load(writer_component("writer"))).unwrap();
+    block_on(app.load(
+        "translator",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap();
+    block_on(app.load("writer", writer_component("writer"))).unwrap();
 
     let error = block_on(app.call(
         "writer",
@@ -360,8 +357,12 @@ fn component_imports_route_through_middleware() {
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
-    block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "translator"))).unwrap();
-    block_on(app.load(writer_component("writer"))).unwrap();
+    block_on(app.load(
+        "translator",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap();
+    block_on(app.load("writer", writer_component("writer"))).unwrap();
 
     let result = block_on(app.call(
         "writer",
@@ -384,7 +385,7 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
         .build()
         .unwrap();
     for name in ["caller", "callee"] {
-        block_on(app.load(wit_component(CONTEXT_WIT, "target-component", name))).unwrap();
+        block_on(app.load(name, wit_component(CONTEXT_WIT, "target-component", name))).unwrap();
     }
 
     let context = InvocationContext::with(ContextMarker(42));
@@ -454,7 +455,7 @@ fn component_settings_are_type_indexed_per_name_and_replace_live() {
         .unwrap();
     app.configure("alpha", NotesSettings("research")).unwrap();
     for name in ["alpha", "beta"] {
-        block_on(app.load(component(name))).unwrap();
+        block_on(app.load(name, component(name))).unwrap();
     }
 
     let caller = app.clone();
@@ -485,11 +486,11 @@ fn explicit_link_selects_one_component_provider() {
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
-    block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
-    block_on(app.load(writer_component("writer"))).unwrap();
+    block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
+    block_on(app.load("writer", writer_component("writer"))).unwrap();
     app.link("writer", "example:translate/translator@0.1.0", "deepl")
         .unwrap();
-    block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "google"))).unwrap();
+    block_on(app.load("google", wit_component(TRANSLATOR_WIT, "service", "google"))).unwrap();
     app.check().unwrap();
     block_on(app.call(
         "writer",
@@ -504,10 +505,11 @@ fn explicit_link_selects_one_component_provider() {
 #[test]
 fn load_refuses_to_make_an_existing_import_ambiguous() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
-    block_on(app.load(writer_component("writer"))).unwrap();
+    block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
+    block_on(app.load("writer", writer_component("writer"))).unwrap();
 
-    let error = block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "google"))).unwrap_err();
+    let error = block_on(app.load("google", wit_component(TRANSLATOR_WIT, "service", "google")))
+        .unwrap_err();
     let LoadError::WouldMakeAmbiguous { issues } = error else {
         panic!("expected ambiguous load refusal");
     };
@@ -531,7 +533,7 @@ fn cyclic_components_load_in_any_order_and_stop_at_the_depth_limit() {
         .unwrap();
     let first = cyclic_component("first-component", "first");
     let second = cyclic_component("second-component", "second");
-    block_on(app.load_all([second, first])).unwrap();
+    block_on(app.load_all([("second", second), ("first", first)])).unwrap();
     app.check().unwrap();
     let error = block_on(app.call("first", "example:cycle/first-api@1.0.0", "ping", Vec::new()))
         .unwrap_err();
@@ -552,7 +554,10 @@ fn cyclic_components_load_in_any_order_and_stop_at_the_depth_limit() {
 fn load_all_inserts_nothing_when_validation_fails() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let translator = wit_component(TRANSLATOR_WIT, "service", "translator");
-    assert!(block_on(app.load_all([translator, component("writer")])).is_err());
+    assert!(
+        block_on(app.load_all([("translator", translator), ("writer", component("writer")),]))
+            .is_err()
+    );
     let error = block_on(app.call(
         "translator",
         "example:translate/translator@0.1.7",
@@ -566,12 +571,12 @@ fn load_all_inserts_nothing_when_validation_fails() {
 #[test]
 fn load_all_refuses_batch_providers_that_ambiguate_an_existing_import() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
-    block_on(app.load(writer_component("writer"))).unwrap();
+    block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
+    block_on(app.load("writer", writer_component("writer"))).unwrap();
 
     let google = wit_component(TRANSLATOR_WIT, "service", "google");
     let local = wit_component(TRANSLATOR_WIT, "service", "local");
-    let error = block_on(app.load_all([google, local])).unwrap_err();
+    let error = block_on(app.load_all([("google", google), ("local", local)])).unwrap_err();
     let LoadError::WouldMakeAmbiguous { issues } = error else {
         panic!("expected ambiguous load refusal");
     };
@@ -595,7 +600,12 @@ fn load_all_refuses_batch_providers_that_ambiguate_a_batch_import() {
     let deepl = wit_component(TRANSLATOR_WIT, "service", "deepl");
     let google = wit_component(TRANSLATOR_WIT, "service", "google");
 
-    let error = block_on(app.load_all([deepl, google, writer_component("writer")])).unwrap_err();
+    let error = block_on(app.load_all([
+        ("deepl", deepl),
+        ("google", google),
+        ("writer", writer_component("writer")),
+    ]))
+    .unwrap_err();
     let LoadError::WouldMakeAmbiguous { issues } = error else {
         panic!("expected ambiguous load refusal");
     };
@@ -612,14 +622,14 @@ fn load_all_refuses_repeated_and_already_loaded_names() {
     let first = wit_component(TRANSLATOR_WIT, "service", "translator");
     let repeated = wit_component(TRANSLATOR_WIT, "service", "translator");
     assert!(matches!(
-        block_on(app.load_all([first, repeated])),
+        block_on(app.load_all([("translator", first), ("translator", repeated)])),
         Err(LoadError::DuplicateName(name)) if name == "translator"
     ));
 
-    block_on(app.load(wit_component(TRANSLATOR_WIT, "service", "loaded"))).unwrap();
+    block_on(app.load("loaded", wit_component(TRANSLATOR_WIT, "service", "loaded"))).unwrap();
     let duplicate = wit_component(TRANSLATOR_WIT, "service", "loaded");
     assert!(matches!(
-        block_on(app.load_all([duplicate])),
+        block_on(app.load_all([("loaded", duplicate)])),
         Err(LoadError::DuplicateName(name)) if name == "loaded"
     ));
 }
@@ -634,7 +644,7 @@ fn load_all_inserts_nothing_when_a_later_compile_fails() {
     let second = wit_component(TRANSLATOR_WIT, "service", "second");
 
     assert!(matches!(
-        block_on(app.load_all([first, second])),
+        block_on(app.load_all([("first", first), ("second", second)])),
         Err(LoadError::Compile(error)) if error.to_string() == "invalid adapter"
     ));
     for name in ["first", "second"] {
@@ -657,8 +667,8 @@ fn typed_handle_queries_report_names_and_export_mismatches() {
         .provide(Provided::new(CLOCK, UnusedProvider))
         .build()
         .unwrap();
-    block_on(app.load(component("work"))).unwrap();
-    block_on(app.load(component("home"))).unwrap();
+    block_on(app.load("work", component("work"))).unwrap();
+    block_on(app.load("home", component("home"))).unwrap();
 
     assert!(app.has::<Summaries>("work"));
     assert!(!app.has::<Notes>("work"));
@@ -691,7 +701,7 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
-    block_on(app.load(component("summarizer"))).unwrap();
+    block_on(app.load("summarizer", component("summarizer"))).unwrap();
 
     let summaries = app.get::<Summaries>("summarizer").unwrap();
     assert_eq!(
@@ -720,7 +730,7 @@ fn raw_calls_accept_function_names_built_at_runtime() {
         .provide(Provided::new(CLOCK, UnusedProvider))
         .build()
         .unwrap();
-    block_on(app.load(component("summarizer"))).unwrap();
+    block_on(app.load("summarizer", component("summarizer"))).unwrap();
 
     let function = String::from("summarize");
     assert_eq!(
@@ -744,12 +754,12 @@ fn type_only_imports_do_not_require_providers() {
         &[("types.wit", TYPES_WIT), ("plugin.wit", TYPES_PLUGIN_WIT)],
         "example:typed/plugin@0.1.0",
     );
-    let component = Component::from_bytes(bytes).unwrap().named("typed");
+    let component = Component::from_bytes(bytes).unwrap();
     assert!(component.imports().is_empty());
     assert_eq!(component.type_imports(), ["example:shared/types@0.1.0"]);
 
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(component)).unwrap();
+    block_on(app.load("typed", component)).unwrap();
 }
 
 #[test]
@@ -762,7 +772,7 @@ fn engine_compilation_errors_are_distinct_from_call_traps() {
         .unwrap();
 
     assert!(matches!(
-        block_on(app.load(component("broken"))),
+        block_on(app.load("broken", component("broken"))),
         Err(LoadError::Compile(error)) if error.to_string() == "invalid adapter"
     ));
 }

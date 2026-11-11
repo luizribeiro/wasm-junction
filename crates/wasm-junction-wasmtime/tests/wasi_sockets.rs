@@ -30,7 +30,7 @@ fn load(settings: WasiSettings) -> App {
         .build()
         .unwrap();
     app.configure("sockets", settings).unwrap();
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("sockets"))).unwrap();
+    block_on(app.load("sockets", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
 }
 
@@ -174,7 +174,7 @@ fn tcp_and_udp_streams_open_and_close_invocation_channels() {
         .build()
         .unwrap();
     runtime
-        .block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("channels")))
+        .block_on(app.load("channels", Component::from_bytes(COMPONENT).unwrap()))
         .unwrap();
     for (function, port) in [("tcp-echo", tcp_port), ("udp-echo", udp_port)] {
         runtime

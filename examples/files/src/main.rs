@@ -59,8 +59,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             .preopen(files.directory("allowed"), "/allowed", Access::ReadOnly)
             .preopen(files.directory("blocked"), "/blocked", Access::ReadOnly),
     )?;
-    app.load(Component::from_bytes(COMPONENT)?.named("files"))
-        .await?;
+    app.load("files", Component::from_bytes(COMPONENT)?).await?;
 
     println!("allowed: {}", read(&app, "/allowed/note.txt").await?);
     println!("blocked: {}", read(&app, "/blocked/note.txt").await?);

@@ -121,10 +121,8 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
         .middleware(DenySecrets)
         .build()
         .unwrap();
-    let component = Component::from_bytes(support::component_bytes(PLUGIN_WIT, "plugin"))
-        .unwrap()
-        .named("summarizer");
-    support::block_on(app.load(component)).unwrap();
+    let component = Component::from_bytes(support::component_bytes(PLUGIN_WIT, "plugin")).unwrap();
+    support::block_on(app.load("summarizer", component)).unwrap();
 
     let invoke = |name| {
         support::block_on(app.call(

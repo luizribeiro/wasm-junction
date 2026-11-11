@@ -127,15 +127,12 @@ fn a_writer_in_flight_finishes_on_the_old_translator_generation() {
         .engine(RoutingGenerationEngine(state.clone()))
         .build()
         .unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("translator"),
-        ),
-    )
+    block_on(app.load(
+        "translator",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
-    block_on(app.load(writer().named("writer"))).unwrap();
+    block_on(app.load("writer", writer())).unwrap();
 
     let caller = app.clone();
     let in_flight = std::thread::spawn(move || {
@@ -178,16 +175,13 @@ fn compatible_reload_updates_linked_implicit_and_host_callers() {
         .engine(RoutingGenerationEngine(state))
         .build()
         .unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("translator"),
-        ),
-    )
+    block_on(app.load(
+        "translator",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
-    block_on(app.load(writer().named("linked-writer"))).unwrap();
-    block_on(app.load(writer().named("implicit-writer"))).unwrap();
+    block_on(app.load("linked-writer", writer())).unwrap();
+    block_on(app.load("implicit-writer", writer())).unwrap();
     app.link(
         "linked-writer",
         "example:translate/translator@0.1.0",
@@ -223,13 +217,10 @@ fn compatible_reload_updates_linked_implicit_and_host_callers() {
 #[test]
 fn reload_refuses_unsatisfied_replacement_imports() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(MARKER_WIT, "service"))
-                .unwrap()
-                .named("service"),
-        ),
-    )
+    block_on(app.load(
+        "service",
+        Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
+    ))
     .unwrap();
     assert!(matches!(
         block_on(app.reload("service", writer())).unwrap_err(),
@@ -240,24 +231,18 @@ fn reload_refuses_unsatisfied_replacement_imports() {
 #[test]
 fn reload_checks_imports_and_preserves_compatible_links() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("one"),
-        ),
-    )
+    block_on(app.load(
+        "one",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
-    block_on(app.load(writer().named("writer"))).unwrap();
+    block_on(app.load("writer", writer())).unwrap();
     app.link("writer", "example:translate/translator@0.1.0", "one")
         .unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("two"),
-        ),
-    )
+    block_on(app.load(
+        "two",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
 
     block_on(app.reload("writer", writer())).unwrap();
@@ -276,22 +261,16 @@ fn reload_checks_imports_and_preserves_compatible_links() {
 #[test]
 fn reload_refuses_to_make_an_existing_import_ambiguous() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("translator"),
-        ),
-    )
+    block_on(app.load(
+        "translator",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
-    block_on(app.load(writer().named("writer"))).unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(MARKER_WIT, "service"))
-                .unwrap()
-                .named("candidate"),
-        ),
-    )
+    block_on(app.load("writer", writer())).unwrap();
+    block_on(app.load(
+        "candidate",
+        Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
+    ))
     .unwrap();
 
     let error = block_on(app.reload(
@@ -308,16 +287,13 @@ fn reload_refuses_to_make_an_existing_import_ambiguous() {
 #[test]
 fn breaking_reload_names_component_dependents_and_force_is_clear() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("translator"),
-        ),
-    )
+    block_on(app.load(
+        "translator",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
-    block_on(app.load(writer().named("linked-writer"))).unwrap();
-    block_on(app.load(writer().named("resolved-writer"))).unwrap();
+    block_on(app.load("linked-writer", writer())).unwrap();
+    block_on(app.load("resolved-writer", writer())).unwrap();
     app.link(
         "linked-writer",
         "example:translate/translator@0.1.0",
@@ -358,7 +334,7 @@ fn derived_typed_handles_share_a_dependency_lease() {
         "plugin",
     ))
     .unwrap();
-    block_on(app.load(component.named("journal"))).unwrap();
+    block_on(app.load("journal", component)).unwrap();
     let handle = app.get::<handles::summaries::Summaries>("journal").unwrap();
     let with_data = handle.with(42_u32);
     let context = CallContext::for_test("writer");
@@ -393,7 +369,7 @@ fn unload_pins_an_in_flight_call_and_rejects_new_calls() {
         .engine(GenerationEngine(state.clone()))
         .build()
         .unwrap();
-    block_on(app.load(component().named("translator"))).unwrap();
+    block_on(app.load("translator", component())).unwrap();
 
     let caller = app.clone();
     let in_flight = std::thread::spawn(move || {
@@ -415,16 +391,13 @@ fn unload_pins_an_in_flight_call_and_rejects_new_calls() {
 #[test]
 fn forced_unload_names_the_provider_for_linked_and_implicit_imports() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("translator"),
-        ),
-    )
+    block_on(app.load(
+        "translator",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
-    block_on(app.load(writer().named("linked-writer"))).unwrap();
-    block_on(app.load(writer().named("implicit-writer"))).unwrap();
+    block_on(app.load("linked-writer", writer())).unwrap();
+    block_on(app.load("implicit-writer", writer())).unwrap();
     app.link(
         "linked-writer",
         "example:translate/translator@0.1.0",
@@ -454,13 +427,10 @@ fn forced_unload_names_the_provider_for_linked_and_implicit_imports() {
 fn reload_all_swaps_interdependent_components_or_changes_nothing() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     for name in ["first", "second"] {
-        block_on(
-            app.load(
-                Component::from_bytes(component_bytes(MARKER_WIT, "service"))
-                    .unwrap()
-                    .named(name),
-            ),
-        )
+        block_on(app.load(
+            name,
+            Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
+        ))
         .unwrap();
     }
     let cyclic = |world| Component::from_bytes(component_bytes(CYCLE_WIT, world)).unwrap();
@@ -506,8 +476,8 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
         .engine(FailingEngine::after(3))
         .build()
         .unwrap();
-    block_on(app.load(component().named("first"))).unwrap();
-    block_on(app.load(component().named("second"))).unwrap();
+    block_on(app.load("first", component())).unwrap();
+    block_on(app.load("second", component())).unwrap();
 
     assert!(matches!(
         block_on(app.reload_all([
@@ -531,15 +501,12 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
 #[test]
 fn reload_all_allows_a_consumer_and_provider_to_drop_their_dependency() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
-        app.load(
-            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service"))
-                .unwrap()
-                .named("translator"),
-        ),
-    )
+    block_on(app.load(
+        "translator",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
     .unwrap();
-    block_on(app.load(writer().named("writer"))).unwrap();
+    block_on(app.load("writer", writer())).unwrap();
     let marker = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
 
     block_on(app.reload_all([("translator", marker()), ("writer", marker())])).unwrap();
@@ -554,7 +521,7 @@ fn middleware_observes_load_reload_and_unload_exports() {
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
-    block_on(app.load(component().named("service"))).unwrap();
+    block_on(app.load("service", component())).unwrap();
     block_on(app.reload(
         "service",
         Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
@@ -585,7 +552,7 @@ fn pending_compilation_does_not_lock_out_old_generation_calls() {
         .engine(GatedCompileEngine(state.clone()))
         .build()
         .unwrap();
-    block_on(app.load(component().named("service"))).unwrap();
+    block_on(app.load("service", component())).unwrap();
 
     let reloader = app.clone();
     let reload = std::thread::spawn(move || block_on(reloader.reload("service", component())));
@@ -615,7 +582,7 @@ fn concurrent_reloads_leave_one_complete_generation() {
         .engine(ConcurrentCompileEngine::default())
         .build()
         .unwrap();
-    block_on(app.load(component().named("service"))).unwrap();
+    block_on(app.load("service", component())).unwrap();
     let first = app.clone();
     let first = std::thread::spawn(move || block_on(first.reload("service", component())));
     let second = app.clone();

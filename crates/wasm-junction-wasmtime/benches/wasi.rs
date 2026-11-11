@@ -101,9 +101,8 @@ fn main() {
         app.configure("wasi", WasiSettings::new().env("GREETING", "hello"))
             .unwrap();
         app.load(
-            JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT))
-                .unwrap()
-                .named("wasi"),
+            "wasi",
+            JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT)).unwrap(),
         )
         .await
         .unwrap();

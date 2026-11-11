@@ -58,11 +58,12 @@ fn p3_imports_are_missing_when_the_feature_is_disabled() {
         .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    let component = Component::from_bytes(COMPONENT).unwrap().named("p3");
+    let component = Component::from_bytes(COMPONENT).unwrap();
     let mut expected = component.imports().to_vec();
     expected.sort();
 
-    let LoadError::MissingImports(missing) = block_on(app.load(component)).unwrap_err() else {
+    let LoadError::MissingImports(missing) = block_on(app.load("p3", component)).unwrap_err()
+    else {
         panic!("expected missing p3 imports");
     };
     assert_eq!(missing.interfaces(), expected);
@@ -106,7 +107,7 @@ fn p3_app(middleware: impl Middleware + 'static) -> App {
             .arg("alpha"),
     )
     .unwrap();
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("p3"))).unwrap();
+    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
 }
 
@@ -154,7 +155,7 @@ fn filesystem_app(middleware: impl Middleware + 'static, directory: &TestDirecto
         wasm_junction::WasiSettings::new().preopen(&directory.0, "/data", Access::ReadWrite),
     )
     .unwrap();
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("p3"))).unwrap();
+    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
 }
 
@@ -168,7 +169,7 @@ fn sockets_app(middleware: impl Middleware + 'static) -> App {
         .unwrap();
     app.configure("p3", wasm_junction::WasiSettings::new().sockets(true))
         .unwrap();
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("p3"))).unwrap();
+    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
     app
 }
 
@@ -902,8 +903,8 @@ fn preview_3_environment_and_arguments_match_preview_2() {
         )
         .unwrap();
     }
-    block_on(app.load(Component::from_bytes(P2_COMPONENT).unwrap().named("p2"))).unwrap();
-    block_on(app.load(Component::from_bytes(COMPONENT).unwrap().named("p3"))).unwrap();
+    block_on(app.load("p2", Component::from_bytes(P2_COMPONENT).unwrap())).unwrap();
+    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
 
     let environment =
         block_on(app.call("p2", P2_EXPORT, "read", vec![Val::from("GREETING")])).unwrap();
@@ -1567,10 +1568,9 @@ fn ungated_p3_interfaces_remain_missing() {
         .unwrap();
 
     let name = "wasi:http/types@0.3.0";
-    let component = Component::from_bytes(component_importing("http", "types"))
-        .unwrap()
-        .named("http");
-    let LoadError::MissingImports(missing) = block_on(app.load(component)).unwrap_err() else {
+    let component = Component::from_bytes(component_importing("http", "types")).unwrap();
+    let LoadError::MissingImports(missing) = block_on(app.load("http", component)).unwrap_err()
+    else {
         panic!("expected {name} to remain missing");
     };
     assert_eq!(missing.interfaces(), [name]);

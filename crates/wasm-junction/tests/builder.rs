@@ -170,8 +170,7 @@ fn wasi_preview_three_import_is_missing_with_the_provider() {
         .build()
         .unwrap();
 
-    let error =
-        block_on(app.load(Component::from_bytes(bytes).unwrap().named("client"))).unwrap_err();
+    let error = block_on(app.load("client", Component::from_bytes(bytes).unwrap())).unwrap_err();
     let LoadError::MissingImports(missing) = error else {
         panic!("expected missing imports")
     };
@@ -216,15 +215,8 @@ fn filesystem_and_sockets_load_with_the_wasi_provider() {
         .build()
         .unwrap();
 
-    block_on(
-        app.load(
-            Component::from_bytes(filesystem)
-                .unwrap()
-                .named("filesystem"),
-        ),
-    )
-    .unwrap();
-    block_on(app.load(Component::from_bytes(bytes).unwrap().named("client"))).unwrap();
+    block_on(app.load("filesystem", Component::from_bytes(filesystem).unwrap())).unwrap();
+    block_on(app.load("client", Component::from_bytes(bytes).unwrap())).unwrap();
 }
 
 fn _engine_contract_is_object_safe(

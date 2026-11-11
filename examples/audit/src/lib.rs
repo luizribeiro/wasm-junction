@@ -83,7 +83,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
         .provide(audit::provider(audit.clone()))
         .middleware(Trace::new(output.clone()))
         .build()?;
-    app.load(Component::from_bytes(COMPONENT)?.named("audit-log"))
+    app.load("audit-log", Component::from_bytes(COMPONENT)?)
         .await?;
 
     let runner = app.get::<runner::Runner>("audit-log")?.with(RequestId(42));
