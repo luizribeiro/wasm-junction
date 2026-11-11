@@ -23,6 +23,20 @@ fn clone_preserves_call_metadata_and_arguments() {
 }
 
 #[test]
+fn routing_accessors_use_the_shared_signature() {
+    let call = read_call("daily");
+
+    assert_eq!(
+        call.caller(),
+        &Caller::Component(std::sync::Arc::from("summarizer"))
+    );
+    assert_eq!(call.callee(), "notebook");
+    assert_eq!(call.interface(), NOTES);
+    assert_eq!(call.function(), "read");
+    assert_eq!(call.signature().function(), call.function());
+}
+
+#[test]
 fn type_errors_become_boundary_traps() {
     let trap = CallError::from(TypeError::new("wrong argument shape"));
     assert_eq!(trap.kind(), CallErrorKind::Trap);

@@ -84,6 +84,30 @@ impl Call {
         &self.signature
     }
 
+    /// Returns the host or component that initiated this call.
+    #[must_use]
+    pub const fn caller(&self) -> &Caller {
+        &self.caller
+    }
+
+    /// Returns the application name of the component receiving this call.
+    #[must_use]
+    pub fn callee(&self) -> &str {
+        &self.callee
+    }
+
+    /// Returns the fully qualified WIT interface name from this call's signature.
+    #[must_use]
+    pub fn interface(&self) -> &str {
+        self.signature.interface()
+    }
+
+    /// Returns the WIT function name from this call's signature.
+    #[must_use]
+    pub fn function(&self) -> &str {
+        self.signature.function()
+    }
+
     pub(crate) fn shared_signature(&self) -> Arc<Signature> {
         self.signature.clone()
     }
