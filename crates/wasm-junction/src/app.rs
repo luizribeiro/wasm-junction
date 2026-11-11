@@ -1441,6 +1441,16 @@ impl Loaded {
             force: false,
         }
     }
+
+    /// Starts unloading this component.
+    pub fn unload(&self) -> Unload {
+        Unload {
+            app: self.app.clone(),
+            name: self.name.clone(),
+            identity: self.identity.clone(),
+            force: false,
+        }
+    }
 }
 
 impl fmt::Debug for Loaded {
@@ -1502,6 +1512,46 @@ impl fmt::Debug for Reload {
             .debug_struct("Reload")
             .field("name", &self.name)
             .field("link_count", &self.links.len())
+            .field("force", &self.force)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An awaitable removal of one loaded component.
+#[must_use = "a component is not unloaded until this builder is awaited"]
+pub struct Unload {
+    app: App,
+    name: Arc<str>,
+    identity: Arc<()>,
+    force: bool,
+}
+
+impl Unload {
+    /// Allows removal while components or typed handles still depend on this component.
+    pub const fn force(mut self) -> Self {
+        self.force = true;
+        self
+    }
+}
+
+impl IntoFuture for Unload {
+    type Output = Result<(), LifecycleError>;
+    type IntoFuture = BoxFuture<'static, Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            self.app
+                .unload_loaded(&self.name, &self.identity, self.force)
+                .await
+        })
+    }
+}
+
+impl fmt::Debug for Unload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Unload")
+            .field("name", &self.name)
             .field("force", &self.force)
             .finish_non_exhaustive()
     }

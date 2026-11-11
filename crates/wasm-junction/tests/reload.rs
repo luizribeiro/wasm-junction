@@ -12,7 +12,7 @@ use support::{
 };
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, Event, InterfaceHandle,
-    LifecycleError, Middleware, Next, Val, Vals,
+    LifecycleError, LookupError, Middleware, Next, Val, Vals,
 };
 
 mod handles {
@@ -392,6 +392,35 @@ fn unload_pins_an_in_flight_call_and_rejects_new_calls() {
     let error = block_on(app.call("translator", TRANSLATOR, "translate", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Unavailable);
     assert!(error.to_string().contains("was unloaded"));
+}
+
+#[test]
+fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let loaded = block_on(app.load("translator", component())).unwrap();
+
+    block_on(loaded.unload()).unwrap();
+    assert_eq!(
+        loaded.get::<Export<false>>().err(),
+        Some(LookupError::Unloaded)
+    );
+    assert_eq!(
+        block_on(loaded.reload(component())).unwrap_err(),
+        LifecycleError::Unloaded
+    );
+    assert_eq!(
+        block_on(loaded.unload()).unwrap_err(),
+        LifecycleError::Unloaded
+    );
+    let call_error = block_on(loaded.call(TRANSLATOR, "translate", Vec::new())).unwrap_err();
+    assert_eq!(call_error.kind(), CallErrorKind::Unavailable);
+
+    let replacement = block_on(app.load("translator", component())).unwrap();
+    assert_eq!(
+        loaded.get::<Export<false>>().err(),
+        Some(LookupError::Unloaded)
+    );
+    assert!(replacement.get::<Export<false>>().is_ok());
 }
 
 #[test]

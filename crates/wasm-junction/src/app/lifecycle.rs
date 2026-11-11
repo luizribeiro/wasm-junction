@@ -29,7 +29,7 @@ impl App {
     /// - [`LifecycleError::InUse`] when another component or live handle still uses an export.
     pub async fn unload(&self, name: &str) -> Result<(), LifecycleError> {
         // Keep the public lifecycle API async even though generation retirement is immediate.
-        std::future::ready(self.unload_inner(name, false)).await
+        std::future::ready(self.unload_inner(name, None, false)).await
     }
 
     /// Removes a component even when components or live handles depend on it.
@@ -39,13 +39,33 @@ impl App {
     /// Returns [`LifecycleError::UnknownComponent`] when `name` is not loaded.
     pub async fn unload_force(&self, name: &str) -> Result<(), LifecycleError> {
         // Keep the public lifecycle API async even though generation retirement is immediate.
-        std::future::ready(self.unload_inner(name, true)).await
+        std::future::ready(self.unload_inner(name, None, true)).await
     }
 
-    fn unload_inner(&self, name: &str, force: bool) -> Result<(), LifecycleError> {
+    pub(super) async fn unload_loaded(
+        &self,
+        name: &str,
+        identity: &Arc<()>,
+        force: bool,
+    ) -> Result<(), LifecycleError> {
+        std::future::ready(self.unload_inner(name, Some(identity), force)).await
+    }
+
+    fn unload_inner(
+        &self,
+        name: &str,
+        identity: Option<&Arc<()>>,
+        force: bool,
+    ) -> Result<(), LifecycleError> {
         let mut components = self.lock_components();
-        if !components.contains_key(name) {
-            return Err(LifecycleError::UnknownComponent(name.to_owned()));
+        let Some(component) = components.get(name) else {
+            return Err(identity.map_or_else(
+                || LifecycleError::UnknownComponent(name.to_owned()),
+                |_| LifecycleError::Unloaded,
+            ));
+        };
+        if identity.is_some_and(|identity| !Arc::ptr_eq(identity, &component.identity)) {
+            return Err(LifecycleError::Unloaded);
         }
         if !force {
             let handles = lock_or_recover(&self.0.handle_counts);
@@ -237,9 +257,12 @@ impl App {
         let handles = lock_or_recover(&self.0.handle_counts);
         let mut prospective = prospective_components(components);
         for replacement in pending {
-            let loaded = components
-                .get(&replacement.name)
-                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+            let loaded = components.get(&replacement.name).ok_or_else(|| {
+                replacement.identity.as_ref().map_or_else(
+                    || LifecycleError::UnknownComponent(replacement.name.clone()),
+                    |_| LifecycleError::Unloaded,
+                )
+            })?;
             if replacement
                 .identity
                 .as_ref()
