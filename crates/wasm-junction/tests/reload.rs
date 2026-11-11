@@ -256,17 +256,16 @@ fn a_writer_in_flight_finishes_on_the_old_translator_generation() {
         .engine(RoutingGenerationEngine(state.clone()))
         .build()
         .unwrap();
-    block_on(app.load(
+    let translator = block_on(app.load(
         "translator",
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
     ))
     .unwrap();
-    block_on(app.load("writer", writer())).unwrap();
+    let loaded_writer = block_on(app.load("writer", writer()).link_component(&translator)).unwrap();
 
-    let caller = app.clone();
+    let caller = loaded_writer.clone();
     let in_flight = std::thread::spawn(move || {
         block_on(caller.call(
-            "writer",
             "example:writer/article@1.0.0",
             "write",
             vec![Val::from("hello")],
@@ -274,10 +273,10 @@ fn a_writer_in_flight_finishes_on_the_old_translator_generation() {
         .unwrap()
     });
     state.wait_until_called();
-    block_on(app.reload(
-        "translator",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
-    ))
+    block_on(
+        translator
+            .reload(Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap()),
+    )
     .unwrap();
     let old = state.generation(0);
     assert!(old.upgrade().is_some());
@@ -286,8 +285,7 @@ fn a_writer_in_flight_finishes_on_the_old_translator_generation() {
     assert_eq!(in_flight.join().unwrap(), [Val::from("old")]);
     assert!(old.upgrade().is_none());
     assert_eq!(
-        block_on(app.call(
-            "writer",
+        block_on(loaded_writer.call(
             "example:writer/article@1.0.0",
             "write",
             vec![Val::from("hello")],
@@ -529,13 +527,13 @@ fn compatible_reload_updates_linked_implicit_and_host_callers() {
 #[test]
 fn reload_refuses_unsatisfied_replacement_imports() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(
+    let service = block_on(app.load(
         "service",
         Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
     ))
     .unwrap();
     assert!(matches!(
-        block_on(app.reload("service", writer())).unwrap_err(),
+        block_on(service.reload(writer())).unwrap_err(),
         LifecycleError::MissingImports(_)
     ));
 }
@@ -543,24 +541,21 @@ fn reload_refuses_unsatisfied_replacement_imports() {
 #[test]
 fn reload_checks_imports_and_preserves_compatible_links() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(
+    let translator = block_on(app.load(
         "one",
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
     ))
     .unwrap();
-    block_on(app.load("writer", writer())).unwrap();
-    app.link("writer", "example:translate/translator@0.1.0", "one")
-        .unwrap();
+    let loaded_writer = block_on(app.load("writer", writer()).link_component(&translator)).unwrap();
     block_on(app.load(
         "two",
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
     ))
     .unwrap();
 
-    block_on(app.reload("writer", writer())).unwrap();
+    block_on(loaded_writer.reload(writer())).unwrap();
     assert_eq!(
-        block_on(app.call(
-            "writer",
+        block_on(loaded_writer.call(
             "example:writer/article@1.0.0",
             "write",
             vec![Val::from("hello")],
@@ -652,32 +647,32 @@ fn derived_typed_handles_share_a_dependency_lease() {
         "plugin",
     ))
     .unwrap();
-    block_on(app.load("journal", component)).unwrap();
-    let handle = app.get::<handles::summaries::Summaries>("journal").unwrap();
+    let journal = block_on(app.load("journal", component)).unwrap();
+    let handle = journal.get::<handles::summaries::Summaries>().unwrap();
     let with_data = handle.with(42_u32);
     let context = CallContext::for_test("writer");
     let within_call = handle.within(&context);
     drop(handle);
 
     let replacement = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
-    let error = block_on(app.reload("journal", replacement())).unwrap_err();
+    let error = block_on(journal.reload(replacement())).unwrap_err();
     let LifecycleError::InUse { dependents, .. } = error else {
         panic!("expected the handle to prevent a breaking reload");
     };
     assert!(dependents[0].contains("host handle"));
     assert!(matches!(
-        block_on(app.unload("journal")).unwrap_err(),
+        block_on(journal.unload()).unwrap_err(),
         LifecycleError::InUse { .. }
     ));
 
     drop(with_data);
     assert!(matches!(
-        block_on(app.reload("journal", replacement())),
+        block_on(journal.reload(replacement())),
         Err(LifecycleError::InUse { .. })
     ));
 
     drop(within_call);
-    block_on(app.reload("journal", replacement())).unwrap();
+    block_on(journal.reload(replacement())).unwrap();
 }
 
 #[test]
@@ -687,21 +682,21 @@ fn unload_pins_an_in_flight_call_and_rejects_new_calls() {
         .engine(GenerationEngine(state.clone()))
         .build()
         .unwrap();
-    block_on(app.load("translator", component())).unwrap();
+    let translator = block_on(app.load("translator", component())).unwrap();
 
-    let caller = app.clone();
+    let caller = translator.clone();
     let in_flight = std::thread::spawn(move || {
-        block_on(caller.call("translator", TRANSLATOR, "translate", Vec::new())).unwrap()
+        block_on(caller.call(TRANSLATOR, "translate", Vec::new())).unwrap()
     });
     state.wait_until_called();
-    block_on(app.unload("translator")).unwrap();
+    block_on(translator.unload()).unwrap();
     let old = state.generation(0);
     assert!(old.upgrade().is_some());
     state.release();
 
     assert_eq!(in_flight.join().unwrap(), [Val::from("old")]);
     assert!(old.upgrade().is_none());
-    let error = block_on(app.call("translator", TRANSLATOR, "translate", Vec::new())).unwrap_err();
+    let error = block_on(translator.call(TRANSLATOR, "translate", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Unavailable);
     assert!(error.to_string().contains("was unloaded"));
 }
@@ -902,13 +897,12 @@ fn middleware_observes_load_reload_and_unload_exports() {
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
-    block_on(app.load("service", component())).unwrap();
-    block_on(app.reload(
-        "service",
-        Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-    ))
+    let service = block_on(app.load("service", component())).unwrap();
+    block_on(
+        service.reload(Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap()),
+    )
     .unwrap();
-    block_on(app.unload("service")).unwrap();
+    block_on(service.unload()).unwrap();
 
     let events = events.lock().unwrap();
     assert!(matches!(
