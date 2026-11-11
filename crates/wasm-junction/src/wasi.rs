@@ -11,8 +11,9 @@ use crate::Provided;
 /// Registers the selected engine's WASI Preview 2 implementation.
 ///
 /// Use this when components import WASI. Without it, loading such a component reports
-/// [`MissingImports`](crate::MissingImports). Registering it twice, or alongside an application
-/// provider for the same interface, returns [`BuildError::DuplicateProvider`](crate::BuildError::DuplicateProvider).
+/// [`LoadError::MissingImports`](crate::LoadError::MissingImports). Registering it twice, or
+/// alongside an application provider for the same interface, returns
+/// [`BuildError::DuplicateProvider`](crate::BuildError::DuplicateProvider).
 /// An engine without WASI returns
 /// [`BuildError::UnsupportedEngineProvider`](crate::BuildError::UnsupportedEngineProvider).
 ///

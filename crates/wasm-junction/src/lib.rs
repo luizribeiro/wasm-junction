@@ -81,7 +81,7 @@ pub mod wasi;
 
 pub use app::{
     App, AppBuilder, BuildError, Candidate, InterfaceHandle, IssueKind, LoadError, LookupError,
-    MissingImports, ReloadError, ResolutionIssue, UnloadError,
+    ReloadError, ResolutionIssue, UnloadError,
 };
 pub use call::{Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};

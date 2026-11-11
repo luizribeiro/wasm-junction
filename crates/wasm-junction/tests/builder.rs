@@ -197,7 +197,7 @@ fn wasi_preview_three_import_is_missing_with_the_provider() {
     let LoadError::MissingImports(missing) = error else {
         panic!("expected missing imports")
     };
-    assert_eq!(missing.interfaces(), ["wasi:http/client@0.3.0"]);
+    assert_eq!(missing, ["wasi:http/client@0.3.0"]);
 }
 
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]

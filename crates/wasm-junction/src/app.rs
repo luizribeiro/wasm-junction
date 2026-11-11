@@ -1239,32 +1239,6 @@ pub trait InterfaceHandle: Sized {
     fn from_app(app: App, component: Arc<str>) -> Self;
 }
 
-/// Missing host interfaces found while loading a component.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MissingImports {
-    interfaces: Vec<String>,
-}
-
-impl MissingImports {
-    fn new(interfaces: Vec<String>) -> Self {
-        Self { interfaces }
-    }
-
-    /// Returns the missing versioned interface names.
-    #[must_use]
-    pub fn interfaces(&self) -> &[String] {
-        &self.interfaces
-    }
-}
-
-impl Display for MissingImports {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "missing imports: {}", self.interfaces.join(", "))
-    }
-}
-
-impl Error for MissingImports {}
-
 /// A failure to load a component.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1274,7 +1248,7 @@ pub enum LoadError {
     /// Exported interfaces define resources, which cannot yet be routed between components.
     ResourceExports(Vec<String>),
     /// One or more imported interfaces have no host provider.
-    MissingImports(MissingImports),
+    MissingImports(Vec<String>),
     /// Loading would leave one or more component imports ambiguous.
     WouldMakeAmbiguous {
         /// Imports whose resolution would be ambiguous.
@@ -1293,7 +1267,9 @@ impl Display for LoadError {
                 "component exports unsupported resources in: {}",
                 interfaces.join(", ")
             ),
-            Self::MissingImports(error) => Display::fmt(error, formatter),
+            Self::MissingImports(interfaces) => {
+                write!(formatter, "missing imports: {}", interfaces.join(", "))
+            }
             Self::WouldMakeAmbiguous { issues } => write!(
                 formatter,
                 "load would make imports ambiguous: {}",
@@ -1311,11 +1287,11 @@ impl Display for LoadError {
 impl Error for LoadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::MissingImports(error) => Some(error),
             Self::Compile(error) => Some(error),
-            Self::DuplicateName(_) | Self::ResourceExports(_) | Self::WouldMakeAmbiguous { .. } => {
-                None
-            }
+            Self::DuplicateName(_)
+            | Self::ResourceExports(_)
+            | Self::MissingImports(_)
+            | Self::WouldMakeAmbiguous { .. } => None,
         }
     }
 }
@@ -1337,7 +1313,7 @@ pub enum ReloadError {
     /// Exported interfaces define resources, which cannot yet be routed between components.
     ResourceExports(Vec<String>),
     /// One or more imported interfaces have no unique provider.
-    MissingImports(MissingImports),
+    MissingImports(Vec<String>),
     /// The replacement drops exports used by other components or live handles.
     Breaking {
         /// The component being replaced.
@@ -1369,7 +1345,9 @@ impl Display for ReloadError {
                 "component exports unsupported resources in: {}",
                 interfaces.join(", ")
             ),
-            Self::MissingImports(error) => Display::fmt(error, formatter),
+            Self::MissingImports(interfaces) => {
+                write!(formatter, "missing imports: {}", interfaces.join(", "))
+            }
             Self::Breaking {
                 component,
                 dependents,
@@ -1395,11 +1373,11 @@ impl Display for ReloadError {
 impl Error for ReloadError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::MissingImports(error) => Some(error),
             Self::Compile(error) => Some(error),
             Self::UnknownComponent(_)
             | Self::DuplicateTarget(_)
             | Self::ResourceExports(_)
+            | Self::MissingImports(_)
             | Self::Breaking { .. }
             | Self::WouldMakeAmbiguous { .. } => None,
         }
@@ -1927,7 +1905,7 @@ fn load_resolution_result(
     });
     issues.dedup();
     if !missing.is_empty() {
-        Err(LoadError::MissingImports(MissingImports::new(missing)))
+        Err(LoadError::MissingImports(missing))
     } else if !issues.is_empty() {
         Err(LoadError::WouldMakeAmbiguous { issues })
     } else {

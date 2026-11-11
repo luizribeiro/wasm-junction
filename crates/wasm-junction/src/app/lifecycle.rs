@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    App, Candidate, Generation, LoadedComponent, MissingImports, ProspectiveComponent, ReloadError,
-    UnloadError, interfaces_compatible, lock_or_recover, prospective_components,
+    App, Candidate, Generation, LoadedComponent, ProspectiveComponent, ReloadError, UnloadError,
+    interfaces_compatible, lock_or_recover, prospective_components,
     resolution_candidates_excluding, sorted_resource_exports,
 };
 use crate::Component;
@@ -230,9 +230,7 @@ impl App {
             .collect();
         let problems = self.resolve_prospective(&prospective, &required);
         if !problems.missing.is_empty() {
-            return Err(ReloadError::MissingImports(MissingImports::new(
-                problems.missing,
-            )));
+            return Err(ReloadError::MissingImports(problems.missing));
         }
         if !problems.ambiguous.is_empty() {
             return Err(ReloadError::WouldMakeAmbiguous {

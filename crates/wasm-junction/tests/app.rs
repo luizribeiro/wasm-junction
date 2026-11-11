@@ -254,7 +254,7 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
     let LoadError::MissingImports(missing) = error else {
         panic!("expected missing imports");
     };
-    assert_eq!(missing.interfaces(), [CLOCK]);
+    assert_eq!(missing, [CLOCK]);
 
     let app = App::builder()
         .engine(FakeEngine)

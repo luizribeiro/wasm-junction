@@ -572,7 +572,7 @@ fn wasi_imports_are_missing_without_the_provider() {
     let LoadError::MissingImports(missing) = error else {
         panic!("expected missing imports")
     };
-    assert_eq!(missing.interfaces(), expected);
+    assert_eq!(missing, expected);
 }
 
 #[test]

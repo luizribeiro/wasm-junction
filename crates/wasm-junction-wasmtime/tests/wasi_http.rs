@@ -518,10 +518,7 @@ fn http_imports_are_missing_without_the_http_provider() {
     let LoadError::MissingImports(missing) = error else {
         panic!("expected missing HTTP imports")
     };
-    assert_eq!(
-        missing.interfaces(),
-        ["wasi:http/client@0.3.0", "wasi:http/types@0.3.0"]
-    );
+    assert_eq!(missing, ["wasi:http/client@0.3.0", "wasi:http/types@0.3.0"]);
 }
 
 #[test]

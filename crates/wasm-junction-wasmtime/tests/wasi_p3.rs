@@ -66,7 +66,7 @@ fn p3_imports_are_missing_when_the_feature_is_disabled() {
     else {
         panic!("expected missing p3 imports");
     };
-    assert_eq!(missing.interfaces(), expected);
+    assert_eq!(missing, expected);
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -1573,7 +1573,7 @@ fn ungated_p3_interfaces_remain_missing() {
     else {
         panic!("expected {name} to remain missing");
     };
-    assert_eq!(missing.interfaces(), [name]);
+    assert_eq!(missing, [name]);
 }
 
 #[cfg(feature = "wasi-p3")]
