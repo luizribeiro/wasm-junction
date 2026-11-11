@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+#[cfg(feature = "wasi")]
+use crate::__engine::WasiSettings;
 use crate::{BoxFuture, Call, CallContext, CallError, HostBound, Resource, Vals};
 
 /// An object-safe implementation of one host or component interface.
@@ -63,14 +65,30 @@ pub(crate) enum ProvidedKind {
         provider: Arc<dyn Provider>,
     },
     #[cfg(feature = "wasi")]
-    Engine(&'static str),
+    Engine {
+        name: &'static str,
+        settings: Option<WasiSettings>,
+    },
 }
 
 impl Provided {
-    #[cfg(feature = "wasi")]
+    #[cfg(feature = "wasi-http")]
     pub(crate) const fn engine(name: &'static str) -> Self {
         Self {
-            kind: ProvidedKind::Engine(name),
+            kind: ProvidedKind::Engine {
+                name,
+                settings: None,
+            },
+        }
+    }
+
+    #[cfg(feature = "wasi")]
+    pub(crate) const fn wasi(settings: WasiSettings) -> Self {
+        Self {
+            kind: ProvidedKind::Engine {
+                name: crate::__engine::WASI_PROVIDER_NAME,
+                settings: Some(settings),
+            },
         }
     }
 
@@ -94,7 +112,7 @@ impl Provided {
         match &self.kind {
             ProvidedKind::Interface { interface, .. } => Ok(std::slice::from_ref(interface)),
             #[cfg(feature = "wasi")]
-            ProvidedKind::Engine(name) => engine.provider_interfaces(name).ok_or(name),
+            ProvidedKind::Engine { name, .. } => engine.provider_interfaces(name).ok_or(name),
         }
     }
 }
@@ -110,7 +128,9 @@ impl std::fmt::Debug for Provided {
                 .field("interface", interface)
                 .field("provider", &Arc::as_ptr(provider)),
             #[cfg(feature = "wasi")]
-            ProvidedKind::Engine(name) => debug.field("engine_provider", name),
+            ProvidedKind::Engine { name, settings } => debug
+                .field("engine_provider", name)
+                .field("configured", &settings.is_some()),
         }
         .finish()
     }

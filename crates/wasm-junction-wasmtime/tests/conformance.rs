@@ -582,12 +582,7 @@ fn component_wasi_link_executes_without_an_app_wide_provider() {
         .unwrap();
     let linked = block_on(
         app.load("linked", Component::from_bytes(WASI_COMPONENT).unwrap())
-            .link(wasm_junction::wasi::provider()),
-    )
-    .unwrap();
-    app.configure_wasi(
-        "linked",
-        WasiSettings::new().env("GREETING", "component link"),
+            .link(wasm_junction::wasi::provider().env("GREETING", "component link")),
     )
     .unwrap();
 
@@ -599,6 +594,38 @@ fn component_wasi_link_executes_without_an_app_wide_provider() {
     let error =
         block_on(app.load("unlinked", Component::from_bytes(WASI_COMPONENT).unwrap())).unwrap_err();
     assert!(matches!(error, LifecycleError::MissingImports(_)));
+}
+
+#[test]
+#[cfg(feature = "wasi")]
+fn cloned_wasi_providers_have_independent_configuration() {
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let provider = wasm_junction::wasi::provider();
+    let first = block_on(
+        app.load("first", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(provider.clone().env("GREETING", "one")),
+    )
+    .unwrap();
+    let second = block_on(
+        app.load("second", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(provider.env("GREETING", "two")),
+    )
+    .unwrap();
+
+    let read = |component: &Loaded| {
+        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap()
+    };
+    assert_eq!(
+        read(&first),
+        [Val::Option(Some(Box::new(Val::from("one"))))]
+    );
+    assert_eq!(
+        read(&second),
+        [Val::Option(Some(Box::new(Val::from("two"))))]
+    );
 }
 
 #[test]

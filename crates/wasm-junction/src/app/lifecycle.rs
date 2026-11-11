@@ -339,7 +339,7 @@ fn breaking_dependents(
 }
 
 fn retained_links(links: &LinkTable, imports: &[String]) -> LinkTable {
-    let entries = links
+    let entries: HashMap<String, LinkedProvider> = links
         .entries
         .iter()
         .filter(|(interface, _)| {
@@ -349,5 +349,22 @@ fn retained_links(links: &LinkTable, imports: &[String]) -> LinkTable {
         })
         .map(|(interface, provider)| (interface.clone(), provider.clone()))
         .collect();
-    LinkTable { entries }
+    #[cfg(feature = "wasi")]
+    let wasi = entries
+        .values()
+        .any(|provider| {
+            matches!(
+                provider,
+                LinkedProvider::Engine {
+                    provider: super::WASI_PROVIDER_NAME,
+                }
+            )
+        })
+        .then(|| links.wasi.clone())
+        .flatten();
+    LinkTable {
+        entries,
+        #[cfg(feature = "wasi")]
+        wasi,
+    }
 }

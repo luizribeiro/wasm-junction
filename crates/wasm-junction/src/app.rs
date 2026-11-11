@@ -684,10 +684,22 @@ impl App {
     }
 
     fn settings_for(&self, component: &str) -> Extensions {
-        lock_or_recover(&self.0.settings)
+        let settings = lock_or_recover(&self.0.settings)
             .get(component)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        #[cfg(feature = "wasi")]
+        let mut settings = settings;
+        #[cfg(feature = "wasi")]
+        if settings.get::<WasiSettings>().is_none()
+            && let Some(linked) = self
+                .lock_components()
+                .get(component)
+                .and_then(|component| component.links.wasi_settings())
+        {
+            settings.insert(linked.clone());
+        }
+        settings
     }
 
     fn ensure_invocation_id(
@@ -1828,6 +1840,8 @@ enum LinkedProvider {
 #[derive(Clone, Default)]
 struct LinkTable {
     entries: HashMap<String, LinkedProvider>,
+    #[cfg(feature = "wasi")]
+    wasi: Option<WasiSettings>,
 }
 
 impl LinkTable {
@@ -1844,6 +1858,10 @@ impl LinkTable {
             register_link(&merged, imports, &[interface.as_str()])?;
             merged.entries.insert(interface.clone(), provider.clone());
         }
+        #[cfg(feature = "wasi")]
+        if additions.wasi.is_some() {
+            merged.wasi.clone_from(&additions.wasi);
+        }
         Ok(merged)
     }
 
@@ -1851,13 +1869,22 @@ impl LinkTable {
         self.entries
             .retain(|interface, _| replacement.serves(interface).is_none());
         self.entries.extend(replacement.entries.clone());
+        #[cfg(feature = "wasi")]
+        if replacement.wasi.is_some() {
+            self.wasi.clone_from(&replacement.wasi);
+        }
     }
 
     #[cfg(feature = "wasi")]
     fn has_engine_provider(&self, requested: &str) -> bool {
         self.entries.values().any(
-            |provider| matches!(provider, LinkedProvider::Engine { provider } if *provider == requested),
+            |provider| matches!(provider, LinkedProvider::Engine { provider, .. } if *provider == requested),
         )
+    }
+
+    #[cfg(feature = "wasi")]
+    fn wasi_settings(&self) -> Option<&WasiSettings> {
+        self.wasi.as_ref()
     }
 }
 
@@ -1865,17 +1892,28 @@ impl LinkTable {
 fn provided_entries(
     kind: ProvidedKind,
     interfaces: &[&'static str],
-) -> Vec<(String, LinkedProvider)> {
+) -> (Vec<(String, LinkedProvider)>, Option<WasiSettings>) {
     match kind {
         ProvidedKind::Interface {
             interface,
             provider,
-        } => vec![(interface.to_owned(), LinkedProvider::Host(provider))],
+        } => (
+            vec![(interface.to_owned(), LinkedProvider::Host(provider))],
+            None,
+        ),
         #[cfg(feature = "wasi")]
-        ProvidedKind::Engine(provider) => interfaces
-            .iter()
-            .map(|&interface| (interface.to_owned(), LinkedProvider::Engine { provider }))
-            .collect(),
+        ProvidedKind::Engine { name, settings } => (
+            interfaces
+                .iter()
+                .map(|&interface| {
+                    (
+                        interface.to_owned(),
+                        LinkedProvider::Engine { provider: name },
+                    )
+                })
+                .collect(),
+            (name == WASI_PROVIDER_NAME).then_some(settings).flatten(),
+        ),
     }
 }
 
@@ -1883,12 +1921,15 @@ fn provided_entries(
 fn provided_entries(
     kind: ProvidedKind,
     _interfaces: &[&'static str],
-) -> Vec<(String, LinkedProvider)> {
+) -> (Vec<(String, LinkedProvider)>, Option<WasiSettings>) {
     let ProvidedKind::Interface {
         interface,
         provider,
     } = kind;
-    vec![(interface.to_owned(), LinkedProvider::Host(provider))]
+    (
+        vec![(interface.to_owned(), LinkedProvider::Host(provider))],
+        None,
+    )
 }
 
 fn linked_providers(
@@ -1903,7 +1944,14 @@ fn linked_providers(
             .map_err(|provider| LifecycleError::UnsupportedLink { provider })?
             .to_vec();
         register_link(&linked, imports, &interfaces)?;
-        for (interface, provider) in provided_entries(provided.into_kind(), &interfaces) {
+        let (entries, wasi) = provided_entries(provided.into_kind(), &interfaces);
+        #[cfg(feature = "wasi")]
+        if wasi.is_some() {
+            linked.wasi = wasi;
+        }
+        #[cfg(not(feature = "wasi"))]
+        debug_assert!(wasi.is_none());
+        for (interface, provider) in entries {
             linked.entries.insert(interface, provider);
         }
     }
@@ -2106,6 +2154,7 @@ mod tests {
                             provider: "settings",
                         },
                     )]),
+                    wasi: None,
                 },
             },
         );
