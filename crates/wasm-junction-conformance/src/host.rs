@@ -3,14 +3,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use wasm_junction::{CallContext, CallError, Caller, Provided, Val};
 
-use crate::{ComponentSettings, SessionId, TranslatorHop, decoration, notes, types};
+use crate::{SessionId, TranslatorHop, decoration, notes, types};
 
 /// The host implementation used by the notes-summary fixture.
 #[derive(Clone, Debug, Default)]
 pub struct FixtureHost {
     reads: Arc<AtomicUsize>,
     normalizations: Arc<AtomicUsize>,
-    settings: Arc<Mutex<Vec<Option<&'static str>>>>,
 }
 
 impl FixtureHost {
@@ -31,21 +30,15 @@ impl FixtureHost {
     pub fn reads(&self) -> usize {
         self.reads.load(Ordering::Relaxed)
     }
-
-    pub(crate) fn settings(&self) -> Vec<Option<&'static str>> {
-        lock_or_recover(&self.settings).clone()
-    }
 }
 
 impl notes::Host for FixtureHost {
     fn read(
         &self,
-        context: &CallContext,
+        _context: &CallContext,
         name: String,
     ) -> impl std::future::Future<Output = Result<Result<types::Note, String>, CallError>> {
         self.reads.fetch_add(1, Ordering::Relaxed);
-        let setting = context.settings::<ComponentSettings>().map(|value| value.0);
-        lock_or_recover(&self.settings).push(setting);
         std::future::ready(if name == "provider-refusal" {
             Err(CallError::refused("notes provider refused the call"))
         } else {
@@ -67,7 +60,6 @@ impl notes::Host for FixtureHost {
 #[derive(Clone, Debug, Default)]
 pub struct RoutedHost {
     callers: Arc<std::sync::Mutex<Vec<Caller>>>,
-    settings: Arc<std::sync::Mutex<Vec<Option<&'static str>>>>,
 }
 
 impl RoutedHost {
@@ -83,14 +75,8 @@ impl RoutedHost {
         self.lock().clone()
     }
 
-    pub(crate) fn settings(&self) -> Vec<Option<&'static str>> {
-        lock_or_recover(&self.settings).clone()
-    }
-
     fn decorate(&self, context: &CallContext, text: &str) -> String {
         self.lock().push(context.caller().clone());
-        let setting = context.settings::<ComponentSettings>().map(|value| value.0);
-        lock_or_recover(&self.settings).push(setting);
         let session = context.extensions().get::<SessionId>().map(|value| value.0);
         let hop = if context.extensions().get::<TranslatorHop>().is_some() {
             Some("writer-to-translator")
