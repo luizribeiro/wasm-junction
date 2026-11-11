@@ -839,24 +839,26 @@ impl TryFrom<WasiVal> for Result<(), ()> {
     }
 }
 
-impl ToVal for StreamError {
-    fn to_val(self) -> Val {
-        match self {
-            Self::Closed => Val::Variant {
+impl From<StreamError> for WasiVal {
+    fn from(value: StreamError) -> Self {
+        Self(match value {
+            StreamError::Closed => Val::Variant {
                 case: "closed".to_owned(),
                 value: None,
             },
-            Self::LastOperationFailed(error) => Val::Variant {
+            StreamError::LastOperationFailed(error) => Val::Variant {
                 case: "last-operation-failed".to_owned(),
                 value: Some(Box::new(error.to_val())),
             },
-        }
+        })
     }
 }
 
-impl FromVal for StreamError {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for StreamError {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Variant { case, value: None } if case == "closed" => Ok(Self::Closed),
             Val::Variant {
                 case,
@@ -869,18 +871,20 @@ impl FromVal for StreamError {
     }
 }
 
-impl<T: ToVal> ToVal for Result<T, StreamError> {
-    fn to_val(self) -> Val {
-        Val::Result(match self {
+impl<T: ToVal> From<Result<T, StreamError>> for WasiVal {
+    fn from(value: Result<T, StreamError>) -> Self {
+        Self(Val::Result(match value {
             Ok(value) => Ok(Some(Box::new(value.to_val()))),
             Err(error) => Err(Some(Box::new(error.to_val()))),
-        })
+        }))
     }
 }
 
-impl<T: FromVal> FromVal for Result<T, StreamError> {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl<T: FromVal> TryFrom<WasiVal> for Result<T, StreamError> {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Result(Ok(Some(value))) => T::from_val(*value).map(Ok),
             Val::Result(Ok(None)) => T::from_val(Val::Tuple(Vec::new())).map(Ok),
             Val::Result(Err(Some(error))) => StreamError::from_val(*error).map(Err),
@@ -1267,17 +1271,21 @@ macro_rules! gate_drop {
 
 macro_rules! flags_value {
     ($ty:ty { $($flag:ident => $name:literal),+ $(,)? }) => {
-        impl ToVal for $ty {
-            fn to_val(self) -> Val {
-                Val::Flags(vec![$($name.to_owned(),)+].into_iter().zip([
-                    $(self.contains(Self::$flag),)+
-                ]).filter_map(|(name, set)| set.then_some(name)).collect())
+        impl From<$ty> for $crate::wasi::gates::WasiVal {
+            fn from(value: $ty) -> Self {
+                $crate::wasi::gates::WasiVal(Val::Flags(
+                    vec![$($name.to_owned(),)+].into_iter().zip([
+                        $(value.contains(<$ty>::$flag),)+
+                    ]).filter_map(|(name, set)| set.then_some(name)).collect()
+                ))
             }
         }
 
-        impl FromVal for $ty {
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                let Val::Flags(values) = value else { return Err(shape("flags")); };
+        impl TryFrom<$crate::wasi::gates::WasiVal> for $ty {
+            type Error = CallError;
+
+            fn try_from(value: $crate::wasi::gates::WasiVal) -> Result<Self, Self::Error> {
+                let Val::Flags(values) = value.0 else { return Err(shape("flags")); };
                 let mut flags = Self::empty();
                 for value in values {
                     match value.as_str() {
@@ -1293,15 +1301,19 @@ macro_rules! flags_value {
 
 macro_rules! enum_value {
     ($ty:ty { $($variant:ident => $name:literal),+ $(,)? }) => {
-        impl ToVal for $ty {
-            fn to_val(self) -> Val {
-                Val::Enum(match self { $(Self::$variant => $name),+ }.to_owned())
+        impl From<$ty> for $crate::wasi::gates::WasiVal {
+            fn from(value: $ty) -> Self {
+                $crate::wasi::gates::WasiVal(Val::Enum(
+                    match value { $(<$ty>::$variant => $name),+ }.to_owned()
+                ))
             }
         }
 
-        impl FromVal for $ty {
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                let Val::Enum(value) = value else { return Err(shape("enum")); };
+        impl TryFrom<$crate::wasi::gates::WasiVal> for $ty {
+            type Error = CallError;
+
+            fn try_from(value: $crate::wasi::gates::WasiVal) -> Result<Self, Self::Error> {
+                let Val::Enum(value) = value.0 else { return Err(shape("enum")); };
                 match value.as_str() {
                     $($name => Ok(Self::$variant),)+
                     _ => Err(shape(stringify!($ty))),
