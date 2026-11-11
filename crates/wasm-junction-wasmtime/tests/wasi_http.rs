@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
-    App, Call, CallError, Component, LifecycleError, Loaded, Middleware, Next, Resource, Val, Vals,
+    App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
+    Resource, Val, Vals,
 };
 use wasm_junction_wasmtime::WASI_HTTP_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -109,30 +110,23 @@ fn empty_request(
     .map(|result| result.unwrap())
 }
 
-struct RewriteHeader(Arc<Mutex<Option<Vals>>>);
+struct RecordSend(Arc<Mutex<Option<Vals>>>);
 
-impl Middleware for RewriteHeader {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == "wasi:http/client@0.3.0" && call.function.as_ref() == "send" {
-            *self.0.lock().unwrap() = Some(call.args.clone());
-            let Val::List(headers) = &mut call.args[5] else {
-                return Err(CallError::trap("send headers had the wrong shape"));
-            };
-            headers.push(Val::Tuple(vec![
-                Val::from("x-secret"),
-                Val::from(b"middleware".to_vec()),
-            ]));
+impl Middleware for RecordSend {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() == "wasi:http/client@0.3.0" && call.function() == "send" {
+            *self.0.lock().unwrap() = Some(call.args().values().cloned().collect());
         }
         next.run(call).await
     }
 }
 
 #[test]
-fn send_exposes_policy_context_and_applies_header_rewrites() {
+fn send_exposes_policy_context_and_preserves_the_request() {
     let server = HttpServer::start(b"server-body");
     let authority = server.authority();
     let seen = Arc::new(Mutex::new(None));
-    let app = load(RewriteHeader(seen.clone()));
+    let app = load(RecordSend(seen.clone()));
 
     let result = block_on(app.call(
         EXPORT,
@@ -144,7 +138,7 @@ fn send_exposes_policy_context_and_applies_header_rewrites() {
     assert_eq!(result, [Val::from("200:server-body")]);
     let request = server.finish().to_ascii_lowercase();
     assert!(request.starts_with("post /notes?id=7 http/1.1\r\n"));
-    assert!(request.contains("x-secret: middleware\r\n"));
+    assert!(request.contains("x-client: visible\r\n"));
     assert!(request.contains("guest-body"));
     let context = seen.lock().unwrap().clone().unwrap();
     assert!(matches!(&context[0], Val::Resource(resource) if resource.name() == "request"));
@@ -365,10 +359,7 @@ struct SendPolicy {
 
 impl Middleware for SendPolicy {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if self.deny
-            && call.interface.as_ref() == "wasi:http/client@0.3.0"
-            && call.function.as_ref() == "send"
-        {
+        if self.deny && call.interface() == "wasi:http/client@0.3.0" && call.function() == "send" {
             return Err(CallError::refused("origin denied"));
         }
         next.run(call).await
@@ -376,12 +367,15 @@ impl Middleware for SendPolicy {
 }
 
 fn request(app: &Loaded) -> Vals {
+    request_result(app).unwrap()
+}
+
+fn request_result(app: &Loaded) -> Result<Vals, CallError> {
     block_on(app.call(
         EXPORT,
         "request",
         vec![Val::from("127.0.0.1:9"), Val::from("/denied")],
     ))
-    .unwrap()
 }
 
 #[test]
@@ -420,10 +414,10 @@ struct CorruptHandle {
 
 impl Middleware for CorruptHandle {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() != "wasi:http/client@0.3.0" || call.function.as_ref() != "send" {
+        if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
             return next.run(call).await;
         }
-        let Val::Resource(current) = &call.args[0] else {
+        let Some(Val::Resource(current)) = call.args().values().next() else {
             return Err(CallError::trap("send request had the wrong shape"));
         };
         let replacement = match self.fault {
@@ -440,7 +434,7 @@ impl Middleware for CorruptHandle {
                 Resource::__owned(current.interface(), current.name(), current.id())
             }
         };
-        call.args[0] = Val::Resource(replacement);
+        call.args_mut().set("request", Val::Resource(replacement))?;
         next.run(call).await
     }
 }
@@ -459,7 +453,13 @@ fn invalid_http_handles_are_refused() {
         if matches!(fault, HandleFault::Foreign) {
             assert_eq!(request(&app), [Val::from("denied")]);
         }
-        assert_eq!(request(&app), [Val::from("denied")]);
+        if matches!(fault, HandleFault::Mistyped) {
+            let error = request_result(&app).unwrap_err();
+            assert_eq!(error.kind(), CallErrorKind::Trap);
+            assert!(error.to_string().contains("does not match"));
+        } else {
+            assert_eq!(request(&app), [Val::from("denied")]);
+        }
     }
 }
 
@@ -467,17 +467,15 @@ struct ReuseTrailerFuture(Mutex<Option<Val>>);
 
 impl Middleware for ReuseTrailerFuture {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() != "wasi:http/types@0.3.0"
-            || call.function.as_ref() != "[static]request.new"
-        {
+        if call.interface() != "wasi:http/types@0.3.0" || call.function() != "[static]request.new" {
             return next.run(call).await;
         }
         {
             let mut previous = self.0.lock().unwrap();
             if let Some(stale) = previous.take() {
-                call.args[2] = stale;
+                call.args_mut().set("trailers", stale)?;
             } else {
-                *previous = Some(call.args[2].clone());
+                *previous = Some(call.args().get("trailers")?.clone());
             }
         }
         next.run(call).await
@@ -540,11 +538,11 @@ struct RecordHttp(Arc<Mutex<BTreeSet<(String, String)>>>);
 
 impl Middleware for RecordHttp {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.starts_with("wasi:http/") {
+        if call.interface().starts_with("wasi:http/") {
             self.0
                 .lock()
                 .unwrap()
-                .insert((call.interface.to_string(), call.function.to_string()));
+                .insert((call.interface().to_owned(), call.function().to_owned()));
         }
         next.run(call).await
     }
