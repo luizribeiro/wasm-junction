@@ -1,4 +1,4 @@
-use super::super::{FromVal, ToVal, shape};
+use super::super::{WasiVal, shape};
 use wasm_junction_core::{CallError, Val};
 use wasmtime_wasi_http::p2::bindings::http::types::HeaderError;
 
@@ -9,19 +9,21 @@ fn variant(case: &str) -> Val {
     }
 }
 
-impl ToVal for HeaderError {
-    fn to_val(self) -> Val {
-        variant(match self {
-            Self::InvalidSyntax => "invalid-syntax",
-            Self::Forbidden => "forbidden",
-            Self::Immutable => "immutable",
-        })
+impl From<HeaderError> for WasiVal {
+    fn from(error: HeaderError) -> Self {
+        Self(variant(match error {
+            HeaderError::InvalidSyntax => "invalid-syntax",
+            HeaderError::Forbidden => "forbidden",
+            HeaderError::Immutable => "immutable",
+        }))
     }
 }
 
-impl FromVal for HeaderError {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Variant { case, value: None } = value else {
+impl TryFrom<WasiVal> for HeaderError {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Variant { case, value: None } = value.0 else {
             return Err(shape("header-error"));
         };
         match case.as_str() {
@@ -40,7 +42,7 @@ mod tests {
     #[test]
     fn header_error_round_trips() {
         assert!(matches!(
-            HeaderError::from_val(HeaderError::Immutable.to_val()),
+            HeaderError::try_from(WasiVal::from(HeaderError::Immutable)),
             Ok(HeaderError::Immutable)
         ));
     }
