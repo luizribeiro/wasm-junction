@@ -315,6 +315,51 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
 }
 
 #[test]
+fn provided_clones_share_resource_tables() {
+    let host = Arc::new(ResourceHost::default());
+    let first = resources::provider(host.clone());
+    let second = first.clone();
+    let first_app = resource_app_with(first);
+    let second_app = resource_app_with(second);
+
+    let session = one_resource(
+        &support::block_on(first_app.call(
+            "plugin",
+            support::RESOURCE_BINDGEN_CLIENT,
+            "open",
+            vec![Val::from("Ada")],
+        ))
+        .unwrap(),
+    );
+    let borrowed = Resource::borrowed(session.interface(), session.name(), session.id());
+    let profile = support::block_on(second_app.call(
+        "plugin",
+        support::RESOURCE_BINDGEN_CLIENT,
+        "profile",
+        vec![Val::Resource(borrowed)],
+    ))
+    .unwrap();
+    assert_eq!(profile, [Val::from("profile:Ada")]);
+
+    support::block_on(ImportDispatcher::drop_resource(
+        &second_app,
+        InvocationContext::default(),
+        Arc::from("plugin"),
+        session.clone(),
+    ))
+    .unwrap();
+    let error = support::block_on(ImportDispatcher::drop_resource(
+        &first_app,
+        InvocationContext::default(),
+        Arc::from("plugin"),
+        session,
+    ))
+    .unwrap_err();
+    assert!(error.to_string().contains("unknown resource"));
+    assert_eq!(*host.dropped.lock().unwrap(), ["Ada"]);
+}
+
+#[test]
 fn generated_provider_rejects_the_wrong_resource_type() {
     let app = resource_app(Arc::new(ResourceHost::default()));
     let wrong = Resource::borrowed(resources::INTERFACE, "host", 0);

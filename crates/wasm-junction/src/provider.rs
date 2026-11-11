@@ -37,6 +37,8 @@ pub trait Provider: HostBound {
 /// Generated interface bindings create these values with
 /// `<interface>::provider(host)`. Built-in providers, such as `wasi::provider()`,
 /// expose their own constructors. Pass the result to [`crate::AppBuilder::provide`].
+/// Clones share the same host value and its resource tables.
+#[derive(Clone)]
 pub struct Provided {
     kind: ProvidedKind,
 }
@@ -53,6 +55,7 @@ pub fn provided(interface: &'static str, provider: impl Provider + 'static) -> P
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum ProvidedKind {
     Interface {
         interface: &'static str,
@@ -72,6 +75,31 @@ impl Provided {
 
     pub(crate) fn into_kind(self) -> ProvidedKind {
         self.kind
+    }
+
+    #[cfg_attr(
+        not(feature = "wasi"),
+        allow(
+            clippy::unnecessary_wraps,
+            reason = "the internal contract is shared with builds where engine providers can be unsupported"
+        )
+    )]
+    pub(crate) fn interfaces<'a>(
+        &'a self,
+        engine: &'a dyn crate::__engine::Engine,
+    ) -> Result<&'a [&'static str], &'static str> {
+        #[cfg(not(feature = "wasi"))]
+        let _ = engine;
+        match &self.kind {
+            ProvidedKind::Interface { interface, .. } => Ok(std::slice::from_ref(interface)),
+            #[cfg(feature = "wasi")]
+            ProvidedKind::Engine(name) => engine.provider_interfaces(name).ok_or(name),
+        }
+    }
+
+    #[cfg(feature = "wasi")]
+    pub(crate) const fn is_engine(&self) -> bool {
+        matches!(&self.kind, ProvidedKind::Engine(_))
     }
 }
 

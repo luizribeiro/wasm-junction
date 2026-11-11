@@ -1562,23 +1562,26 @@ impl AppBuilder {
         let mut wasi_provider = false;
         let mut locations = HashMap::new();
         for registration in self.providers {
+            let interfaces = registration
+                .provided
+                .interfaces(&*engine)
+                .map_err(|provider| BuildError::UnsupportedEngineProvider { provider })?;
+            for &interface in interfaces {
+                register_location(&mut locations, interface, registration.location)?;
+            }
+            #[cfg(feature = "wasi")]
+            if registration.provided.is_engine() {
+                engine_interfaces.extend_from_slice(interfaces);
+            }
             match registration.provided.into_kind() {
                 ProvidedKind::Interface {
                     interface,
                     provider,
                 } => {
-                    register_location(&mut locations, interface, registration.location)?;
                     providers.insert(interface, provider);
                 }
                 #[cfg(feature = "wasi")]
                 ProvidedKind::Engine(name) => {
-                    let interfaces = engine
-                        .provider_interfaces(name)
-                        .ok_or(BuildError::UnsupportedEngineProvider { provider: name })?;
-                    for &interface in interfaces {
-                        register_location(&mut locations, interface, registration.location)?;
-                        engine_interfaces.push(interface);
-                    }
                     wasi_provider |= matches!(name, WASI_PROVIDER_NAME | WASI_HTTP_PROVIDER_NAME);
                 }
             }
