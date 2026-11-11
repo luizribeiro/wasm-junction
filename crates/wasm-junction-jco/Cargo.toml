@@ -32,4 +32,4 @@ wasm-junction = { path = "../wasm-junction", version = "=0.0.0", default-feature
 wasm-junction-wasmtime = { path = "../wasm-junction-wasmtime", version = "=0.0.0", default-features = false }
 
 [dev-dependencies]
-wasm-junction-conformance = { path = "../wasm-junction-conformance", version = "=0.0.0" }
+wasm-junction-conformance = { path = "../wasm-junction-conformance" }
