@@ -8,17 +8,17 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
-use wasm_junction::__private::{Provider, provided};
+use wasm_junction::__private::{Handle, Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    Middleware, Next, Resource, TrapCode, Val, Vals,
+    InterfaceHandle, Middleware, Next, Resource, TrapCode, Val, Vals,
 };
 #[cfg(feature = "wasi")]
-use wasm_junction::{Caller, LifecycleError, WasiSettings};
+use wasm_junction::{Caller, LifecycleError, Loaded, WasiSettings};
 use wasm_junction_conformance::{
-    CYCLE_A, DECORATION, Fixture, FixtureHost, RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST,
-    ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE,
-    WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
+    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, RELOAD_GREETER, RESOURCE_CLIENT,
+    RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
+    TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
     reload_v2_component, resource_component, run, run_guest_resource_forgery,
     run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
     sample_note, translator_component, trap_component, writer_component,
@@ -132,15 +132,15 @@ fn call_completes_while_reload_compiles_on_a_current_thread_runtime() {
         .unwrap();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(ReloadHost::default().provided())
         .build()
         .unwrap();
-    runtime
+    let greeter = runtime
         .block_on(
             app.load(
                 "greeter",
                 Component::from_bytes(reload_v1_component()).unwrap(),
             )
+            .link(ReloadHost::default().provided())
             .into_future(),
         )
         .unwrap();
@@ -148,18 +148,17 @@ fn call_completes_while_reload_compiles_on_a_current_thread_runtime() {
     let (sender, receiver) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         let result = runtime.block_on(async {
-            let reload = app.reload(
-                "greeter",
-                Component::from_bytes(reload_v2_component()).unwrap(),
-            );
+            let reload = greeter
+                .reload(Component::from_bytes(reload_v2_component()).unwrap())
+                .into_future();
             let mut reload = std::pin::pin!(reload);
             poll_fn(|context| match reload.as_mut().poll(context) {
                 Poll::Pending => Poll::Ready(()),
                 Poll::Ready(result) => panic!("reload did not suspend: {result:?}"),
             })
             .await;
-            let output = app
-                .call("greeter", RELOAD_GREETER, "greet", vec![Val::from("Ada")])
+            let output = greeter
+                .call(RELOAD_GREETER, "greet", vec![Val::from("Ada")])
                 .await
                 .map_err(|error| error.to_string())?;
             reload.await.map_err(|error| error.to_string())?;
@@ -224,20 +223,18 @@ fn retired_generation_drops_after_its_last_call() {
     let worker = std::thread::spawn(move || {
         let old = runtime.block_on(async {
             let host = ReloadHost::default();
-            let app = App::builder()
-                .engine(engine.clone())
-                .provide(host.clone().provided())
-                .build()
+            let app = App::builder().engine(engine.clone()).build().unwrap();
+            let loaded = app
+                .load(
+                    "greeter",
+                    Component::from_bytes(reload_v1_component()).unwrap(),
+                )
+                .link(host.clone().provided())
+                .await
                 .unwrap();
-            app.load(
-                "greeter",
-                Component::from_bytes(reload_v1_component()).unwrap(),
-            )
-            .await
-            .unwrap();
             let old = engine.compilation(0);
             {
-                let greeter = app.get::<ReloadGreeter>("greeter").unwrap();
+                let greeter = loaded.get::<ReloadGreeter>().unwrap();
                 let slow = greeter.greet_slow("Ada");
                 let mut slow = std::pin::pin!(slow);
                 poll_fn(|context| match slow.as_mut().poll(context) {
@@ -246,12 +243,10 @@ fn retired_generation_drops_after_its_last_call() {
                     Poll::Ready(result) => panic!("slow call ended early: {result:?}"),
                 })
                 .await;
-                app.reload(
-                    "greeter",
-                    Component::from_bytes(reload_v2_component()).unwrap(),
-                )
-                .await
-                .unwrap();
+                loaded
+                    .reload(Component::from_bytes(reload_v2_component()).unwrap())
+                    .await
+                    .unwrap();
                 assert!(old.upgrade().is_some());
                 host.release();
                 assert_eq!(slow.await.unwrap(), "v1: hello, Ada");
@@ -290,13 +285,15 @@ fn completed_invocation_cleans_up_retained_host_resources() {
     let host = ResourceHost::default();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(host.clone().provided())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
-    block_on(app.load("resource-client", component)).unwrap();
-    let result =
-        block_on(app.call("resource-client", RESOURCE_CLIENT, "retain", Vec::new())).unwrap();
+    let component = block_on(
+        app.load("resource-client", component)
+            .link(host.clone().provided()),
+    )
+    .unwrap();
+    let result = block_on(component.call(RESOURCE_CLIENT, "retain", Vec::new())).unwrap();
     assert_eq!(result, [Val::from("profile:Grace")]);
     assert_eq!(host.active_resources(), 0);
 }
@@ -306,11 +303,14 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     let host = ResourceHost::default();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(host.clone().provided())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
-    block_on(app.load("resource-client", component)).unwrap();
+    let component = block_on(
+        app.load("resource-client", component)
+            .link(host.clone().provided()),
+    )
+    .unwrap();
 
     let owned = one_resource(&call_resource_host(
         &app,
@@ -318,35 +318,23 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
         vec![Val::from("Lin")],
     ));
     let borrowed = owned.borrow();
-    let inspected = block_on(app.call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "inspect",
-        vec![Val::Resource(borrowed)],
-    ))
-    .unwrap();
+    let inspected =
+        block_on(component.call(RESOURCE_CLIENT, "inspect", vec![Val::Resource(borrowed)]))
+            .unwrap();
     assert_eq!(inspected, [Val::from("profile:Lin")]);
     assert_eq!(host.active_resources(), 1);
 
     let borrowed = owned.borrow();
-    let error = block_on(app.call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "round-trip",
-        vec![Val::Resource(borrowed)],
-    ))
-    .unwrap_err();
+    let error =
+        block_on(component.call(RESOURCE_CLIENT, "round-trip", vec![Val::Resource(borrowed)]))
+            .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(error.to_string().contains("requires Own"), "{error}");
     assert_eq!(host.active_resources(), 1);
 
-    let returned = block_on(app.call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "round-trip",
-        vec![Val::Resource(owned)],
-    ))
-    .unwrap();
+    let returned =
+        block_on(component.call(RESOURCE_CLIENT, "round-trip", vec![Val::Resource(owned)]))
+            .unwrap();
     let [Val::Resource(returned)] = returned.as_slice() else {
         panic!("guest did not return the owned session");
     };
@@ -359,8 +347,7 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
         "open-file",
         vec![Val::from("notes.txt")],
     ));
-    let error = block_on(app.call(
-        "resource-client",
+    let error = block_on(component.call(
         RESOURCE_CLIENT,
         "round-trip",
         vec![Val::Resource(file.clone())],
@@ -382,19 +369,16 @@ fn guest_created_resources_return_normally() {
     let host = ResourceHost::default();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(host.clone().provided())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
-    block_on(app.load("resource-client", component)).unwrap();
-
-    let output = block_on(app.call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "return-sessions",
-        Vec::new(),
-    ))
+    let component = block_on(
+        app.load("resource-client", component)
+            .link(host.clone().provided()),
+    )
     .unwrap();
+
+    let output = block_on(component.call(RESOURCE_CLIENT, "return-sessions", Vec::new())).unwrap();
     let [Val::List(values)] = output.as_slice() else {
         panic!("guest did not return its sessions");
     };
@@ -436,19 +420,17 @@ impl Provider for DuplicateResourceResults {
 fn duplicate_owned_resource_results_are_refused() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(provided(RESOURCE_HOST, DuplicateResourceResults))
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
-    block_on(app.load("resource-client", component)).unwrap();
+    let component = block_on(
+        app.load("resource-client", component)
+            .link(provided(RESOURCE_HOST, DuplicateResourceResults)),
+    )
+    .unwrap();
 
-    let error = block_on(app.call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "return-sessions",
-        Vec::new(),
-    ))
-    .unwrap_err();
+    let error =
+        block_on(component.call(RESOURCE_CLIENT, "return-sessions", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(error.to_string().contains("is no longer owned"), "{error}");
 }
@@ -480,19 +462,17 @@ impl Provider for WrongResourceResult {
 fn provider_resource_results_match_the_import_signature() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(provided(RESOURCE_HOST, WrongResourceResult))
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
-    block_on(app.load("resource-client", component)).unwrap();
+    let component = block_on(
+        app.load("resource-client", component)
+            .link(provided(RESOURCE_HOST, WrongResourceResult)),
+    )
+    .unwrap();
 
-    let error = block_on(app.call(
-        "resource-client",
-        RESOURCE_CLIENT,
-        "run",
-        vec![Val::Bool(false)],
-    ))
-    .unwrap_err();
+    let error =
+        block_on(component.call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(
         error
@@ -600,7 +580,7 @@ fn component_wasi_link_executes_without_an_app_wide_provider() {
         .engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
-    block_on(
+    let linked = block_on(
         app.load("linked", Component::from_bytes(WASI_COMPONENT).unwrap())
             .link(wasm_junction::wasi::provider()),
     )
@@ -612,7 +592,7 @@ fn component_wasi_link_executes_without_an_app_wide_provider() {
     .unwrap();
 
     assert_eq!(
-        block_on(app.call("linked", ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap(),
+        block_on(linked.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap(),
         [Val::Option(Some(Box::new(Val::from("component link"))))]
     );
 
@@ -626,55 +606,66 @@ fn component_wasi_link_executes_without_an_app_wide_provider() {
 fn wasi_settings_are_isolated_empty_by_default_and_live() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
+    let provider = wasm_junction::wasi::provider();
+    let first = block_on(
+        app.load("first", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(provider.clone()),
+    )
+    .unwrap();
+    let second = block_on(
+        app.load("second", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(provider),
+    )
+    .unwrap();
     app.configure_wasi(
         "first",
         WasiSettings::new().env("GREETING", "one").arg("alpha"),
     )
     .unwrap();
-    for name in ["first", "second"] {
-        block_on(app.load(name, Component::from_bytes(WASI_COMPONENT).unwrap())).unwrap();
-    }
 
-    let read =
-        |name| block_on(app.call(name, ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap();
+    let read = |component: &Loaded| {
+        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap()
+    };
     assert_eq!(
-        read("first"),
+        read(&first),
         [Val::Option(Some(Box::new(Val::from("one"))))]
     );
-    assert_eq!(read("second"), [Val::Option(None)]);
+    assert_eq!(read(&second), [Val::Option(None)]);
     assert_eq!(
-        block_on(app.call("first", ENVIRONMENT, "arguments", Vec::new())).unwrap(),
+        block_on(first.call(ENVIRONMENT, "arguments", Vec::new())).unwrap(),
         [Val::List(vec![Val::from("alpha")])]
     );
 
     app.configure_wasi("first", WasiSettings::new().env("GREETING", "two"))
         .unwrap();
     assert_eq!(
-        read("first"),
+        read(&first),
         [Val::Option(Some(Box::new(Val::from("two"))))]
     );
-    assert_eq!(read("second"), [Val::Option(None)]);
+    assert_eq!(read(&second), [Val::Option(None)]);
 }
 
 #[test]
 #[cfg(feature = "wasi")]
-fn generic_configuration_applies_wasi_settings_when_the_provider_is_registered() {
+fn generic_configuration_applies_wasi_settings_to_a_linked_provider() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("generic", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
     app.configure(
         "generic",
         WasiSettings::new().env("GREETING", "configured generically"),
     );
-    block_on(app.load("generic", Component::from_bytes(WASI_COMPONENT).unwrap())).unwrap();
 
     assert_eq!(
-        block_on(app.call("generic", ENVIRONMENT, "read", vec![Val::from("GREETING")],)).unwrap(),
+        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")],)).unwrap(),
         [Val::Option(Some(Box::new(Val::from(
             "configured generically"
         ))))]
@@ -687,31 +678,34 @@ fn environment_gate_traces_refuses_and_rewrites() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(EnvironmentBehavior(calls.clone()))
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
     app.configure_wasi(
         "wasi",
         WasiSettings::new().env("GREETING", "hello from WASI"),
     )
     .unwrap();
-    block_on(app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap())).unwrap();
 
     let configured =
-        block_on(app.call("wasi", ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap();
-    let absent = block_on(app.call("wasi", ENVIRONMENT, "read", vec![Val::from("PATH")])).unwrap();
+        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap();
+    let absent = block_on(component.call(ENVIRONMENT, "read", vec![Val::from("PATH")])).unwrap();
     let refused =
-        block_on(app.call("wasi", ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap_err();
+        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap_err();
     let rewritten =
-        block_on(app.call("wasi", ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap();
-    let arguments = block_on(app.call("wasi", ENVIRONMENT, "arguments", Vec::new())).unwrap();
+        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap();
+    let arguments = block_on(component.call(ENVIRONMENT, "arguments", Vec::new())).unwrap();
     let current_directory =
-        block_on(app.call("wasi", ENVIRONMENT, "current-directory", Vec::new())).unwrap();
-    let wall_time = block_on(app.call("wasi", ENVIRONMENT, "wall-time", Vec::new())).unwrap();
+        block_on(component.call(ENVIRONMENT, "current-directory", Vec::new())).unwrap();
+    let wall_time = block_on(component.call(ENVIRONMENT, "wall-time", Vec::new())).unwrap();
     let monotonic_time =
-        block_on(app.call("wasi", ENVIRONMENT, "monotonic-time", Vec::new())).unwrap();
-    let timer = block_on(app.call("wasi", ENVIRONMENT, "start-timer", Vec::new())).unwrap();
+        block_on(component.call(ENVIRONMENT, "monotonic-time", Vec::new())).unwrap();
+    let timer = block_on(component.call(ENVIRONMENT, "start-timer", Vec::new())).unwrap();
 
     assert_eq!(
         configured,
@@ -785,7 +779,7 @@ fn common_guest_traps_have_portable_codes() {
         .engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
-    block_on(app.load(
+    let component = block_on(app.load(
         "trap-probe",
         Component::from_bytes(trap_component()).unwrap(),
     ))
@@ -803,7 +797,7 @@ fn common_guest_traps_have_portable_codes() {
             "wasm trap: call stack exhausted",
         ),
     ] {
-        let error = block_on(app.call("trap-probe", TRAP_PROBE, function, Vec::new())).unwrap_err();
+        let error = block_on(component.call(TRAP_PROBE, function, Vec::new())).unwrap_err();
         assert_eq!(error.trap_code(), Some(code));
         assert_eq!(error.to_string(), message);
     }
@@ -870,12 +864,48 @@ impl Middleware for AwaitRoutedCall {
     }
 }
 
-struct CountCalls(Arc<AtomicUsize>);
+struct RecordCalls(Arc<Mutex<Vec<String>>>);
 
-impl Middleware for CountCalls {
+impl Middleware for RecordCalls {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.0.lock().unwrap().push(call.interface.to_string());
         next.run(call).await
+    }
+}
+
+#[derive(Clone)]
+struct CycleA(Handle);
+
+impl InterfaceHandle for CycleA {
+    const INTERFACE: &'static str = CYCLE_A;
+
+    fn from_app(app: App, component: Arc<str>) -> Self {
+        Self(Handle::new(app, component, Self::INTERFACE))
+    }
+}
+
+#[derive(Clone, Default)]
+struct CycleBack(Arc<Mutex<Option<CycleA>>>);
+
+impl Provider for CycleBack {
+    fn call<'a>(
+        &'a self,
+        context: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async move {
+            let handle = self
+                .0
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or_else(|| CallError::unavailable("cycle target is not loaded"))?;
+            handle
+                .0
+                .within(context)
+                .call(CYCLE_A, "recurse", call.args)
+                .await
+        })
     }
 }
 
@@ -900,20 +930,29 @@ fn nested_routed_call_can_await_on_a_current_thread_tokio_runtime() {
         .unwrap();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(RoutedHost::default().provided())
         .middleware(AwaitRoutedCall)
         .build()
         .unwrap();
     let translator = Component::from_bytes(translator_component()).unwrap();
     let writer = Component::from_bytes(writer_component()).unwrap();
-    runtime
-        .block_on(app.load_all([("translator", translator), ("writer", writer)]))
+    let translator = runtime
+        .block_on(
+            app.load("translator", translator)
+                .link(RoutedHost::default().provided())
+                .into_future(),
+        )
+        .unwrap();
+    let writer = runtime
+        .block_on(
+            app.load("writer", writer)
+                .link_component(&translator)
+                .into_future(),
+        )
         .unwrap();
 
     let (sender, receiver) = mpsc::channel();
     let _worker = std::thread::spawn(move || {
-        let result =
-            runtime.block_on(app.call("writer", WRITER, "write-async", vec![Val::from("async")]));
+        let result = runtime.block_on(writer.call(WRITER, "write-async", vec![Val::from("async")]));
         sender.send(result).unwrap();
     });
 
@@ -929,16 +968,20 @@ fn refusal_in_a_routed_callee_stops_its_later_import() {
     let host = RoutedHost::default();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(host.clone().provided())
         .middleware(RefuseDecoration(refusals.clone()))
         .build()
         .unwrap();
     let translator = Component::from_bytes(translator_component()).unwrap();
     let writer = Component::from_bytes(writer_component()).unwrap();
-    block_on(app.load_all([("translator", translator), ("writer", writer)])).unwrap();
+    let translator = block_on(
+        app.load("translator", translator)
+            .link(host.clone().provided()),
+    )
+    .unwrap();
+    let writer = block_on(app.load("writer", writer).link_component(&translator)).unwrap();
 
-    let error = block_on(app.call("writer", WRITER, "write-twice", vec![Val::from("blocked")]))
-        .unwrap_err();
+    let error =
+        block_on(writer.call(WRITER, "write-twice", vec![Val::from("blocked")])).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "decoration refused");
     assert_eq!(refusals.load(Ordering::Relaxed), 1);
@@ -947,18 +990,21 @@ fn refusal_in_a_routed_callee_stops_its_later_import() {
 
 #[test]
 fn cyclic_routed_calls_stop_at_the_depth_limit() {
-    let calls = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let cycle_back = CycleBack::default();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
         .max_call_depth(3)
-        .middleware(CountCalls(calls.clone()))
+        .middleware(RecordCalls(calls.clone()))
         .build()
         .unwrap();
-    let a = Component::from_bytes(cycle_a_component()).unwrap();
     let b = Component::from_bytes(cycle_b_component()).unwrap();
-    block_on(app.load_all([("a", a), ("b", b)])).unwrap();
+    let b = block_on(app.load("b", b).link(provided(CYCLE_A, cycle_back.clone()))).unwrap();
+    let a = Component::from_bytes(cycle_a_component()).unwrap();
+    let a = block_on(app.load("a", a).link_component(&b)).unwrap();
+    *cycle_back.0.lock().unwrap() = Some(a.get::<CycleA>().unwrap());
 
-    let error = block_on(app.call("a", CYCLE_A, "recurse", vec![Val::U32(0)])).unwrap_err();
+    let error = block_on(a.call(CYCLE_A, "recurse", vec![Val::U32(0)])).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(
         error
@@ -966,7 +1012,10 @@ fn cyclic_routed_calls_stop_at_the_depth_limit() {
             .ends_with("maximum call depth of 3 exceeded"),
         "{error}"
     );
-    assert_eq!(calls.load(Ordering::Relaxed), 4);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [CYCLE_A, CYCLE_B, CYCLE_A, CYCLE_A, CYCLE_B, CYCLE_A]
+    );
 }
 
 #[test]
@@ -979,13 +1028,13 @@ fn wasi_gate_can_await_on_a_current_thread_tokio_runtime() {
     let awaits = Arc::new(AtomicUsize::new(0));
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(AwaitTokioTimer(awaits.clone()))
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
@@ -993,11 +1042,13 @@ fn wasi_gate_can_await_on_a_current_thread_tokio_runtime() {
     let (sender, receiver) = mpsc::channel();
     let _worker = std::thread::spawn(move || {
         let result = runtime.block_on(async {
-            app.call("wasi", ENVIRONMENT, "current-directory", Vec::new())
+            component
+                .call(ENVIRONMENT, "current-directory", Vec::new())
                 .await?;
-            app.call("wasi", ENVIRONMENT, "start-timer", Vec::new())
+            component
+                .call(ENVIRONMENT, "start-timer", Vec::new())
                 .await?;
-            app.call("wasi", ENVIRONMENT, "wall-time", Vec::new()).await
+            component.call(ENVIRONMENT, "wall-time", Vec::new()).await
         });
         sender.send(result).unwrap();
     });
@@ -1018,17 +1069,17 @@ fn guest_thread_sleep_uses_a_gated_pollable() {
         .unwrap();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
 
-    let result = runtime.block_on(app.call("wasi", ENVIRONMENT, "sleep", Vec::new()));
+    let result = runtime.block_on(component.call(ENVIRONMENT, "sleep", Vec::new()));
     assert_eq!(result.unwrap(), []);
 }
 
@@ -1061,12 +1112,15 @@ fn middleware_can_await_a_timer_during_a_plain_import() {
     let host = FixtureHost::default();
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(host.provided())
         .middleware(AwaitTimer(waited.clone()))
         .build()
         .unwrap();
-    block_on(app.load("summarizer", Component::from_bytes(component()).unwrap())).unwrap();
-    let values = block_on(app.call("summarizer", SUMMARIZER, "echo", vec![sample_note()])).unwrap();
+    let summarizer = block_on(
+        app.load("summarizer", Component::from_bytes(component()).unwrap())
+            .link(host.provided()),
+    )
+    .unwrap();
+    let values = block_on(summarizer.call(SUMMARIZER, "echo", vec![sample_note()])).unwrap();
     assert_eq!(values, [sample_note()]);
     assert!(waited.load(Ordering::Acquire));
 }
