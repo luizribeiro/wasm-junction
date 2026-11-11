@@ -1,17 +1,20 @@
 //! Cleanup behavior for guest-owned host resources.
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
-use wasm_junction::__private::{Handle, ResourceTable};
-use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, Provided, Provider,
-    Resource, TrapCode, Val, Vals,
-};
-use wasm_junction_conformance::{RESOURCE_CLIENT, RESOURCE_HOST, resource_component};
+use wasm_junction::__private::Handle;
+use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, TrapCode, Val};
+use wasm_junction_conformance::{RESOURCE_CLIENT, resource_component};
 use wasm_junction_wasmtime::WasmtimeEngine;
+
+wasm_junction::bindgen!({
+    path: "../wasm-junction-conformance/resource-wit",
+    interfaces: ["example:resources/host@1.0.0"]
+});
 
 struct ThreadWake(std::thread::Thread);
 
@@ -43,30 +46,23 @@ fn block_on<F: Future>(future: F) -> F::Output {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct FailingDropHost(Arc<FailingDropState>);
 
+#[derive(Default)]
 struct FailingDropState {
-    sessions: ResourceTable<String>,
-    attempts: Arc<Mutex<Vec<DropAttempt>>>,
-    active: AtomicUsize,
+    sessions: Mutex<HashMap<u32, String>>,
+    next_id: AtomicU32,
+    attempts: Mutex<Vec<DropAttempt>>,
 }
 
-impl Default for FailingDropHost {
-    fn default() -> Self {
-        Self(Arc::new(FailingDropState {
-            sessions: ResourceTable::new(RESOURCE_HOST, "session"),
-            attempts: Arc::default(),
-            active: AtomicUsize::new(0),
-        }))
-    }
-}
+struct Session(u32);
 
 impl FailingDropHost {
     fn app(&self) -> App {
         let app = App::builder()
             .engine(WasmtimeEngine::new().unwrap())
-            .provide(Provided::new(RESOURCE_HOST, self.clone()))
+            .provide(host::provider(self.clone()))
             .build()
             .unwrap();
         let component = Component::from_bytes(resource_component()).unwrap();
@@ -75,62 +71,46 @@ impl FailingDropHost {
     }
 
     fn remove_failed_resource(&self) {
-        self.0
-            .sessions
-            .take(&Resource::owned(RESOURCE_HOST, "session", 0))
-            .unwrap();
-        self.0.active.fetch_sub(1, Ordering::Relaxed);
+        self.0.sessions.lock().unwrap().remove(&0).unwrap();
     }
 
     fn active_resources(&self) -> usize {
-        self.0.active.load(Ordering::Relaxed)
+        self.0.sessions.lock().unwrap().len()
     }
 }
 
-impl Provider for FailingDropHost {
-    fn call<'a>(
-        &'a self,
-        _context: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            match call.function.as_ref() {
-                "[constructor]session" => {
-                    let [Val::String(user)] = call.args.as_slice() else {
-                        return Err(CallError::trap("session constructor expects a user"));
-                    };
-                    let resource = self.0.sessions.insert(user.clone())?;
-                    self.0.active.fetch_add(1, Ordering::Relaxed);
-                    Ok(vec![Val::Resource(resource)])
-                }
-                "[method]session.profile" => {
-                    let [Val::Resource(session)] = call.args.as_slice() else {
-                        return Err(CallError::trap("session.profile expects a session"));
-                    };
-                    let user = self.0.sessions.with(session, Clone::clone)?;
-                    if user == "refuse" {
-                        return Err(CallError::refused("profile refused"));
-                    }
-                    Ok(vec![Val::from(format!("profile:{user}"))])
-                }
-                function => Err(CallError::unavailable(format!(
-                    "failing resource host has no `{function}` function"
-                ))),
-            }
-        })
+impl host::Host for FailingDropHost {
+    type File = ();
+    type Session = Session;
+
+    fn open_file(&self, _cx: &CallContext, _name: String) -> Result<(), CallError> {
+        Ok(())
     }
 
-    fn drop_resource(&self, cx: &CallContext, resource: Resource) -> Result<(), CallError> {
+    fn session_new(&self, _cx: &CallContext, user: String) -> Result<Session, CallError> {
+        let id = self.0.next_id.fetch_add(1, Ordering::Relaxed);
+        self.0.sessions.lock().unwrap().insert(id, user);
+        Ok(Session(id))
+    }
+
+    fn session_profile(&self, _cx: &CallContext, session: &Session) -> Result<String, CallError> {
+        let user = self.0.sessions.lock().unwrap()[&session.0].clone();
+        if user == "refuse" {
+            return Err(CallError::refused("profile refused"));
+        }
+        Ok(format!("profile:{user}"))
+    }
+
+    fn drop_session(&self, cx: &CallContext, session: Session) -> Result<(), CallError> {
         self.0.attempts.lock().unwrap().push(DropAttempt {
-            resource: resource.id(),
+            resource: session.0,
             caller: cx.caller().to_string(),
             marker: cx.extensions().get::<DropMarker>().map(|marker| marker.0),
         });
-        if resource.id() == 0 {
+        if session.0 == 0 {
             Err(CallError::trap("drop refused for session#0"))
         } else {
-            drop(self.0.sessions.take(&resource)?);
-            self.0.active.fetch_sub(1, Ordering::Relaxed);
+            self.0.sessions.lock().unwrap().remove(&session.0);
             Ok(())
         }
     }

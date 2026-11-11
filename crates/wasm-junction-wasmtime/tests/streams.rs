@@ -4,9 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, InputStream,
-    OutputStream, Provided, Provider, Resource, StreamHandle, Val, Vals,
+    OutputStream, Resource, StreamHandle, Val, Vals,
 };
 use wasm_junction_conformance::{
     PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ResourceHost, RetainHost, STREAM_PROBE, StreamHost,
@@ -474,7 +475,7 @@ fn later_invalid_resource_stream_item_cleans_earlier_items() {
             let host = InvalidResourceStreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(Provided::new(RESOURCE_HOST, host.clone()))
+                .provide(provided(RESOURCE_HOST, host.clone()))
                 .build()
                 .unwrap();
             app.load(
@@ -508,7 +509,7 @@ fn guest_resource_conversion_failure_aborts_the_host_stream() {
             let host = InvalidResourceStreamHost::default();
             let app = App::builder()
                 .engine(WasmtimeEngine::new().unwrap())
-                .provide(Provided::new(RESOURCE_HOST, host.clone()))
+                .provide(provided(RESOURCE_HOST, host.clone()))
                 .build()
                 .unwrap();
             app.load(

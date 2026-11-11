@@ -8,9 +8,10 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    Middleware, Next, Provided, Provider, Resource, TrapCode, Val, Vals,
+    Middleware, Next, Resource, TrapCode, Val, Vals,
 };
 #[cfg(feature = "wasi")]
 use wasm_junction::{Caller, LifecycleError, WasiSettings};
@@ -418,7 +419,7 @@ impl Provider for DuplicateResourceResults {
 fn duplicate_owned_resource_results_are_refused() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(Provided::new(RESOURCE_HOST, DuplicateResourceResults))
+        .provide(provided(RESOURCE_HOST, DuplicateResourceResults))
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
@@ -462,7 +463,7 @@ impl Provider for WrongResourceResult {
 fn provider_resource_results_match_the_import_signature() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(Provided::new(RESOURCE_HOST, WrongResourceResult))
+        .provide(provided(RESOURCE_HOST, WrongResourceResult))
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
