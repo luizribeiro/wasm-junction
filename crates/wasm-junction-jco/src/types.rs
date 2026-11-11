@@ -1,6 +1,12 @@
-use std::collections::BTreeMap;
+#![cfg_attr(
+    not(any(test, target_family = "wasm")),
+    allow(dead_code, unused_imports)
+)]
 
-use wasm_junction_core::ResourceOwnership;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use wasm_junction_core::{ResourceOwnership, Signature, ValType};
 use wit_component::{DecodedWasm, decode};
 use wit_parser::{
     Function, FunctionKind, Handle, Resolve, Type, TypeDefKind, TypeOwner, WorldItem,
@@ -116,13 +122,15 @@ pub(crate) struct FunctionType {
     pub(crate) result: Option<ValueType>,
 }
 
+type FunctionMap<T> = BTreeMap<String, BTreeMap<String, T>>;
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Signatures {
-    #[cfg(any(test, target_family = "wasm"))]
-    imports: BTreeMap<(String, String), FunctionType>,
-    #[cfg(any(test, target_family = "wasm"))]
+    imports: FunctionMap<FunctionType>,
     import_aliases: BTreeMap<String, Option<String>>,
-    exports: BTreeMap<(String, String), FunctionType>,
+    exports: FunctionMap<FunctionType>,
+    shared_imports: FunctionMap<Arc<Signature>>,
+    shared_exports: FunctionMap<Arc<Signature>>,
     #[cfg(any(test, target_family = "wasm"))]
     resources: Vec<ResourceDefinition>,
 }
@@ -134,11 +142,16 @@ impl Signatures {
         function: &str,
         signature: FunctionType,
     ) -> Self {
-        let imports = BTreeMap::from([((interface.to_owned(), function.to_owned()), signature)]);
+        let imports = BTreeMap::from([(
+            interface.to_owned(),
+            BTreeMap::from([(function.to_owned(), signature)]),
+        )]);
         Self {
             import_aliases: import_aliases(&imports),
             imports,
             exports: BTreeMap::new(),
+            shared_imports: BTreeMap::new(),
+            shared_exports: BTreeMap::new(),
             resources: Vec::new(),
         }
     }
@@ -149,27 +162,28 @@ impl Signatures {
         else {
             return Err("expected a WebAssembly component, found a WIT package".to_owned());
         };
-        #[cfg(any(test, target_family = "wasm"))]
         let imports = collect(&resolve, resolve.worlds[world].imports.iter());
+        let shared_imports = collect_shared(&resolve, resolve.worlds[world].imports.iter())?;
+        let shared_exports = collect_shared(&resolve, resolve.worlds[world].exports.iter())?;
         Ok(Self {
-            #[cfg(any(test, target_family = "wasm"))]
             import_aliases: import_aliases(&imports),
-            #[cfg(any(test, target_family = "wasm"))]
             imports,
             exports: collect(&resolve, resolve.worlds[world].exports.iter()),
+            shared_imports,
+            shared_exports,
             #[cfg(any(test, target_family = "wasm"))]
             resources: collect_resources(&resolve, resolve.worlds[world].imports.iter()),
         })
     }
 
-    #[cfg(any(test, target_family = "wasm"))]
     pub(crate) fn import(
         &self,
         interface: &str,
         function: &str,
     ) -> Result<(&str, &FunctionType), String> {
-        let key = (interface.to_owned(), function.to_owned());
-        if let Some(((resolved, _), signature)) = self.imports.get_key_value(&key) {
+        if let Some((resolved, functions)) = self.imports.get_key_value(interface)
+            && let Some(signature) = functions.get(function)
+        {
             return Ok((resolved, signature));
         }
         let Some(resolved) = self.import_aliases.get(interface) else {
@@ -181,14 +195,33 @@ impl Signatures {
             ));
         };
         self.imports
-            .get_key_value(&(resolved.clone(), function.to_owned()))
-            .map(|((resolved, _), signature)| (resolved.as_str(), signature))
+            .get_key_value(resolved)
+            .and_then(|(resolved, functions)| {
+                functions
+                    .get(function)
+                    .map(|signature| (resolved.as_str(), signature))
+            })
             .ok_or_else(|| format!("unknown component import `{interface}.{function}`"))
     }
 
     pub(crate) fn export(&self, interface: &str, function: &str) -> Option<&FunctionType> {
-        self.exports
-            .get(&(interface.to_owned(), function.to_owned()))
+        self.exports.get(interface)?.get(function)
+    }
+
+    pub(crate) fn import_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<Signature>> {
+        self.shared_imports.get(interface)?.get(function).cloned()
+    }
+
+    pub(crate) fn export_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<Signature>> {
+        self.shared_exports.get(interface)?.get(function).cloned()
     }
 
     #[cfg(target_family = "wasm")]
@@ -247,12 +280,9 @@ fn collect_resources<'a>(
     definitions
 }
 
-#[cfg(any(test, target_family = "wasm"))]
-fn import_aliases(
-    imports: &BTreeMap<(String, String), FunctionType>,
-) -> BTreeMap<String, Option<String>> {
+fn import_aliases(imports: &FunctionMap<FunctionType>) -> BTreeMap<String, Option<String>> {
     let mut aliases: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for interface in imports.keys().map(|(interface, _)| interface) {
+    for interface in imports.keys() {
         let Some((base, _)) = interface.split_once('@') else {
             continue;
         };
@@ -268,21 +298,170 @@ fn import_aliases(
     aliases
 }
 
-fn collect<'a>(
+fn collect_shared<'a>(
     resolve: &Resolve,
     items: impl Iterator<Item = (&'a wit_parser::WorldKey, &'a WorldItem)>,
-) -> BTreeMap<(String, String), FunctionType> {
-    let mut signatures = BTreeMap::new();
+) -> Result<FunctionMap<Arc<Signature>>, String> {
+    let mut signatures: FunctionMap<Arc<Signature>> = BTreeMap::new();
     for (key, item) in items {
         let WorldItem::Interface { id, .. } = item else {
             continue;
         };
         let interface = resolve.name_world_key(key);
         for (name, function) in &resolve.interfaces[*id].functions {
-            signatures.insert(
-                (interface.clone(), name.clone()),
-                function_type(resolve, function),
+            let params = function
+                .params
+                .iter()
+                .map(|param| {
+                    Ok((
+                        Arc::from(param.name.as_str()),
+                        shared_type(resolve, param.ty)?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let result = function
+                .result
+                .map(|ty| shared_type(resolve, ty))
+                .transpose()?;
+            signatures.entry(interface.clone()).or_default().insert(
+                name.clone(),
+                Arc::new(Signature::new(
+                    interface.as_str(),
+                    name.as_str(),
+                    function.kind.is_async(),
+                    params,
+                    result,
+                )),
             );
+        }
+    }
+    Ok(signatures)
+}
+
+fn shared_type(resolve: &Resolve, ty: Type) -> Result<ValType, String> {
+    Ok(match ty {
+        Type::Bool => ValType::Bool,
+        Type::S8 => ValType::S8,
+        Type::U8 => ValType::U8,
+        Type::S16 => ValType::S16,
+        Type::U16 => ValType::U16,
+        Type::S32 => ValType::S32,
+        Type::U32 => ValType::U32,
+        Type::S64 => ValType::S64,
+        Type::U64 => ValType::U64,
+        Type::F32 => ValType::F32,
+        Type::F64 => ValType::F64,
+        Type::Char => ValType::Char,
+        Type::String => ValType::String,
+        Type::ErrorContext => return Err("unsupported component value type `error-context`".into()),
+        Type::Id(id) => shared_type_kind(resolve, &resolve.types[id].kind)?,
+    })
+}
+
+fn shared_type_kind(resolve: &Resolve, kind: &TypeDefKind) -> Result<ValType, String> {
+    Ok(match kind {
+        TypeDefKind::Type(ty) => return shared_type(resolve, *ty),
+        TypeDefKind::List(ty) => ValType::List(Box::new(shared_type(resolve, *ty)?)),
+        TypeDefKind::Tuple(tuple) => ValType::Tuple(
+            tuple
+                .types
+                .iter()
+                .map(|ty| shared_type(resolve, *ty))
+                .collect::<Result<_, _>>()?,
+        ),
+        TypeDefKind::Record(record) => ValType::Record(
+            record
+                .fields
+                .iter()
+                .map(|field| {
+                    Ok((
+                        Arc::from(field.name.as_str()),
+                        shared_type(resolve, field.ty)?,
+                    ))
+                })
+                .collect::<Result<_, String>>()?,
+        ),
+        TypeDefKind::Variant(variant) => ValType::Variant(
+            variant
+                .cases
+                .iter()
+                .map(|case| {
+                    Ok((
+                        Arc::from(case.name.as_str()),
+                        case.ty.map(|ty| shared_type(resolve, ty)).transpose()?,
+                    ))
+                })
+                .collect::<Result<_, String>>()?,
+        ),
+        TypeDefKind::Enum(value) => ValType::Enum(
+            value
+                .cases
+                .iter()
+                .map(|case| Arc::from(case.name.as_str()))
+                .collect(),
+        ),
+        TypeDefKind::Flags(value) => ValType::Flags(
+            value
+                .flags
+                .iter()
+                .map(|flag| Arc::from(flag.name.as_str()))
+                .collect(),
+        ),
+        TypeDefKind::Option(ty) => ValType::Option(Box::new(shared_type(resolve, *ty)?)),
+        TypeDefKind::Result(result) => ValType::Result {
+            ok: result
+                .ok
+                .map(|ty| shared_type(resolve, ty).map(Box::new))
+                .transpose()?,
+            err: result
+                .err
+                .map(|ty| shared_type(resolve, ty).map(Box::new))
+                .transpose()?,
+        },
+        TypeDefKind::Handle(handle) => shared_resource_type(resolve, *handle)?,
+        TypeDefKind::Stream(item) => ValType::Stream(
+            item.map(|ty| shared_type(resolve, ty).map(Box::new))
+                .transpose()?,
+        ),
+        TypeDefKind::Future(item) => ValType::Future(
+            item.map(|ty| shared_type(resolve, ty).map(Box::new))
+                .transpose()?,
+        ),
+        kind => {
+            return Err(format!(
+                "unsupported component value type `{}`",
+                kind.as_str()
+            ));
+        }
+    })
+}
+
+fn shared_resource_type(resolve: &Resolve, handle: Handle) -> Result<ValType, String> {
+    let ValueType::Resource(resource) = resource_type(resolve, handle) else {
+        return Err("unsupported component value type `resource`".to_owned());
+    };
+    Ok(ValType::Resource {
+        interface: Arc::from(resource.interface),
+        name: Arc::from(resource.name),
+        ownership: resource.ownership,
+    })
+}
+
+fn collect<'a>(
+    resolve: &Resolve,
+    items: impl Iterator<Item = (&'a wit_parser::WorldKey, &'a WorldItem)>,
+) -> FunctionMap<FunctionType> {
+    let mut signatures: FunctionMap<FunctionType> = BTreeMap::new();
+    for (key, item) in items {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        let interface = resolve.name_world_key(key);
+        for (name, function) in &resolve.interfaces[*id].functions {
+            signatures
+                .entry(interface.clone())
+                .or_default()
+                .insert(name.clone(), function_type(resolve, function));
         }
     }
     signatures
@@ -424,6 +603,22 @@ pub(crate) fn js_name(name: &str) -> String {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
+    use wit_parser::ManglingAndAbi;
+
+    fn component_bytes(wit: &str, world_name: &str) -> Vec<u8> {
+        let mut resolve = Resolve::default();
+        let package = resolve.push_str("fixture.wit", wit).unwrap();
+        let world = resolve.select_world(&[package], Some(world_name)).unwrap();
+        let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32);
+        embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8).unwrap();
+        ComponentEncoder::default()
+            .module(&module)
+            .unwrap()
+            .validate(true)
+            .encode()
+            .unwrap()
+    }
 
     #[test]
     fn collects_every_plain_fixture_type() {
@@ -466,24 +661,32 @@ mod tests {
     fn refuses_an_ambiguous_unversioned_import_alias() {
         let imports = BTreeMap::from([
             (
-                ("example:notes/api@1.0.0".to_owned(), "read".to_owned()),
-                FunctionType {
-                    params: Vec::new(),
-                    result: None,
-                },
+                "example:notes/api@1.0.0".to_owned(),
+                BTreeMap::from([(
+                    "read".to_owned(),
+                    FunctionType {
+                        params: Vec::new(),
+                        result: None,
+                    },
+                )]),
             ),
             (
-                ("example:notes/api@2.0.0".to_owned(), "read".to_owned()),
-                FunctionType {
-                    params: Vec::new(),
-                    result: None,
-                },
+                "example:notes/api@2.0.0".to_owned(),
+                BTreeMap::from([(
+                    "read".to_owned(),
+                    FunctionType {
+                        params: Vec::new(),
+                        result: None,
+                    },
+                )]),
             ),
         ]);
         let signatures = Signatures {
             import_aliases: import_aliases(&imports),
             imports,
             exports: BTreeMap::new(),
+            shared_imports: BTreeMap::new(),
+            shared_exports: BTreeMap::new(),
             resources: Vec::new(),
         };
 
@@ -494,6 +697,30 @@ mod tests {
         );
         assert!(signatures.import("example:notes/api@1.0.0", "read").is_ok());
         assert!(signatures.import("example:notes/api@2.0.0", "read").is_ok());
+    }
+
+    #[test]
+    fn shared_record_keeps_a_nested_future_payload() {
+        let bytes = component_bytes(
+            "package example:nested@1.0.0;
+             interface notes {
+               record pending-note { title: string, body: future<string> }
+               inspect: func(note: pending-note) -> result<pending-note, string>;
+             }
+             world plugin { export notes; }",
+            "plugin",
+        );
+        let signatures = Signatures::from_component(&bytes).unwrap();
+        let signature = signatures
+            .export_signature("example:nested/notes@1.0.0", "inspect")
+            .unwrap();
+        let ValType::Record(fields) = &signature.params()[0].1 else {
+            panic!("inspect did not accept a record")
+        };
+        assert_eq!(
+            fields[1].1,
+            ValType::Future(Some(Box::new(ValType::String)))
+        );
     }
 
     #[test]

@@ -22,7 +22,6 @@ const VALUE_STREAM_INJECT: &str = "const { readFn, hostWriteEnd, readEnd } = gen
 const STREAM_LIFT: &str = "const rep = STREAMS.insert(stream);\n      stream.setRep(rep);";
 const VALUE_STREAM_LIFT: &str = "const rep = STREAMS.insert(stream);\n    stream.setRep(rep);";
 
-#[cfg(any(test, target_family = "wasm"))]
 mod types;
 #[cfg(target_family = "wasm")]
 mod values;
@@ -31,12 +30,10 @@ mod values;
 struct TranspiledComponent {
     source: String,
     modules: Vec<(String, Vec<u8>)>,
-    #[cfg(any(test, target_family = "wasm"))]
     signatures: types::Signatures,
 }
 
 fn transpile_component(bytes: &[u8]) -> Result<TranspiledComponent, EngineError> {
-    #[cfg(any(test, target_family = "wasm"))]
     let signatures = types::Signatures::from_component(bytes).map_err(|error| {
         EngineError::new(format!(
             "could not transpile WebAssembly component: {error}"
@@ -81,7 +78,6 @@ fn transpile_component(bytes: &[u8]) -> Result<TranspiledComponent, EngineError>
         .map(|source| TranspiledComponent {
             source,
             modules,
-            #[cfg(any(test, target_family = "wasm"))]
             signatures,
         })
         .ok_or_else(|| EngineError::new("jco did not generate a JavaScript module"))
@@ -323,6 +319,15 @@ mod tests {
             .unwrap();
         assert!(!signature.params.is_empty());
         assert!(signature.result.is_some());
+        let shared = output
+            .signatures
+            .export_signature(wasm_junction_conformance::SUMMARIZER, "echo")
+            .unwrap();
+        assert_eq!(shared.params()[0].0.as_ref(), "value");
+        assert!(matches!(
+            shared.params()[0].1,
+            wasm_junction_core::ValType::Record(_)
+        ));
         assert_eq!(types::ValueType::String.name(), "string");
     }
 

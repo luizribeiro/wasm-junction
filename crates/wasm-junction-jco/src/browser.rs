@@ -133,6 +133,22 @@ struct BrowserCompiled {
 }
 
 impl CompiledComponent for BrowserCompiled {
+    fn import_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<wasm_junction_core::Signature>> {
+        self.signatures.import_signature(interface, function)
+    }
+
+    fn export_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<wasm_junction_core::Signature>> {
+        self.signatures.export_signature(interface, function)
+    }
+
     #[cfg_attr(
         target_arch = "wasm32",
         allow(

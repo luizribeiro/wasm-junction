@@ -35,19 +35,33 @@ impl Engine for JcoEngine {
     ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
         let result = transpile_component(&bytes).map(|plan| {
             let _ = (&plan.source, &plan.modules);
-            #[cfg(test)]
-            let _ = &plan.signatures;
-            Arc::new(NativeCompiled { _plan: plan }) as Arc<dyn CompiledComponent>
+            Arc::new(NativeCompiled { plan }) as Arc<dyn CompiledComponent>
         });
         Box::pin(std::future::ready(result))
     }
 }
 
 struct NativeCompiled {
-    _plan: TranspiledComponent,
+    plan: TranspiledComponent,
 }
 
 impl CompiledComponent for NativeCompiled {
+    fn import_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<wasm_junction_core::Signature>> {
+        self.plan.signatures.import_signature(interface, function)
+    }
+
+    fn export_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<wasm_junction_core::Signature>> {
+        self.plan.signatures.export_signature(interface, function)
+    }
+
     fn call(
         &self,
         _imports: Arc<dyn ImportDispatcher>,
