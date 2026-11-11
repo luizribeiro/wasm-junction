@@ -6,10 +6,10 @@ use wasmtime_wasi::p3::bindings::filesystem::types::{
 };
 
 use super::{
-    CallError, CallErrorKind, ChannelDirection, DESCRIPTOR, Descriptor, FromVal, INTERFACE,
-    RealConcurrent, StoreContextMut, StoreData, Val, Vals, deferred, lift_future_plain,
+    CallError, CallErrorKind, ChannelDirection, DESCRIPTOR, Descriptor, INTERFACE, RealConcurrent,
+    StoreContextMut, StoreData, Val, Vals, deferred, lift_future_plain,
     lift_stream_with_direction_plain, lower_future_plain, lower_stream_handoff_plain,
-    resource_from_val, resource_to_val, scope_values, shape, trampoline,
+    resource_from_val, resource_to_val, scope_values, shape, trampoline, try_from_val,
 };
 use crate::streams::{lift_static_stream, lower_static_stream};
 use crate::wasi::gates::filesystem::gate::{add_context_for, validate_context_for};
@@ -43,7 +43,7 @@ pub(super) fn write_at_real(
 ) -> wasm_junction_core::BoxFuture<'_, Result<Vals, CallError>> {
     Box::pin(async move {
         let (descriptor, stream, mut args) = write_head(accessor, args)?;
-        let offset = u64::from_val(args.next().ok_or_else(|| shape("offset"))?)?;
+        let offset = try_from_val(args.next().ok_or_else(|| shape("offset"))?)?;
         accessor.with(|mut access| {
             let mut store = access.as_context_mut();
             let stream = lower_stream_handoff_plain(&mut store, stream)
@@ -89,7 +89,7 @@ fn read_body(store: &mut StoreContextMut<'_, StoreData>, args: Vals) -> Result<V
     validate_context(&args, store.data_mut())?;
     let mut args = args.into_iter();
     let descriptor = decode_descriptor(args.next().ok_or_else(|| shape(DESCRIPTOR))?)?;
-    let offset = u64::from_val(args.next().ok_or_else(|| shape("offset"))?)?;
+    let offset = try_from_val(args.next().ok_or_else(|| shape("offset"))?)?;
     let filesystem = Access::<StoreData, WasiFilesystem>::new(
         store.as_context_mut(),
         WasiFilesystemView::filesystem,

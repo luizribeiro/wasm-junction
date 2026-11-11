@@ -4,10 +4,10 @@ use wasmtime_wasi::filesystem::WasiFilesystemView;
 use wasmtime_wasi::p3::bindings::filesystem::{preopens, types};
 
 use super::{
-    CallError, DESCRIPTOR, Descriptor, EngineEvent, FromVal, INTERFACE, JunctionResource,
-    PREOPENS_INTERFACE, Real, RealConcurrent, StoreData, ToVal, Val, finish_unit,
-    resource_from_val, resource_to_val, scope_values, shape, trampoline, validate_owned_resource,
-    views,
+    CallError, DESCRIPTOR, Descriptor, EngineEvent, INTERFACE, JunctionResource,
+    PREOPENS_INTERFACE, Real, RealConcurrent, StoreData, Val, finish_unit, into_val,
+    resource_from_val, resource_to_val, scope_values, shape, trampoline, try_from_val,
+    validate_owned_resource, views,
 };
 
 fn encode_directories(directories: &[(Resource<Descriptor>, String)]) -> Val {
@@ -17,7 +17,7 @@ fn encode_directories(directories: &[(Resource<Descriptor>, String)]) -> Val {
             .map(|(descriptor, path)| {
                 Val::Tuple(vec![
                     resource_to_val(descriptor, INTERFACE, DESCRIPTOR),
-                    path.clone().to_val(),
+                    into_val(path.clone()),
                 ])
             })
             .collect(),
@@ -37,7 +37,7 @@ fn decode_directories(value: Val) -> Result<Vec<(Resource<Descriptor>, String)>,
             let [descriptor, path] = <[Val; 2]>::try_from(pair).map_err(|_| shape("preopen"))?;
             Ok((
                 resource_from_val(descriptor, INTERFACE, DESCRIPTOR)?,
-                String::from_val(path)?,
+                try_from_val(path)?,
             ))
         })
         .collect()
