@@ -45,6 +45,55 @@
 //! app.link("consumer", "example:translate/translator@1.0.0", "provider")?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let _ = app.get::<()>("component");
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let _ = app.has::<()>("component");
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let _ = app.call("component", "example:api/service@1.0.0", "run", Vec::new());
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let component = wasm_junction::Component::from_bytes(Vec::new())?;
+//! let _ = app.reload("component", component);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let _ = app.unload("component");
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let component = wasm_junction::Component::from_bytes(Vec::new())?;
+//! let _ = app.reload_force("component", component);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let _ = app.unload_force("component");
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let _ = wasm_junction::LifecycleError::UnknownComponent("component".into());
+//! let _ = wasm_junction::LookupError::UnknownComponent("component".into());
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

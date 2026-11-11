@@ -1015,9 +1015,8 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
 
     let file =
         one_resource(&call_resource_host(&app, "open-file", vec![Val::from("notes.txt")]).await);
-    let error = app
+    let error = component
         .call(
-            "resource-client",
             RESOURCE_CLIENT,
             "round-trip",
             vec![Val::Resource(file.clone())],

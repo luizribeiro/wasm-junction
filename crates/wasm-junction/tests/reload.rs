@@ -592,9 +592,10 @@ fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
 #[test]
 fn reload_all_rejects_duplicate_targets() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load("greeter", component())).unwrap();
+    let greeter = block_on(app.load("greeter", component())).unwrap();
     let error =
-        block_on(app.reload_all([("greeter", component()), ("greeter", component())])).unwrap_err();
+        block_on(app.reload_all([greeter.reload(component()), greeter.reload(component())]))
+            .unwrap_err();
 
     assert_eq!(error, LifecycleError::DuplicateTarget("greeter".to_owned()));
     assert_eq!(
@@ -623,25 +624,18 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
         .engine(FailingEngine::after(3))
         .build()
         .unwrap();
-    block_on(app.load("first", component())).unwrap();
-    block_on(app.load("second", component())).unwrap();
+    let first = block_on(app.load("first", component())).unwrap();
+    let second = block_on(app.load("second", component())).unwrap();
+
+    let marker = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
 
     assert!(matches!(
-        block_on(app.reload_all([
-            (
-                "first",
-                Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-            ),
-            (
-                "second",
-                Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-            ),
-        ])),
+        block_on(app.reload_all([first.reload(marker()), second.reload(marker())])),
         Err(LifecycleError::Compile(error)) if error.to_string() == "invalid adapter"
     ));
-    for name in ["first", "second"] {
-        assert!(app.has::<BatchExport<false>>(name));
-        assert!(!app.has::<BatchExport<true>>(name));
+    for component in [first, second] {
+        assert!(component.get::<BatchExport<false>>().is_ok());
+        assert!(component.get::<BatchExport<true>>().is_err());
     }
 }
 
@@ -683,21 +677,16 @@ fn pending_compilation_does_not_lock_out_old_generation_calls() {
         .engine(GatedCompileEngine(state.clone()))
         .build()
         .unwrap();
-    block_on(app.load("service", component())).unwrap();
+    let service = block_on(app.load("service", component())).unwrap();
 
-    let reloader = app.clone();
-    let reload = std::thread::spawn(move || block_on(reloader.reload("service", component())));
+    let reloader = service.clone();
+    let reload = std::thread::spawn(move || block_on(reloader.reload(component())));
     state.wait_until_compiling();
-    let caller = app.clone();
+    let caller = service.clone();
     let (sent, received) = std::sync::mpsc::channel();
     let call = std::thread::spawn(move || {
-        sent.send(block_on(caller.call(
-            "service",
-            TRANSLATOR,
-            "translate",
-            Vec::new(),
-        )))
-        .unwrap();
+        sent.send(block_on(caller.call(TRANSLATOR, "translate", Vec::new())))
+            .unwrap();
     });
     let while_compiling = received.recv_timeout(Duration::from_secs(2));
     state.release();
@@ -713,20 +702,19 @@ fn concurrent_reloads_leave_one_complete_generation() {
         .engine(ConcurrentCompileEngine::default())
         .build()
         .unwrap();
-    block_on(app.load("service", component())).unwrap();
-    let first = app.clone();
-    let first = std::thread::spawn(move || block_on(first.reload("service", component())));
-    let second = app.clone();
+    let service = block_on(app.load("service", component())).unwrap();
+    let first = service.clone();
+    let first = std::thread::spawn(move || block_on(first.reload(component())));
+    let second = service.clone();
     let second = std::thread::spawn(move || {
-        block_on(second.reload(
-            "service",
-            Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-        ))
+        block_on(
+            second.reload(Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap()),
+        )
     });
 
     first.join().unwrap().unwrap();
     second.join().unwrap().unwrap();
-    let translator = app.has::<Export<false>>("service");
-    let marker = app.has::<Export<true>>("service");
+    let translator = service.get::<Export<false>>().is_ok();
+    let marker = service.get::<Export<true>>().is_ok();
     assert_ne!(translator, marker);
 }

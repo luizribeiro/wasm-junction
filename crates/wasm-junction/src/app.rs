@@ -500,26 +500,6 @@ impl App {
         Ok(claimed.additions)
     }
 
-    /// Returns a generated handle for one component interface.
-    ///
-    /// # Errors
-    ///
-    /// - [`LookupError::UnknownComponent`] when `name` is not loaded.
-    /// - [`LookupError::MissingExport`] when the component does not export `I`.
-    pub fn get<I: InterfaceHandle>(&self, name: &str) -> Result<I, LookupError> {
-        let components = self.lock_components();
-        let component = components
-            .get(name)
-            .ok_or_else(|| LookupError::UnknownComponent(name.to_owned()))?;
-        if !component.exports_interface(I::INTERFACE) {
-            return Err(LookupError::MissingExport {
-                component: name.to_owned(),
-                interface: I::INTERFACE.to_owned(),
-            });
-        }
-        Ok(I::from_app(self.clone(), component.name.clone()))
-    }
-
     /// Returns generated handles for every component exporting `I`.
     #[must_use]
     pub fn all<I: InterfaceHandle>(&self) -> Vec<(Loaded, I)> {
@@ -537,14 +517,6 @@ impl App {
                 )
             })
             .collect()
-    }
-
-    /// Reports whether a named component exports `I`.
-    #[must_use]
-    pub fn has<I: InterfaceHandle>(&self, name: &str) -> bool {
-        self.lock_components()
-            .get(name)
-            .is_some_and(|component| component.exports_interface(I::INTERFACE))
     }
 
     fn relink_loaded(
@@ -664,30 +636,6 @@ impl App {
             interfaces,
         });
         Ok(())
-    }
-
-    /// Calls an exported function through the application dispatcher.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CallError`] if the component or export is unavailable, middleware refuses the call,
-    /// or the engine reports a failure.
-    pub async fn call(
-        &self,
-        component: &str,
-        interface: &str,
-        function: impl Into<Arc<str>>,
-        args: Vals,
-    ) -> Result<Vals, CallError> {
-        self.call_with_context(
-            component,
-            None,
-            interface,
-            function.into(),
-            args,
-            InvocationContext::default(),
-        )
-        .await
     }
 
     #[cfg_attr(
@@ -1707,11 +1655,9 @@ pub enum LifecycleError {
         /// The target component that could not serve an import.
         component: String,
     },
-    /// No component is loaded under the requested name.
-    UnknownComponent(String),
     /// Another component is already loaded under this name.
     DuplicateName(String),
-    /// The same component name appeared more than once in a reload batch.
+    /// The same component appeared more than once in a reload batch.
     DuplicateTarget(String),
     /// Exported interfaces define resources, which cannot yet be routed between components.
     ResourceExports(Vec<String>),
@@ -1751,7 +1697,6 @@ impl Display for LifecycleError {
                 formatter,
                 "component `{component}` exports none of the consumer's imports"
             ),
-            Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
             Self::DuplicateName(name) => write!(formatter, "component `{name}` is already loaded"),
             Self::DuplicateTarget(name) => write!(
                 formatter,
@@ -1795,7 +1740,6 @@ impl Error for LifecycleError {
             | Self::ForeignApp { .. }
             | Self::SelfLink
             | Self::NoMatchingImports { .. }
-            | Self::UnknownComponent(_)
             | Self::DuplicateName(_)
             | Self::DuplicateTarget(_)
             | Self::ResourceExports(_)
@@ -1819,8 +1763,6 @@ fn sorted_resource_exports(mut interfaces: Vec<String>) -> Vec<String> {
 pub enum LookupError {
     /// The component identity named by a [`Loaded`] handle was unloaded.
     Unloaded,
-    /// No component is loaded under this name.
-    UnknownComponent(String),
     /// The named component does not export the requested interface.
     MissingExport {
         /// The application component name.
@@ -1839,7 +1781,6 @@ impl Display for LookupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unloaded => formatter.write_str("component was unloaded"),
-            Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
             Self::MissingExport {
                 component,
                 interface,

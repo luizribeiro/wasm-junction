@@ -102,23 +102,34 @@ fn writer_component(_name: &str) -> Component {
 }
 
 #[derive(Clone)]
-struct Summaries {
-    app: App,
-    component: Arc<str>,
+struct Summaries(wasm_junction::__private::Handle);
+
+struct TranslatorExport;
+
+impl InterfaceHandle for TranslatorExport {
+    const INTERFACE: &'static str = "example:translate/translator@0.1.0";
+
+    fn from_app(_app: App, _component: Arc<str>) -> Self {
+        Self
+    }
 }
 
 impl InterfaceHandle for Summaries {
     const INTERFACE: &'static str = SUMMARIES;
 
     fn from_app(app: App, component: Arc<str>) -> Self {
-        Self { app, component }
+        Self(wasm_junction::__private::Handle::new(
+            app,
+            component,
+            Self::INTERFACE,
+        ))
     }
 }
 
 impl Summaries {
     async fn summarize(&self, note: &str) -> Result<Vals, CallError> {
-        self.app
-            .call(&self.component, SUMMARIES, "summarize", vec![note.into()])
+        self.0
+            .call(Self::INTERFACE, "summarize", vec![note.into()])
             .await
     }
 }
@@ -959,14 +970,7 @@ fn load_all_inserts_nothing_when_validation_fails() {
         block_on(app.load_all([("translator", translator), ("writer", component("writer")),]))
             .is_err()
     );
-    let error = block_on(app.call(
-        "translator",
-        "example:translate/translator@0.1.7",
-        "translate",
-        vec!["hello".into()],
-    ))
-    .unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(app.all::<TranslatorExport>().is_empty());
 }
 
 #[test]
@@ -1005,16 +1009,7 @@ fn load_all_inserts_nothing_when_a_later_compile_fails() {
         std::error::Error::source(&error).map(ToString::to_string),
         Some("invalid adapter".to_owned())
     );
-    for name in ["first", "second"] {
-        let error = block_on(app.call(
-            name,
-            "example:translate/translator@0.1.7",
-            "translate",
-            vec!["hello".into()],
-        ))
-        .unwrap_err();
-        assert_eq!(error.kind(), CallErrorKind::Unavailable);
-    }
+    assert!(app.all::<TranslatorExport>().is_empty());
 }
 
 #[test]
@@ -1259,15 +1254,6 @@ fn raw_calls_accept_function_names_built_at_runtime() {
         block_on(loaded.call(SUMMARIES, function, vec!["daily".into()])).unwrap(),
         [wasm_junction::Val::from("contents of daily")]
     );
-}
-
-#[test]
-fn calls_report_unavailable_components() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    let error = block_on(app.call("missing", SUMMARIES, "summarize", Vec::new())).unwrap_err();
-
-    assert_eq!(error.kind(), CallErrorKind::Unavailable);
-    assert_eq!(error.to_string(), "component `missing` is not loaded");
 }
 
 #[test]

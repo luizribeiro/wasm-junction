@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use super::{
     App, ClaimedLinks, ComponentLink, Generation, LifecycleError, LinkTable, LinkedImports,
-    LoadedComponent, interfaces_compatible, linked_imports, linked_providers, lock_or_recover,
-    sorted_resource_exports, validate_linked_imports,
+    LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
+    lock_or_recover, sorted_resource_exports, validate_linked_imports,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -16,7 +16,8 @@ struct PendingReload {
     exports: Vec<String>,
     links: LinkTable,
     component_links: Vec<super::Loaded>,
-    identity: Option<Arc<()>>,
+    identity: Arc<()>,
+    force: bool,
 }
 
 struct ReloadLinks {
@@ -26,52 +27,24 @@ struct ReloadLinks {
 }
 
 impl App {
-    /// Removes a component when no component or live handle depends on it.
-    ///
-    /// Calls already in progress finish on the removed generation.
-    ///
-    /// # Errors
-    ///
-    /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
-    /// - [`LifecycleError::InUse`] when another component or live handle still uses an export.
-    pub async fn unload(&self, name: &str) -> Result<(), LifecycleError> {
-        // Keep the public lifecycle API async even though generation retirement is immediate.
-        std::future::ready(self.unload_inner(name, None, false)).await
-    }
-
-    /// Removes a component even when components or live handles depend on it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LifecycleError::UnknownComponent`] when `name` is not loaded.
-    pub async fn unload_force(&self, name: &str) -> Result<(), LifecycleError> {
-        // Keep the public lifecycle API async even though generation retirement is immediate.
-        std::future::ready(self.unload_inner(name, None, true)).await
-    }
-
     pub(super) async fn unload_loaded(
         &self,
         name: &str,
         identity: &Arc<()>,
         force: bool,
     ) -> Result<(), LifecycleError> {
-        std::future::ready(self.unload_inner(name, Some(identity), force)).await
+        std::future::ready(self.unload_inner(name, identity, force)).await
     }
 
     fn unload_inner(
         &self,
         name: &str,
-        identity: Option<&Arc<()>>,
+        identity: &Arc<()>,
         force: bool,
     ) -> Result<(), LifecycleError> {
         let mut components = self.lock_components();
-        let Some(component) = components.get(name) else {
-            return Err(identity.map_or_else(
-                || LifecycleError::UnknownComponent(name.to_owned()),
-                |_| LifecycleError::Unloaded,
-            ));
-        };
-        if identity.is_some_and(|identity| !Arc::ptr_eq(identity, &component.identity)) {
+        let component = components.get(name).ok_or(LifecycleError::Unloaded)?;
+        if !Arc::ptr_eq(identity, &component.identity) {
             return Err(LifecycleError::Unloaded);
         }
         if !force {
@@ -85,9 +58,7 @@ impl App {
                 });
             }
         }
-        let removed = components
-            .remove(name)
-            .ok_or_else(|| LifecycleError::UnknownComponent(name.to_owned()))?;
+        let removed = components.remove(name).ok_or(LifecycleError::Unloaded)?;
         lock_or_recover(&self.0.unloaded)
             .insert(name.to_owned(), removed.generation.exports.clone());
         lock_or_recover(&self.0.settings).remove(name);
@@ -96,24 +67,6 @@ impl App {
             component: Arc::from(name),
         });
         Ok(())
-    }
-
-    /// Compiles and atomically replaces a loaded component generation.
-    ///
-    /// Calls already in progress finish on the generation they started on. New calls and existing
-    /// typed handles use the replacement. Explicit links remain when the replacement still imports
-    /// a compatible interface; links for removed imports are discarded.
-    ///
-    /// # Errors
-    ///
-    /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
-    /// - [`LifecycleError::MissingImports`] when a replacement import has no provider.
-    /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
-    /// - [`LifecycleError::InUse`] when another component or live handle still uses an export the
-    ///   replacement would remove.
-    /// - [`LifecycleError::Compile`] when the engine cannot compile the replacement.
-    pub async fn reload(&self, name: &str, component: Component) -> Result<(), LifecycleError> {
-        self.reload_inner(name, component, false).await
     }
 
     /// Replaces several loaded components as one atomic operation.
@@ -126,57 +79,33 @@ impl App {
     ///
     /// No component is changed when this method returns an error.
     ///
-    /// - [`LifecycleError::UnknownComponent`] when a target is not loaded.
-    /// - [`LifecycleError::DuplicateTarget`] when a target name is repeated in the batch.
+    /// - [`LifecycleError::Unloaded`] when a target was unloaded.
+    /// - [`LifecycleError::ForeignApp`] when a target belongs to another application.
+    /// - [`LifecycleError::DuplicateTarget`] when a target appears more than once in the batch.
     /// - [`LifecycleError::MissingImports`] when a replacement import has no provider after
     ///   considering the complete batch.
     /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
     /// - [`LifecycleError::InUse`] when another component or live handle still uses an export a
     ///   replacement would remove.
     /// - [`LifecycleError::Compile`] when the engine cannot compile a replacement.
-    pub async fn reload_all<N>(
+    pub async fn reload_all(
         &self,
-        components: impl IntoIterator<Item = (N, Component)>,
-    ) -> Result<(), LifecycleError>
-    where
-        N: Into<String>,
-    {
-        let mut names = HashSet::new();
+        reloads: impl IntoIterator<Item = Reload>,
+    ) -> Result<(), LifecycleError> {
+        let mut targets = HashSet::new();
         let mut pending = Vec::new();
-        for (name, component) in components {
-            let name = name.into();
-            if !names.insert(name.clone()) {
-                return Err(LifecycleError::DuplicateTarget(name));
+        for reload in reloads {
+            if !Arc::ptr_eq(&self.0, &reload.app.0) {
+                return Err(LifecycleError::ForeignApp {
+                    component: reload.name.to_string(),
+                });
             }
-            pending.push(pending_reload(name, component)?);
+            if !targets.insert(Arc::as_ptr(&reload.identity)) {
+                return Err(LifecycleError::DuplicateTarget(reload.name.to_string()));
+            }
+            pending.push(self.pending_reload(reload)?);
         }
-        self.reload_pending(pending, false).await
-    }
-
-    /// Replaces a loaded component even when the change breaks its dependents.
-    ///
-    /// # Errors
-    ///
-    /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
-    /// - [`LifecycleError::MissingImports`] when a replacement import has no provider.
-    /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
-    /// - [`LifecycleError::Compile`] when the engine cannot compile the replacement.
-    pub async fn reload_force(
-        &self,
-        name: &str,
-        component: Component,
-    ) -> Result<(), LifecycleError> {
-        self.reload_inner(name, component, true).await
-    }
-
-    async fn reload_inner(
-        &self,
-        name: &str,
-        component: Component,
-        force: bool,
-    ) -> Result<(), LifecycleError> {
-        let pending = vec![pending_reload(name.to_owned(), component)?];
-        self.reload_pending(pending, force).await
+        self.reload_pending(pending).await
     }
 
     pub(super) async fn reload_loaded(
@@ -188,11 +117,29 @@ impl App {
         component_links: Vec<super::Loaded>,
         force: bool,
     ) -> Result<(), LifecycleError> {
-        let mut pending = pending_reload(name, component)?;
-        pending.links = linked_providers(links, &*self.0.engine, &pending.imports)?;
-        pending.component_links = component_links;
-        pending.identity = Some(identity);
-        self.reload_pending(vec![pending], force).await
+        let reload = Reload {
+            app: self.clone(),
+            name: Arc::from(name),
+            identity,
+            component,
+            links,
+            component_links,
+            force,
+        };
+        let pending = self.pending_reload(reload)?;
+        self.reload_pending(vec![pending]).await
+    }
+
+    fn pending_reload(&self, reload: Reload) -> Result<PendingReload, LifecycleError> {
+        let mut pending = pending_reload(
+            reload.name.to_string(),
+            reload.component,
+            reload.identity,
+            reload.force,
+        )?;
+        pending.links = linked_providers(reload.links, &*self.0.engine, &pending.imports)?;
+        pending.component_links = reload.component_links;
+        Ok(pending)
     }
 
     #[cfg_attr(
@@ -202,12 +149,8 @@ impl App {
             reason = "reloaded generations use Arc so in-flight calls can retain them on every engine"
         )
     )]
-    async fn reload_pending(
-        &self,
-        pending: Vec<PendingReload>,
-        force: bool,
-    ) -> Result<(), LifecycleError> {
-        self.validate_reloads(&pending, force, &self.lock_components())?;
+    async fn reload_pending(&self, pending: Vec<PendingReload>) -> Result<(), LifecycleError> {
+        self.validate_reloads(&pending, &self.lock_components())?;
         let mut compiled = Vec::with_capacity(pending.len());
         for replacement in &pending {
             compiled.push(
@@ -219,16 +162,16 @@ impl App {
             );
         }
         let mut components = self.lock_components();
-        self.validate_reloads(&pending, force, &components)?;
+        self.validate_reloads(&pending, &components)?;
         let mut events = Vec::with_capacity(pending.len());
         for (replacement, compiled) in pending.into_iter().zip(compiled) {
             let loaded = components
                 .get(&replacement.name)
-                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+                .ok_or(LifecycleError::Unloaded)?;
             let links = self.reload_links(&replacement, loaded, &components)?;
             let loaded = components
                 .get_mut(&replacement.name)
-                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+                .ok_or(LifecycleError::Unloaded)?;
             loaded.provider_links = links.providers;
             loaded.component_links = links.components;
             loaded.links = links.legacy;
@@ -260,36 +203,28 @@ impl App {
     fn validate_reloads(
         &self,
         pending: &[PendingReload],
-        force: bool,
         components: &std::collections::BTreeMap<String, LoadedComponent>,
     ) -> Result<(), LifecycleError> {
         let handles = lock_or_recover(&self.0.handle_counts);
         let mut links_by_component = linked_imports(components);
         for replacement in pending {
-            let loaded = components.get(&replacement.name).ok_or_else(|| {
-                replacement.identity.as_ref().map_or_else(
-                    || LifecycleError::UnknownComponent(replacement.name.clone()),
-                    |_| LifecycleError::Unloaded,
-                )
-            })?;
-            if replacement
-                .identity
-                .as_ref()
-                .is_some_and(|identity| !Arc::ptr_eq(identity, &loaded.identity))
-            {
+            let loaded = components
+                .get(&replacement.name)
+                .ok_or(LifecycleError::Unloaded)?;
+            if !Arc::ptr_eq(&replacement.identity, &loaded.identity) {
                 return Err(LifecycleError::Unloaded);
             }
             let next = links_by_component
                 .get_mut(&replacement.name)
-                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+                .ok_or(LifecycleError::Unloaded)?;
             let links = self.reload_links(replacement, loaded, components)?;
             next.links = links.legacy;
             next.provider_links = links.providers;
             next.component_links = links.components;
             next.imports.clone_from(&replacement.imports);
         }
-        if !force {
-            for replacement in pending {
+        for replacement in pending {
+            if !replacement.force {
                 let dependents = breaking_dependents(
                     components,
                     &links_by_component,
@@ -308,7 +243,7 @@ impl App {
         for replacement in pending {
             let links = links_by_component
                 .get(&replacement.name)
-                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+                .ok_or(LifecycleError::Unloaded)?;
             validate_linked_imports(
                 &links.imports,
                 &links.links,
@@ -354,7 +289,12 @@ impl App {
     }
 }
 
-fn pending_reload(name: String, component: Component) -> Result<PendingReload, LifecycleError> {
+fn pending_reload(
+    name: String,
+    component: Component,
+    identity: Arc<()>,
+    force: bool,
+) -> Result<PendingReload, LifecycleError> {
     let ComponentParts {
         bytes,
         imports,
@@ -373,7 +313,8 @@ fn pending_reload(name: String, component: Component) -> Result<PendingReload, L
         exports,
         links: LinkTable::default(),
         component_links: Vec::new(),
-        identity: None,
+        identity,
+        force,
     })
 }
 
