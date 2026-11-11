@@ -11,6 +11,9 @@ The host then returns a `stream<string>` of public and private tickets. The same
 the two visible subjects. Strings are used because Wasmtime cannot carry named record types in
 application streams yet.
 
+The support provider is linked at the component's load site, so the host interface available to
+the component is explicit alongside the component itself.
+
 Run it from the repository root:
 
 ```sh

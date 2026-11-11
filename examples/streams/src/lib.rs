@@ -55,14 +55,13 @@ impl support::Host for Support {
 /// Returns an error when the application cannot be built, loaded, or called.
 pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), Box<dyn Error>> {
     let support = Arc::new(Support::default());
-    let app = App::builder()
-        .provide(support::provider(support.clone()))
-        .middleware(ProtectTickets)
-        .build()?;
-    app.load("support-plugin", Component::from_bytes(COMPONENT)?)
+    let app = App::builder().middleware(ProtectTickets).build()?;
+    let loaded = app
+        .load("support-plugin", Component::from_bytes(COMPONENT)?)
+        .link(support::provider(support.clone()))
         .await?;
 
-    let summary = app.get::<runner::Runner>("support-plugin")?.run().await?;
+    let summary = loaded.get::<runner::Runner>()?.run().await?;
     for line in support.transcript().lines() {
         write(format!("host stored: {line}"));
     }
