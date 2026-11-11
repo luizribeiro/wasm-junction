@@ -58,17 +58,17 @@ fn app(provider: WasiProvider) -> (Loaded, tokio::runtime::Runtime) {
 
 struct ObserveFilesystem {
     refuse_open: bool,
-    seen: Arc<Mutex<Vec<(String, Vals)>>>,
+    seen: Arc<Mutex<Vec<ObservedCall>>>,
+}
+
+struct ObservedCall {
+    function: String,
+    args: Vals,
+    signature: wasm_junction::Signature,
 }
 
 impl Middleware for ObserveFilesystem {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "[method]descriptor.open-at" {
-            assert_eq!(call.signature().interface(), "wasi:filesystem/types@0.2.12");
-            assert!(call.signature().params().iter().any(|(name, ty)| {
-                name.as_ref() == "path" && *ty == wasm_junction::ValType::String
-            }));
-        }
         if call.interface.as_ref() == "wasi:filesystem/types@0.2.12"
             && matches!(
                 call.function.as_ref(),
@@ -79,10 +79,11 @@ impl Middleware for ObserveFilesystem {
                     | "[method]directory-entry-stream.read-directory-entry"
             )
         {
-            self.seen
-                .lock()
-                .unwrap()
-                .push((call.function.to_string(), call.args.clone()));
+            self.seen.lock().unwrap().push(ObservedCall {
+                function: call.function.to_string(),
+                args: call.args.clone(),
+                signature: call.signature().clone(),
+            });
         }
         if self.refuse_open && call.function.as_ref() == "[method]descriptor.open-at" {
             Err(CallError::refused("filesystem policy denied open"))
@@ -94,7 +95,7 @@ impl Middleware for ObserveFilesystem {
 
 fn observed_app(
     refuse_open: bool,
-    seen: Arc<Mutex<Vec<(String, Vals)>>>,
+    seen: Arc<Mutex<Vec<ObservedCall>>>,
     provider: WasiProvider,
 ) -> (Loaded, tokio::runtime::Runtime) {
     let app = App::builder()
@@ -313,20 +314,27 @@ fn descriptor_calls_carry_guest_paths_in_descriptor_order() {
         .unwrap();
 
     let seen = seen.lock().unwrap();
-    let (_, args) = seen
+    let open = seen
         .iter()
-        .find(|(name, _)| name == "[method]descriptor.open-at")
+        .find(|call| call.function == "[method]descriptor.open-at")
         .unwrap();
-    assert_eq!(args.last(), Some(&Val::from("/data")));
-    assert!(seen.iter().any(|(name, args)| {
-        name == "[method]descriptor.stat" && args.last() == Some(&Val::from("/data"))
+    assert_eq!(open.signature.interface(), "wasi:filesystem/types@0.2.12");
+    assert!(
+        open.signature
+            .params()
+            .iter()
+            .any(|(name, ty)| { name.as_ref() == "path" && *ty == wasm_junction::ValType::String })
+    );
+    assert_eq!(open.args.last(), Some(&Val::from("/data")));
+    assert!(seen.iter().any(|call| {
+        call.function == "[method]descriptor.stat" && call.args.last() == Some(&Val::from("/data"))
     }));
-    let (_, args) = seen
+    let link = seen
         .iter()
-        .find(|(name, _)| name == "[method]descriptor.link-at")
+        .find(|call| call.function == "[method]descriptor.link-at")
         .unwrap();
     assert_eq!(
-        args[args.len() - 2..],
+        link.args[link.args.len() - 2..],
         [Val::from("/data"), Val::from("/peer")]
     );
 }
@@ -351,10 +359,11 @@ fn derived_descriptors_carry_their_lexical_guest_paths() {
     let seen = seen.lock().unwrap();
     let open_context = |path: &str| {
         seen.iter()
-            .find(|(function, args)| {
-                function == "[method]descriptor.open-at" && args.get(2) == Some(&Val::from(path))
+            .find(|call| {
+                call.function == "[method]descriptor.open-at"
+                    && call.args.get(2) == Some(&Val::from(path))
             })
-            .and_then(|(_, args)| args.last())
+            .and_then(|call| call.args.last())
     };
     assert_eq!(open_context("private"), Some(&Val::from("/data")));
     assert_eq!(
@@ -370,8 +379,8 @@ fn derived_descriptors_carry_their_lexical_guest_paths() {
         "[method]descriptor.read-directory",
         "[method]directory-entry-stream.read-directory-entry",
     ] {
-        assert!(seen.iter().any(|(name, args)| {
-            name == function && args.last() == Some(&Val::from("/data/private"))
+        assert!(seen.iter().any(|call| {
+            call.function == function && call.args.last() == Some(&Val::from("/data/private"))
         }));
     }
     for path in [
@@ -379,8 +388,8 @@ fn derived_descriptors_carry_their_lexical_guest_paths() {
         "/data/private/passwords.md",
         "/data/private/nested/diary.md",
     ] {
-        assert!(seen.iter().any(|(function, args)| {
-            function == "[method]descriptor.stat" && args.last() == Some(&Val::from(path))
+        assert!(seen.iter().any(|call| {
+            call.function == "[method]descriptor.stat" && call.args.last() == Some(&Val::from(path))
         }));
     }
 }
