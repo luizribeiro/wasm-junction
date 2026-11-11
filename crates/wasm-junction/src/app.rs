@@ -1220,10 +1220,38 @@ impl Load<'_> {
         self
     }
 
-    /// Applies reusable link setup to this load.
+    /// Packages a reusable bundle of provider or component links as a plain function.
+    /// Prefer `apply` when the same setup is reused at several load sites.
     ///
-    /// Use this to package a related set of provider and component links as a function from
-    /// [`Load`] to [`Load`], then apply it at each component's load site.
+    /// ```
+    /// use wasm_junction::{CallContext, CallError, Load};
+    ///
+    /// wasm_junction::bindgen!({ path: "tests/fixtures/app-journal/wit" });
+    ///
+    /// #[derive(Clone, Copy)]
+    /// struct Journal;
+    ///
+    /// impl notes::Host for Journal {
+    ///     fn read(&self, _cx: &CallContext, name: String) -> Result<String, CallError> {
+    ///         Ok(format!("contents of {name}"))
+    ///     }
+    /// }
+    ///
+    /// impl clock::Host for Journal {
+    ///     fn now(&self, _cx: &CallContext) -> Result<u64, CallError> {
+    ///         Ok(1_700_000_000)
+    ///     }
+    /// }
+    ///
+    /// fn journal_links(load: Load<'_>) -> Load<'_> {
+    ///     load.link(notes::provider(Journal)).link(clock::provider(Journal))
+    /// }
+    ///
+    /// # fn prepare(app: &wasm_junction::App, component: wasm_junction::Component) {
+    /// let pending = app.load("summarizer", component).apply(journal_links);
+    /// # let _ = pending;
+    /// # }
+    /// ```
     pub fn apply(self, transform: impl FnOnce(Self) -> Self) -> Self {
         transform(self)
     }
@@ -1846,7 +1874,28 @@ impl AppBuilder {
         self
     }
 
-    /// Applies a reusable builder transformation.
+    /// Packages reusable middleware setup as a plain function.
+    /// Prefer `apply` when the same setup is reused at several application build sites.
+    ///
+    /// ```
+    /// use wasm_junction::{App, AppBuilder, Call, CallError, Middleware, Next, Vals};
+    ///
+    /// struct Trace;
+    ///
+    /// impl Middleware for Trace {
+    ///     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    ///         println!("{call}");
+    ///         next.run(call).await
+    ///     }
+    /// }
+    ///
+    /// fn with_observability(builder: AppBuilder) -> AppBuilder {
+    ///     builder.middleware(Trace)
+    /// }
+    ///
+    /// let builder = App::builder().apply(with_observability);
+    /// # let _ = builder;
+    /// ```
     #[must_use]
     pub fn apply(self, transform: impl FnOnce(Self) -> Self) -> Self {
         transform(self)

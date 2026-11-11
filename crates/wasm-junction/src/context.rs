@@ -19,7 +19,30 @@ impl CallContext {
         Self { caller, invocation }
     }
 
-    /// Creates an empty context for directly testing a provider as the named component.
+    /// Creates an empty context for unit-testing a provider without an engine.
+    ///
+    /// The context identifies the named component as the provider's caller.
+    ///
+    /// ```
+    /// use wasm_junction::{CallContext, CallError};
+    ///
+    /// wasm_junction::bindgen!({ path: "tests/fixtures/app-journal/wit" });
+    ///
+    /// struct Notes;
+    ///
+    /// impl notes::Host for Notes {
+    ///     fn read(&self, cx: &CallContext, name: String) -> Result<String, CallError> {
+    ///         Ok(format!("{} read {name}", cx.caller()))
+    ///     }
+    /// }
+    ///
+    /// let context = CallContext::for_test("summarizer");
+    /// assert_eq!(
+    ///     notes::Host::read(&Notes, &context, "daily".into())?,
+    ///     "summarizer read daily"
+    /// );
+    /// # Ok::<(), CallError>(())
+    /// ```
     #[must_use]
     pub fn for_test(name: impl Into<String>) -> Self {
         Self::new(
