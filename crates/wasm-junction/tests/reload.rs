@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,6 +12,7 @@ use support::{
     GenerationEngine, GenerationState, RoutingGenerationEngine, block_on, component_bytes,
     component_bytes_from,
 };
+use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, Event, InterfaceHandle,
     LifecycleError, LookupError, Middleware, Next, Val, Vals,
@@ -22,6 +25,123 @@ mod handles {
 struct EventLog(Arc<Mutex<Vec<Event>>>);
 
 struct CallLog(Arc<Mutex<Vec<Call>>>);
+
+struct RelinkDuringCallEngine(AtomicUsize);
+
+impl Engine for RelinkDuringCallEngine {
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        if bytes
+            .windows(b"example:writer/article".len())
+            .any(|window| window == b"example:writer/article")
+        {
+            return Box::pin(async { Ok(Arc::new(DoubleWriter) as Arc<dyn CompiledComponent>) });
+        }
+        let value = if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+            "old"
+        } else {
+            "new"
+        };
+        Box::pin(async move { Ok(Arc::new(FixedTranslator(value)) as Arc<dyn CompiledComponent>) })
+    }
+}
+
+struct DoubleWriter;
+
+impl CompiledComponent for DoubleWriter {
+    fn call(
+        &self,
+        imports: Arc<dyn ImportDispatcher>,
+        context: InvocationContext,
+        component: Arc<str>,
+        _interface: Arc<str>,
+        _function: Arc<str>,
+        args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(async move {
+            let first = imports
+                .call(
+                    context.clone(),
+                    component.clone(),
+                    Arc::from("example:translate/translator@0.1.0"),
+                    Arc::from("translate"),
+                    args.clone(),
+                )
+                .await?;
+            let second = imports
+                .call(
+                    context,
+                    component,
+                    Arc::from("example:translate/translator@0.1.0"),
+                    Arc::from("translate"),
+                    args,
+                )
+                .await?;
+            Ok(vec![Val::Tuple(vec![first[0].clone(), second[0].clone()])])
+        })
+    }
+}
+
+struct FixedTranslator(&'static str);
+
+impl CompiledComponent for FixedTranslator {
+    fn call(
+        &self,
+        _imports: Arc<dyn ImportDispatcher>,
+        _context: InvocationContext,
+        _component: Arc<str>,
+        _interface: Arc<str>,
+        _function: Arc<str>,
+        _args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(async move { Ok(vec![Val::from(self.0)]) })
+    }
+}
+
+struct PauseFirstTranslation {
+    first: AtomicBool,
+    entered: SyncSender<()>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Middleware for PauseFirstTranslation {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if matches!(&call.caller, wasm_junction::Caller::Component(name) if name.as_ref() == "writer")
+            && self.first.swap(false, Ordering::SeqCst)
+        {
+            self.entered
+                .send(())
+                .map_err(|_| CallError::trap("relink test stopped waiting for the call"))?;
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|_| CallError::trap("relink test did not release the call"))?;
+        }
+        next.run(call).await
+    }
+}
+
+struct ReleaseOnDrop(Option<std::sync::mpsc::Sender<()>>);
+
+impl ReleaseOnDrop {
+    fn release(mut self) {
+        if let Some(sender) = self.0.take() {
+            sender.send(()).unwrap();
+        }
+    }
+}
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.send(());
+        }
+    }
+}
 
 struct Export<const MARKER: bool>;
 
@@ -222,6 +342,51 @@ fn writer_relinks_between_translator_components() {
         call.caller == wasm_junction::Caller::Component(Arc::from("writer"))
             && call.callee.as_ref() == "google"
     }));
+}
+
+#[test]
+fn later_import_in_an_in_flight_call_observes_component_relink() {
+    let (entered_sender, entered) = std::sync::mpsc::sync_channel(0);
+    let (release_sender, release) = std::sync::mpsc::channel();
+    let app = App::builder()
+        .engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
+        .middleware(PauseFirstTranslation {
+            first: AtomicBool::new(true),
+            entered: entered_sender,
+            release: Mutex::new(release),
+        })
+        .build()
+        .unwrap();
+    let deepl = block_on(app.load(
+        "deepl",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+    let google = block_on(app.load(
+        "google",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+
+    let caller = writer.clone();
+    let in_flight = std::thread::spawn(move || {
+        block_on(caller.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("hello")],
+        ))
+        .unwrap()
+    });
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    let release = ReleaseOnDrop(Some(release_sender));
+    writer.relink_component(&google).unwrap();
+    release.release();
+
+    assert_eq!(
+        in_flight.join().unwrap(),
+        [Val::Tuple(vec![Val::from("old"), Val::from("new")])]
+    );
 }
 
 #[test]
