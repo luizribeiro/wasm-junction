@@ -126,10 +126,10 @@ struct RecordSocketChannels {
 impl Middleware for RecordSocketChannels {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         let creates_channels = matches!(
-            call.function.as_ref(),
+            call.function(),
             "[method]tcp-socket.finish-connect" | "[method]udp-socket.stream"
         );
-        let function = call.function.to_string();
+        let function = call.function().to_owned();
         let invocation = call.invocation_id();
         let result = next.run(call).await?;
         if creates_channels && matches!(result.first(), Some(Val::Result(Ok(_)))) {
