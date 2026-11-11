@@ -20,12 +20,6 @@ impl JcoEngine {
     pub const fn new() -> Self {
         Self
     }
-
-    /// Returns the number of fresh instances created for export calls.
-    #[must_use]
-    pub const fn instantiations(&self) -> u64 {
-        0
-    }
 }
 
 impl Engine for JcoEngine {

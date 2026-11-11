@@ -253,7 +253,7 @@ async fn awaits_an_import_and_uses_a_fresh_instance() {
             .unwrap();
         assert_eq!(result, [Val::from(format!("host: {text} #1"))]);
     }
-    assert_eq!(engine.instantiations(), 2);
+    assert_eq!(wasm_junction_jco::__engine::instantiations(&engine), 2);
 }
 
 #[wasm_bindgen_test]
@@ -1186,7 +1186,7 @@ async fn routed_calls_use_fresh_callee_instances() {
         fixture.write("write", "two").await.unwrap(),
         "host[session=42, hop=writer-to-translator]: two #1"
     );
-    assert_eq!(engine.instantiations(), 4);
+    assert_eq!(wasm_junction_jco::__engine::instantiations(&engine), 4);
 }
 
 #[wasm_bindgen_test]

@@ -77,9 +77,8 @@ impl JcoEngine {
         Self::default()
     }
 
-    /// Returns the number of fresh instances created for export calls.
     #[must_use]
-    pub fn instantiations(&self) -> u64 {
+    pub(crate) fn instantiations(&self) -> u64 {
         self.instantiations.get()
     }
 }

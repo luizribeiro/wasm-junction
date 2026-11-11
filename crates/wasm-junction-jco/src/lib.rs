@@ -230,6 +230,22 @@ pub use browser::JcoEngine;
 #[cfg(not(target_family = "wasm"))]
 pub use native::JcoEngine;
 
+/// Internal contracts used by the engine and its conformance tests.
+///
+/// This module is not part of the public API and may change in any release.
+#[doc(hidden)]
+pub mod __engine {
+    #[cfg(target_family = "wasm")]
+    use crate::JcoEngine;
+
+    /// Returns the number of component instances created by an engine under test.
+    #[cfg(target_family = "wasm")]
+    #[must_use]
+    pub fn instantiations(engine: &JcoEngine) -> u64 {
+        engine.instantiations()
+    }
+}
+
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
