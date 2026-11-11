@@ -2343,7 +2343,7 @@ mod tests {
                 false,
                 [],
                 Some(crate::ValType::U32),
-            )));
+            )))?;
             next.run(call).await
         }
     }

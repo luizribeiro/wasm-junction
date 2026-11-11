@@ -330,6 +330,18 @@ macro_rules! primitive_conversion {
                 }
             }
         }
+
+        impl TryFrom<&Val> for $type {
+            type Error = TypeError;
+
+            fn try_from(value: &Val) -> Result<Self, Self::Error> {
+                if let Val::$variant(value) = value {
+                    Ok(value.clone())
+                } else {
+                    Err(TypeError::new(concat!("expected ", $wit)))
+                }
+            }
+        }
     };
 }
 
@@ -371,6 +383,18 @@ impl TryFrom<Val> for Vec<u8> {
     }
 }
 
+impl TryFrom<&Val> for Vec<u8> {
+    type Error = TypeError;
+
+    fn try_from(value: &Val) -> Result<Self, Self::Error> {
+        if let Val::Bytes(value) = value {
+            Ok(value.clone())
+        } else {
+            Err(TypeError::new("expected list<u8>"))
+        }
+    }
+}
+
 impl From<Resource> for Val {
     fn from(value: Resource) -> Self {
         Self::Resource(value)
@@ -383,6 +407,18 @@ impl TryFrom<Val> for Resource {
     fn try_from(value: Val) -> Result<Self, Self::Error> {
         if let Val::Resource(value) = value {
             Ok(value)
+        } else {
+            Err(TypeError::new("expected resource"))
+        }
+    }
+}
+
+impl TryFrom<&Val> for Resource {
+    type Error = TypeError;
+
+    fn try_from(value: &Val) -> Result<Self, Self::Error> {
+        if let Val::Resource(value) = value {
+            Ok(value.clone())
         } else {
             Err(TypeError::new("expected resource"))
         }

@@ -466,6 +466,17 @@ impl TryFrom<Val> for InputStream<u8> {
     }
 }
 
+impl TryFrom<&Val> for InputStream<u8> {
+    type Error = TypeError;
+
+    fn try_from(value: &Val) -> Result<Self, Self::Error> {
+        let Val::Stream(handle) = value else {
+            return Err(TypeError::new("expected stream"));
+        };
+        Self::from_handle(handle.clone()).map_err(|error| TypeError::new(error.to_string()))
+    }
+}
+
 /// A stream produced by a host provider.
 pub struct OutputStream<T = u8>(StreamHandle, PhantomData<T>);
 

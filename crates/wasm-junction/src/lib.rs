@@ -104,7 +104,7 @@ pub use app::{
     App, AppBuilder, BuildError, InterfaceHandle, LifecycleError, Load, Loaded, LookupError,
     Reload, Unload,
 };
-pub use call::{Call, Caller, TypedCall};
+pub use call::{ArgError, ArgErrorKind, Args, ArgsMut, Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};
 pub use context::CallContext;
 pub use middleware::{Event, Middleware, Next};

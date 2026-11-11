@@ -34,5 +34,10 @@ fn byte_lists_reject_the_element_value_shape() {
     let Err(error) = call.view::<codec::Echo>() else {
         panic!("element-shaped byte list was accepted")
     };
-    assert_eq!(error, TypeError::new("expected echo list"));
+    assert_eq!(
+        error,
+        TypeError::new(
+            "test:bytes/codec.echo: argument value: expected list<u8> bytes, found list values"
+        )
+    );
 }

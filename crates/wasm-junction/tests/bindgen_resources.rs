@@ -402,8 +402,8 @@ fn generated_provider_rejects_the_wrong_resource_type() {
     ))
     .unwrap_err();
 
-    assert!(error.to_string().contains("expected resource"), "{error}");
     assert!(error.to_string().contains("/host"), "{error}");
+    assert!(error.to_string().contains("/session"), "{error}");
 }
 
 #[test]
