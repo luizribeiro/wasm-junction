@@ -30,7 +30,7 @@ use wasm_junction::{
     OutputStream, OutputStreamWriter, Resource, StreamHandle, Val, Vals,
 };
 #[cfg(feature = "wasi-p3")]
-use wasm_junction_wasmtime::WASI_INTERFACES;
+use wasm_junction_wasmtime::__engine::WASI_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
 #[cfg(feature = "wasi-p3")]
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};

@@ -89,40 +89,51 @@ const P3_WASI_INTERFACES: [&str; 21] = [
     "wasi:sockets/types@0.3.0",
 ];
 
-/// WASI interfaces available through a component's WASI provider link.
-#[cfg(all(feature = "wasi", not(feature = "wasi-p3")))]
-pub const WASI_INTERFACES: &[&str] = P2_WASI_INTERFACES;
+/// Internal contracts used by the engine and its conformance tests.
+///
+/// This module is not part of the public API and may change in any release.
+#[doc(hidden)]
+pub mod __engine {
+    #[cfg(feature = "wasi")]
+    use super::P2_WASI_INTERFACES;
+    #[cfg(feature = "wasi-p3")]
+    use super::P3_WASI_INTERFACES;
 
-/// WASI interfaces available through a component's WASI provider link.
-#[cfg(feature = "wasi-p3")]
-pub const WASI_INTERFACES: &[&str] = &{
-    let mut interfaces = [""; P2_WASI_INTERFACES.len() + P3_WASI_INTERFACES.len()];
-    let mut index = 0;
-    while index < P2_WASI_INTERFACES.len() {
-        interfaces[index] = P2_WASI_INTERFACES[index];
-        index += 1;
-    }
-    let mut p3 = 0;
-    while p3 < P3_WASI_INTERFACES.len() {
-        interfaces[index] = P3_WASI_INTERFACES[p3];
-        index += 1;
-        p3 += 1;
-    }
-    interfaces
-};
+    /// WASI interfaces available through a component's WASI provider link.
+    #[cfg(all(feature = "wasi", not(feature = "wasi-p3")))]
+    pub const WASI_INTERFACES: &[&str] = P2_WASI_INTERFACES;
 
-/// WASI HTTP interfaces available through a component's explicit HTTP provider link.
-#[cfg(all(feature = "wasi-http", not(feature = "wasi-p3")))]
-pub const WASI_HTTP_INTERFACES: &[&str] = &[
-    "wasi:http/outgoing-handler@0.2.12",
-    "wasi:http/types@0.2.12",
-];
+    /// WASI interfaces available through a component's WASI provider link.
+    #[cfg(feature = "wasi-p3")]
+    pub const WASI_INTERFACES: &[&str] = &{
+        let mut interfaces = [""; P2_WASI_INTERFACES.len() + P3_WASI_INTERFACES.len()];
+        let mut index = 0;
+        while index < P2_WASI_INTERFACES.len() {
+            interfaces[index] = P2_WASI_INTERFACES[index];
+            index += 1;
+        }
+        let mut p3 = 0;
+        while p3 < P3_WASI_INTERFACES.len() {
+            interfaces[index] = P3_WASI_INTERFACES[p3];
+            index += 1;
+            p3 += 1;
+        }
+        interfaces
+    };
 
-/// WASI HTTP interfaces available through a component's explicit HTTP provider link.
-#[cfg(all(feature = "wasi-http", feature = "wasi-p3"))]
-pub const WASI_HTTP_INTERFACES: &[&str] = &[
-    "wasi:http/outgoing-handler@0.2.12",
-    "wasi:http/types@0.2.12",
-    "wasi:http/client@0.3.0",
-    "wasi:http/types@0.3.0",
-];
+    /// WASI HTTP interfaces available through a component's explicit HTTP provider link.
+    #[cfg(all(feature = "wasi-http", not(feature = "wasi-p3")))]
+    pub const WASI_HTTP_INTERFACES: &[&str] = &[
+        "wasi:http/outgoing-handler@0.2.12",
+        "wasi:http/types@0.2.12",
+    ];
+
+    /// WASI HTTP interfaces available through a component's explicit HTTP provider link.
+    #[cfg(all(feature = "wasi-http", feature = "wasi-p3"))]
+    pub const WASI_HTTP_INTERFACES: &[&str] = &[
+        "wasi:http/outgoing-handler@0.2.12",
+        "wasi:http/types@0.2.12",
+        "wasi:http/client@0.3.0",
+        "wasi:http/types@0.3.0",
+    ];
+}

@@ -125,14 +125,14 @@ fn add_wasi_aliases(_signatures: &mut SignatureMap) {}
 
 #[cfg(all(feature = "wasi", not(feature = "wasi-http")))]
 fn provided_wasi_interfaces() -> Vec<&'static str> {
-    crate::WASI_INTERFACES.to_vec()
+    crate::__engine::WASI_INTERFACES.to_vec()
 }
 
 #[cfg(feature = "wasi-http")]
 fn provided_wasi_interfaces() -> Vec<&'static str> {
-    crate::WASI_INTERFACES
+    crate::__engine::WASI_INTERFACES
         .iter()
-        .chain(crate::WASI_HTTP_INTERFACES)
+        .chain(crate::__engine::WASI_HTTP_INTERFACES)
         .copied()
         .collect()
 }

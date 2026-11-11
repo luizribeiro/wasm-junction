@@ -27,9 +27,9 @@ use wasmtime_wasi::{FsPerms, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtxView, WasiHttpView};
 
 #[cfg(feature = "wasi-http")]
-use crate::WASI_HTTP_INTERFACES;
+use crate::__engine::WASI_HTTP_INTERFACES;
 #[cfg(feature = "wasi")]
-use crate::WASI_INTERFACES;
+use crate::__engine::WASI_INTERFACES;
 use crate::futures::ActiveFutures;
 use crate::imports::{ResourceDefinition, define_imports};
 use crate::signatures::{SignatureMap, all_signatures, signature};

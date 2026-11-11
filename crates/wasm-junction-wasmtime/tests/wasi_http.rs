@@ -15,7 +15,7 @@ use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
     Resource, Val, Vals,
 };
-use wasm_junction_wasmtime::WASI_HTTP_INTERFACES;
+use wasm_junction_wasmtime::__engine::WASI_HTTP_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-test.wasm"));

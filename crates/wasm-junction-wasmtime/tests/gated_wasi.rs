@@ -13,7 +13,7 @@ use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Loaded, Middleware, Next,
     Resource, Val, Vals,
 };
-use wasm_junction_wasmtime::WASI_INTERFACES;
+use wasm_junction_wasmtime::__engine::WASI_INTERFACES;
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
 const EXPORT: &str = "test:wasi/environment@0.1.0";
