@@ -7,7 +7,10 @@ use wasm_junction_core::{
 
 use crate::{TranspiledComponent, transpile_component};
 
-/// A jco engine that executes components when compiled to WebAssembly for a browser.
+/// A non-executing jco engine placeholder for non-browser targets.
+///
+/// It can validate and transpile components, but calls remain unavailable because jco execution
+/// requires a WebAssembly browser target. Built-in WASI links are unsupported.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct JcoEngine;
 

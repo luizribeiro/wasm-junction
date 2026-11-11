@@ -1,4 +1,8 @@
 //! Browser component engine backed by jco-generated JavaScript.
+//!
+//! Each guest import dispatches through the link table supplied for that loaded component, so no
+//! matching export or host provider is wired implicitly. Built-in WASI provider links are
+//! unsupported in the browser engine.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

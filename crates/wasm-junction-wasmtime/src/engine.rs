@@ -169,7 +169,10 @@ impl StoreData {
     }
 }
 
-/// A native component engine backed by Wasmtime.
+/// The native component engine selected by wasm-junction applications.
+///
+/// It compiles components with Wasmtime and serves only the host, component, and built-in provider
+/// links explicitly attached to each load.
 #[derive(Clone)]
 pub struct WasmtimeEngine {
     engine: RuntimeEngine,

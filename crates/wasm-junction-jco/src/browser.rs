@@ -52,7 +52,10 @@ extern "C" {
     async fn close_guest_stream(stream: &JsValue) -> Result<(), JsValue>;
 }
 
-/// A browser component engine backed by jco-generated JavaScript and JSPI.
+/// The browser component engine selected by wasm-junction applications.
+///
+/// It executes jco-generated JavaScript with JSPI and dispatches only the links explicitly
+/// attached to each component load. Built-in WASI links are unsupported.
 #[derive(Clone, Default)]
 pub struct JcoEngine {
     instantiations: Rc<Cell<u64>>,

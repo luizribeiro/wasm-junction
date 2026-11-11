@@ -1,8 +1,11 @@
 //! A native wasm-junction engine powered by Wasmtime.
 //!
-//! With the default `wasi` feature, WASI Preview 2 interfaces are available through the explicit
-//! provider. The opt-in `wasi-p3` feature adds the supported Preview 3 interfaces. Every supplied
-//! WASI call is intercepted by application middleware.
+//! With the default `wasi` feature, a component can receive WASI Preview 2 interfaces through its
+//! explicit `wasi::provider()` link. The opt-in `wasi-p3` feature adds the supported Preview 3
+//! interfaces. The `wasi-http` feature makes the separate `wasi::http::provider()` link available;
+//! linking it is the component's outgoing HTTP grant. Raw TCP, UDP, and name lookup are a separate
+//! capability enabled with `wasi::provider().sockets(true)` and are off by default. Every linked
+//! WASI call passes through application middleware.
 //!
 //! The default `parallel-compilation` feature lets Wasmtime compile functions across every
 //! available core. Disable default features when predictable CPU use matters more than load and
@@ -85,11 +88,11 @@ const P3_WASI_INTERFACES: [&str; 21] = [
     "wasi:sockets/types@0.3.0",
 ];
 
-/// WASI interfaces supplied by [`WasmtimeEngine`].
+/// WASI interfaces available through a component's WASI provider link.
 #[cfg(all(feature = "wasi", not(feature = "wasi-p3")))]
 pub const WASI_INTERFACES: &[&str] = P2_WASI_INTERFACES;
 
-/// WASI interfaces supplied by [`WasmtimeEngine`].
+/// WASI interfaces available through a component's WASI provider link.
 #[cfg(feature = "wasi-p3")]
 pub const WASI_INTERFACES: &[&str] = &{
     let mut interfaces = [""; P2_WASI_INTERFACES.len() + P3_WASI_INTERFACES.len()];
@@ -107,20 +110,20 @@ pub const WASI_INTERFACES: &[&str] = &{
     interfaces
 };
 
-/// WASI interfaces supplied by [`WasmtimeEngine`].
+/// WASI interfaces available through a component's WASI provider link.
 ///
-/// Every interface supplied by the provider is gated.
+/// Every call to these interfaces passes through application middleware.
 #[cfg(feature = "wasi")]
 pub const GATED_WASI_INTERFACES: &[&str] = WASI_INTERFACES;
 
-/// WASI outgoing HTTP interfaces supplied by [`WasmtimeEngine`].
+/// WASI HTTP interfaces available through a component's explicit HTTP provider link.
 #[cfg(all(feature = "wasi-http", not(feature = "wasi-p3")))]
 pub const WASI_HTTP_INTERFACES: &[&str] = &[
     "wasi:http/outgoing-handler@0.2.12",
     "wasi:http/types@0.2.12",
 ];
 
-/// WASI outgoing HTTP interfaces supplied by [`WasmtimeEngine`].
+/// WASI HTTP interfaces available through a component's explicit HTTP provider link.
 #[cfg(all(feature = "wasi-http", feature = "wasi-p3"))]
 pub const WASI_HTTP_INTERFACES: &[&str] = &[
     "wasi:http/outgoing-handler@0.2.12",
