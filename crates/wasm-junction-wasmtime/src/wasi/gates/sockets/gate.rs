@@ -2,7 +2,7 @@ use wasm_junction_core::{CallError, CallErrorKind, Vals};
 use wasmtime_wasi::p2::SocketResult;
 use wasmtime_wasi::p2::bindings::sockets::network::{self, ErrorCode};
 
-use super::super::{FromVal, finish, views};
+use super::super::{WasiVal, finish, views};
 use crate::engine::StoreData;
 
 pub(super) fn convert<T>(
@@ -17,9 +17,12 @@ pub(super) fn convert<T>(
     }
 }
 
-pub(super) fn finish_result<T: FromVal>(
+pub(super) fn finish_result<T>(
     outcome: Result<Vals, CallError>,
-) -> wasmtime::Result<Result<T, ErrorCode>> {
+) -> wasmtime::Result<Result<T, ErrorCode>>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     match outcome {
         Err(error) if error.kind() == CallErrorKind::Refused => Ok(Err(ErrorCode::AccessDenied)),
         outcome => finish(outcome),
@@ -62,14 +65,14 @@ macro_rules! gate_socket {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
                 let mut args = $crate::wasi::gates::scope_values(
-                    vec![$($crate::wasi::gates::ToVal::to_val($arg)),*], invocation,
+                    vec![$($crate::wasi::gates::into_val($arg)),*], invocation,
                 );
                 super::add_handle_contexts(&mut args, store.data());
                 let real: $crate::wasi::trampoline::Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty as $crate::wasi::gates::FromVal>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| super::shape("another argument"))?
                     )?;)*
                     let result = $crate::wasi::gates::sockets::gate::call_socket!($mode, $method,
@@ -82,7 +85,7 @@ macro_rules! gate_socket {
                             "WASI call has no invocation id"
                         ))?;
                     Ok($crate::wasi::gates::scope_values(
-                        vec![$crate::wasi::gates::ToVal::to_val(result)], invocation,
+                        vec![$crate::wasi::gates::into_val(result)], invocation,
                     ))
                 });
                 let outcome = $crate::wasi::trampoline::gate(
