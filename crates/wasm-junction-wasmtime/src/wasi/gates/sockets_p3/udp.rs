@@ -23,7 +23,7 @@ async fn bind(
     HostUdpSocket::bind(&mut views::sockets(store), socket, address).await?;
     let actual =
         HostUdpSocket::get_local_address(&mut views::sockets(store), Resource::new_borrow(id))?;
-    store.set_socket_local_address(id, actual.to_val());
+    store.set_socket_local_address(id, into_val(actual));
     Ok(())
 }
 
@@ -35,7 +35,7 @@ async fn connect(
     require_sockets(store).map_err(SocketError::trap)?;
     let id = socket.rep();
     HostUdpSocket::connect(&mut views::sockets(store), socket, address).await?;
-    store.set_wasi_handle_context(id, address.to_val());
+    store.set_wasi_handle_context(id, into_val(address));
     Ok(())
 }
 

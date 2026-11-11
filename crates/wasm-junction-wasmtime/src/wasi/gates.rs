@@ -23,10 +23,12 @@ use super::trampoline::RealConcurrent;
 use super::trampoline::{self, Real};
 use crate::engine::StoreData;
 
+#[cfg(feature = "wasi-http")]
 trait ToVal {
     fn to_val(self) -> Val;
 }
 
+#[cfg(feature = "wasi-http")]
 impl<T> ToVal for T
 where
     WasiVal: From<T>,
@@ -36,10 +38,12 @@ where
     }
 }
 
+#[cfg(feature = "wasi-http")]
 trait FromVal: Sized {
     fn from_val(value: Val) -> Result<Self, CallError>;
 }
 
+#[cfg(feature = "wasi-http")]
 impl<T> FromVal for T
 where
     T: TryFrom<WasiVal, Error = CallError>,
@@ -986,17 +990,21 @@ fn finish_p3_error<T, E>(
 
 #[cfg(feature = "wasi-p3")]
 #[cfg_attr(not(feature = "wasi-http"), allow(dead_code))]
-fn decode_p3_result<T: FromVal, E: FromVal>(values: Vals) -> Result<Result<T, E>, CallError> {
+fn decode_p3_result<T, E>(values: Vals) -> Result<Result<T, E>, CallError>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+    E: TryFrom<WasiVal, Error = CallError>,
+{
     let [value] = <[Val; 1]>::try_from(values).map_err(|_| shape("one result"))?;
     let Val::Result(result) = value else {
         return Err(shape("result"));
     };
     match result {
         Ok(value) => {
-            T::from_val(value.map_or_else(|| Val::Tuple(Vec::new()), |value| *value)).map(Ok)
+            try_from_val(value.map_or_else(|| Val::Tuple(Vec::new()), |value| *value)).map(Ok)
         }
         Err(value) => {
-            E::from_val(value.map_or_else(|| Val::Tuple(Vec::new()), |value| *value)).map(Err)
+            try_from_val(value.map_or_else(|| Val::Tuple(Vec::new()), |value| *value)).map(Err)
         }
     }
 }

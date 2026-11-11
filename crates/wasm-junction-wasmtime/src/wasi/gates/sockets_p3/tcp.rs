@@ -29,7 +29,7 @@ async fn bind(
     HostTcpSocket::bind(&mut views::sockets(store), socket, address).await?;
     let actual =
         HostTcpSocket::get_local_address(&mut views::sockets(store), Resource::new_borrow(id))?;
-    store.set_socket_local_address(id, actual.to_val());
+    store.set_socket_local_address(id, into_val(actual));
     Ok(())
 }
 
@@ -47,7 +47,7 @@ async fn connect(
         access
             .as_context_mut()
             .data_mut()
-            .set_wasi_handle_context(id, address.to_val());
+            .set_wasi_handle_context(id, into_val(address));
     });
     Ok(())
 }
@@ -133,7 +133,7 @@ fn add_listen(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         };
                         Ok(lower_static_stream(stream, store.as_context_mut())?)
                     }
-                    Err(Some(value)) => Err(ErrorCode::from_val(*value)?),
+                    Err(Some(value)) => Err(try_from_val(*value)?),
                     _ => return Err(wasmtime::Error::new(shape("listen result"))),
                 };
                 Ok((result,))

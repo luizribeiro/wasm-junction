@@ -4,13 +4,16 @@ use wasmtime_wasi::p3::bindings::sockets::{ip_name_lookup, types};
 use wasmtime_wasi::sockets::{WasiSockets, WasiSocketsView};
 
 use super::{
-    FromVal, LOOKUP_INTERFACE, RealConcurrent, StoreData, ToVal, p3_result_value, require_sockets,
-    scope_values, shape, trampoline,
+    LOOKUP_INTERFACE, RealConcurrent, StoreData, WasiVal, into_val, p3_result_value,
+    require_sockets, scope_values, shape, trampoline, try_from_val,
 };
 
-pub(super) fn finish_result<T: FromVal>(
+pub(super) fn finish_result<T>(
     outcome: Result<Vals, CallError>,
-) -> wasmtime::Result<Result<T, types::ErrorCode>> {
+) -> wasmtime::Result<Result<T, types::ErrorCode>>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     match outcome {
         Err(error) if error.kind() == CallErrorKind::Refused => {
             Ok(Err(types::ErrorCode::AccessDenied))
@@ -28,13 +31,16 @@ macro_rules! gate_socket {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = super::scope_values(vec![$($arg.to_val()),*], invocation);
+                let mut args = super::scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 super::add_handle_contexts(&mut args, store.data());
                 let real: super::Real = |mut store, args| Box::pin(async move {
                     super::require_sockets(store.data())?;
                     $validate(&args, store.data_mut())?;
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| super::shape("another argument"))?
                     )?;)*
                     let result = $crate::wasi::gates::sockets::gate::call_socket!(
@@ -62,13 +68,16 @@ macro_rules! gate_socket_concurrent {
             |accessor, ($($arg,)*): ($($ty,)*)| Box::pin(async move {
                 let invocation = accessor.with(|mut access| access.get().context.invocation_id())
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = super::scope_values(vec![$($arg.to_val()),*], invocation);
+                let mut args = super::scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 accessor.with(|mut access| super::add_handle_contexts(&mut args, access.get()));
                 let real: super::RealConcurrent = |accessor, args| Box::pin(async move {
                     accessor.with(|mut access| super::require_sockets(access.get()))?;
                     accessor.with(|mut access| $validate(&args, access.get()))?;
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| super::shape("another argument"))?
                     )?;)*
                     let view = accessor.with_getter::<WasiSockets>(WasiSocketsView::sockets);
@@ -95,18 +104,21 @@ macro_rules! gate_socket_value {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = super::scope_values(vec![$($arg.to_val()),*], invocation);
+                let mut args = super::scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 super::add_handle_contexts(&mut args, store.data());
                 let real: super::Real = |mut store, args| Box::pin(async move {
                     super::require_sockets(store.data())?;
                     $validate(&args, store.data_mut())?;
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| super::shape("another argument"))?
                     )?;)*
                     let value = $method(&mut super::views::sockets(store.data_mut()) $(, $arg)*)
                         .map_err(|error| CallError::trap(error.to_string()))?;
-                    Ok(vec![value.to_val()])
+                    Ok(vec![$crate::wasi::gates::into_val(value)])
                 });
                 let outcome = super::trampoline::gate(
                     &mut store, super::INTERFACE, $name, args, real,
@@ -141,11 +153,11 @@ pub(super) fn add_lookup(linker: &mut Linker<StoreData>) -> wasmtime::Result<()>
                 let invocation = accessor
                     .with(|mut access| access.get().context.invocation_id())
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let args = scope_values(vec![name.to_val()], invocation);
+                let args = scope_values(vec![into_val(name)], invocation);
                 let real: RealConcurrent = |accessor, mut args| {
                     Box::pin(async move {
                         accessor.with(|mut access| require_sockets(access.get()))?;
-                        let name = String::from_val(args.pop().ok_or_else(|| shape("name"))?)?;
+                        let name = try_from_val(args.pop().ok_or_else(|| shape("name"))?)?;
                         let view = accessor.with_getter::<WasiSockets>(WasiSocketsView::sockets);
                         let result = ip_name_lookup::HostWithStore::resolve_addresses(&view, name)
                             .await

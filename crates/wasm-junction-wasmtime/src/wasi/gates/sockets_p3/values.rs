@@ -4,7 +4,7 @@ use wasm_junction_core::{CallError, Val};
 use wasmtime::component::Resource;
 use wasmtime_wasi::p3::bindings::sockets::{ip_name_lookup, types};
 
-use super::{FromVal, INTERFACE, TCP_SOCKET, TcpSocket, ToVal, WasiVal, shape};
+use super::{INTERFACE, TCP_SOCKET, TcpSocket, WasiVal, into_val, shape, try_from_val};
 use crate::engine::StoreData;
 
 macro_rules! variant_value {
@@ -14,7 +14,7 @@ macro_rules! variant_value {
                 type Value = $ty;
                 let (case, value) = match value {
                     $(Value::$variant => ($name, None),)+
-                    Value::$other(value) => ($other_name, Some(Box::new(value.to_val()))),
+                    Value::$other(value) => ($other_name, Some(Box::new(into_val(value)))),
                 };
                 Self(Val::Variant { case: case.to_owned(), value })
             }
@@ -27,7 +27,7 @@ macro_rules! variant_value {
                 let Val::Variant { case, value } = value.0 else { return Err(shape("variant")); };
                 match (case.as_str(), value) {
                     $(($name, None) => Ok(Self::$variant),)+
-                    ($other_name, Some(value)) => Option::<String>::from_val(*value).map(Self::$other),
+                    ($other_name, Some(value)) => try_from_val(*value).map(Self::$other),
                     _ => Err(shape(stringify!($ty))),
                 }
             }
@@ -107,7 +107,7 @@ impl crate::stream_values::StreamValue for Resource<TcpSocket> {
         .map_err(|error| wasmtime::Error::msg(error.to_string()))?;
         store
             .data_mut()
-            .set_wasi_handle_context(id, address.to_val());
+            .set_wasi_handle_context(id, into_val(address));
         let resource = wasm_junction_core::Resource::__owned_for_invocation(
             INTERFACE, TCP_SOCKET, id, invocation,
         );
