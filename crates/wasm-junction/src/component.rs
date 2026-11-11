@@ -131,7 +131,7 @@ struct Metadata {
 fn inspect(bytes: &[u8]) -> Result<Metadata, ComponentError> {
     let types = Validator::new()
         .validate_all(bytes)
-        .map_err(ComponentError::Parse)?;
+        .map_err(|error| parse_error(&error))?;
     let mut metadata = Metadata {
         imports: Vec::new(),
         type_imports: Vec::new(),
@@ -146,7 +146,7 @@ fn inspect(bytes: &[u8]) -> Result<Metadata, ComponentError> {
     let mut type_index = 0_u32;
     let mut instance_index = 0_u32;
     for payload in Parser::new(0).parse_all(bytes) {
-        match payload.map_err(ComponentError::Parse)? {
+        match payload.map_err(|error| parse_error(&error))? {
             Payload::Version { encoding, .. } if !saw_header => {
                 saw_header = true;
                 if encoding != Encoding::Component {
@@ -158,7 +158,7 @@ fn inspect(bytes: &[u8]) -> Result<Metadata, ComponentError> {
             Payload::ComponentTypeSection(reader) if depth == 0 => type_index += reader.count(),
             Payload::ComponentImportSection(reader) if depth == 0 => {
                 for import in reader {
-                    let import = import.map_err(ComponentError::Parse)?;
+                    let import = import.map_err(|error| parse_error(&error))?;
                     if matches!(import.ty, ComponentTypeRef::Type(_)) {
                         type_index += 1;
                     }
@@ -200,7 +200,7 @@ fn inspect(bytes: &[u8]) -> Result<Metadata, ComponentError> {
             }
             Payload::ComponentExportSection(reader) if depth == 0 => {
                 for export in reader {
-                    let export = export.map_err(ComponentError::Parse)?;
+                    let export = export.map_err(|error| parse_error(&error))?;
                     if export.kind == ComponentExternalKind::Instance {
                         metadata.exports.push(export.name.name.to_owned());
                         let id = types.as_ref().component_instance_at(export.index);
@@ -249,7 +249,7 @@ fn record_resource_aliases(
     instance_index: &mut u32,
 ) -> Result<(), ComponentError> {
     for alias in reader {
-        match alias.map_err(ComponentError::Parse)? {
+        match alias.map_err(|error| parse_error(&error))? {
             ComponentAlias::InstanceExport {
                 kind: ComponentExternalKind::Type,
                 instance_index,
@@ -277,6 +277,13 @@ fn record_resource_aliases(
     Ok(())
 }
 
+fn parse_error(error: &wasmparser::BinaryReaderError) -> ComponentError {
+    ComponentError::Parse {
+        message: error.message().to_owned(),
+        offset: error.offset().try_into().ok(),
+    }
+}
+
 /// A failure to inspect a [`Component`].
 #[non_exhaustive]
 #[derive(Debug)]
@@ -284,7 +291,12 @@ pub enum ComponentError {
     /// The component file could not be read.
     Io(std::io::Error),
     /// The binary is malformed.
-    Parse(wasmparser::BinaryReaderError),
+    Parse {
+        /// A description of the malformed input.
+        message: String,
+        /// The byte offset where parsing failed, when available.
+        offset: Option<usize>,
+    },
     /// The binary encodes a core WebAssembly module instead of a component.
     CoreModule,
     /// A section offset cannot be represented on this target.
@@ -297,7 +309,17 @@ impl Display for ComponentError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(formatter, "could not read component: {error}"),
-            Self::Parse(error) => write!(formatter, "could not parse component: {error}"),
+            Self::Parse {
+                message,
+                offset: Some(offset),
+            } => write!(
+                formatter,
+                "could not parse component at byte offset {offset}: {message}"
+            ),
+            Self::Parse {
+                message,
+                offset: None,
+            } => write!(formatter, "could not parse component: {message}"),
             Self::CoreModule => {
                 formatter.write_str("expected a WebAssembly component, found a core module")
             }
@@ -319,8 +341,10 @@ impl Error for ComponentError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::Parse(error) => Some(error),
-            Self::CoreModule | Self::ComponentTooLarge | Self::MissingFileStem(_) => None,
+            Self::Parse { .. }
+            | Self::CoreModule
+            | Self::ComponentTooLarge
+            | Self::MissingFileStem(_) => None,
         }
     }
 }

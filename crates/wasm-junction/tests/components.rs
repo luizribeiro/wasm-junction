@@ -50,7 +50,23 @@ fn core_modules_and_malformed_bytes_are_rejected() {
     assert!(matches!(module, ComponentError::CoreModule));
 
     let malformed = Component::from_bytes(b"not wasm".as_slice()).unwrap_err();
-    assert!(matches!(malformed, ComponentError::Parse(_)));
+    let display = malformed.to_string();
+    let ComponentError::Parse { message, offset } = malformed else {
+        panic!("malformed bytes did not produce a parse error");
+    };
+    assert!(!message.is_empty());
+    assert_eq!(offset, Some(0));
+    assert!(display.contains(&message));
+    assert!(display.contains("byte offset 0"));
+
+    let without_offset = ComponentError::Parse {
+        message: "invalid component section".into(),
+        offset: None,
+    };
+    assert_eq!(
+        without_offset.to_string(),
+        "could not parse component: invalid component section"
+    );
 }
 
 #[test]
