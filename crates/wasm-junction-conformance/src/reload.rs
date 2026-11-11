@@ -9,7 +9,7 @@ use wasm_junction::{
 
 use crate::RELOAD_GATE;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct GateState {
     entered: bool,
     released: bool,
@@ -19,7 +19,7 @@ struct GateState {
 }
 
 /// A host import that can suspend a reload fixture call.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ReloadHost(Arc<Mutex<GateState>>);
 
 impl ReloadHost {
@@ -118,6 +118,7 @@ impl Provider for ReloadHost {
 }
 
 /// A typed handle to the reload fixture's greeter interface.
+#[derive(Debug)]
 pub struct ReloadGreeter(Handle);
 
 impl InterfaceHandle for ReloadGreeter {

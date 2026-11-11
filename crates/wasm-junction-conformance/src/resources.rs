@@ -9,10 +9,10 @@ wasm_junction::bindgen!({
 });
 
 /// Host-resource implementation used by engine conformance tests.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ResourceHost(Arc<ResourceState>);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct ResourceState {
     active: AtomicUsize,
 }

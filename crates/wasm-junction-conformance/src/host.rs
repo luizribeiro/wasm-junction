@@ -6,7 +6,7 @@ use wasm_junction::{CallContext, CallError, Caller, Provided, Val};
 use crate::{ComponentSettings, SessionId, TranslatorHop, decoration, notes, types};
 
 /// The host implementation used by the notes-summary fixture.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct FixtureHost {
     reads: Arc<AtomicUsize>,
     normalizations: Arc<AtomicUsize>,
@@ -64,7 +64,7 @@ impl notes::Host for FixtureHost {
 }
 
 /// The host provider called by the translator in the routed fixture.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RoutedHost {
     callers: Arc<std::sync::Mutex<Vec<Caller>>>,
     settings: Arc<std::sync::Mutex<Vec<Option<&'static str>>>>,
