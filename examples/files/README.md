@@ -5,19 +5,14 @@ This example runs an ordinary Rust `wasm32-wasip2` guest that reads files with
 `note.txt` into each, and exposes them to the guest as `/allowed` and `/blocked`. It never depends
 on a path or file already present on the machine.
 
-The application links WASI directly to the component, then configures both directories for that
-loaded component:
+The application declares both directories on the WASI link at the component's load site:
 
 ```rust
 let loaded = app.load("files", component)
-    .link(wasi::provider())
-    .await?;
-app.configure_wasi(
-    "files",
-    WasiSettings::new()
+    .link(wasi::provider()
         .preopen(allowed, "/allowed", Access::ReadOnly)
-        .preopen(blocked, "/blocked", Access::ReadOnly),
-)?;
+        .preopen(blocked, "/blocked", Access::ReadOnly))
+    .await?;
 ```
 
 Every filesystem call still passes through middleware. `open-at` carries the guest path of the

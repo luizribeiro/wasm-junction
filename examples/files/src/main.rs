@@ -9,7 +9,8 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use middleware::{PreopenPolicy, Trace};
-use wasm_junction::{Access, App, Component, Loaded, Val, WasiSettings, wasi};
+use wasm_junction::wasi::Access;
+use wasm_junction::{App, Component, Loaded, Val, wasi};
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/files.wasm"));
 const FILES: &str = "example:files/files@0.1.0";
@@ -54,14 +55,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .build()?;
     let loaded = app
         .load("files", Component::from_bytes(COMPONENT)?)
-        .link(wasi::provider())
+        .link(
+            wasi::provider()
+                .preopen(files.directory("allowed"), "/allowed", Access::ReadOnly)
+                .preopen(files.directory("blocked"), "/blocked", Access::ReadOnly),
+        )
         .await?;
-    app.configure_wasi(
-        "files",
-        WasiSettings::new()
-            .preopen(files.directory("allowed"), "/allowed", Access::ReadOnly)
-            .preopen(files.directory("blocked"), "/blocked", Access::ReadOnly),
-    )?;
 
     println!("allowed: {}", read(&loaded, "/allowed/note.txt").await?);
     println!("blocked: {}", read(&loaded, "/blocked/note.txt").await?);
