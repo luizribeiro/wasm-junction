@@ -2,23 +2,26 @@ use wasmtime_wasi::p3::bindings::filesystem::types::{
     Advice, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
 
-use super::{CallError, FromVal, ToVal, Val, shape};
+use super::{CallError, FromVal, ToVal, Val, WasiVal, shape};
 
 macro_rules! string_variant_value {
     ($ty:ty { $($variant:ident => $name:literal),+; $other:ident => $other_name:literal }) => {
-        impl ToVal for $ty {
-            fn to_val(self) -> Val {
-                let (case, value) = match self {
-                    $(Self::$variant => ($name, None),)+
-                    Self::$other(value) => ($other_name, Some(Box::new(value.to_val()))),
+        impl From<$ty> for WasiVal {
+            fn from(value: $ty) -> Self {
+                type Value = $ty;
+                let (case, value) = match value {
+                    $(Value::$variant => ($name, None),)+
+                    Value::$other(value) => ($other_name, Some(Box::new(value.to_val()))),
                 };
-                Val::Variant { case: case.to_owned(), value }
+                Self(Val::Variant { case: case.to_owned(), value })
             }
         }
 
-        impl FromVal for $ty {
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                let Val::Variant { case, value } = value else {
+        impl TryFrom<WasiVal> for $ty {
+            type Error = CallError;
+
+            fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+                let Val::Variant { case, value } = value.0 else {
                     return Err(shape("variant"));
                 };
                 match (case.as_str(), value) {
