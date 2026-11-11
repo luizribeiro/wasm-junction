@@ -3,17 +3,20 @@
 #![cfg(target_family = "wasm")]
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
-use wasm_junction::__private::{Handle, ResourceTable};
-use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, Provided, Provider,
-    Resource, TrapCode, Val, Vals,
-};
-use wasm_junction_conformance::{RESOURCE_CLIENT, RESOURCE_HOST, resource_component};
+use wasm_junction::__private::Handle;
+use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, TrapCode, Val};
+use wasm_junction_conformance::{RESOURCE_CLIENT, resource_component};
 use wasm_junction_jco::JcoEngine;
+
+wasm_junction::bindgen!({
+    path: "../wasm-junction-conformance/resource-wit",
+    interfaces: ["example:resources/host@1.0.0"]
+});
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
@@ -27,30 +30,23 @@ struct DropAttempt {
     marker: Option<u32>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct FailingDropHost(Rc<FailingDropState>);
 
+#[derive(Default)]
 struct FailingDropState {
-    sessions: ResourceTable<String>,
+    sessions: RefCell<HashMap<u32, String>>,
+    next_id: Cell<u32>,
     attempts: RefCell<Vec<DropAttempt>>,
-    active: Cell<usize>,
 }
 
-impl Default for FailingDropHost {
-    fn default() -> Self {
-        Self(Rc::new(FailingDropState {
-            sessions: ResourceTable::new(RESOURCE_HOST, "session"),
-            attempts: RefCell::default(),
-            active: Cell::default(),
-        }))
-    }
-}
+struct Session(u32);
 
 impl FailingDropHost {
     async fn app(&self) -> App {
         let app = App::builder()
             .engine(JcoEngine::new())
-            .provide(Provided::new(RESOURCE_HOST, self.clone()))
+            .provide(host::provider(self.clone()))
             .build()
             .unwrap();
         app.load(
@@ -63,58 +59,47 @@ impl FailingDropHost {
     }
 
     fn remove_failed_resource(&self) {
-        self.0
-            .sessions
-            .take(&Resource::owned(RESOURCE_HOST, "session", 0))
-            .unwrap();
-        self.0.active.set(self.0.active.get() - 1);
+        self.0.sessions.borrow_mut().remove(&0).unwrap();
+    }
+
+    fn active_resources(&self) -> usize {
+        self.0.sessions.borrow().len()
     }
 }
 
-impl Provider for FailingDropHost {
-    fn call<'a>(
-        &'a self,
-        _context: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            match call.function.as_ref() {
-                "[constructor]session" => {
-                    let [Val::String(user)] = call.args.as_slice() else {
-                        return Err(CallError::trap("session constructor expects a user"));
-                    };
-                    let resource = self.0.sessions.insert(user.clone())?;
-                    self.0.active.set(self.0.active.get() + 1);
-                    Ok(vec![Val::Resource(resource)])
-                }
-                "[method]session.profile" => {
-                    let [Val::Resource(session)] = call.args.as_slice() else {
-                        return Err(CallError::trap("session.profile expects a session"));
-                    };
-                    let user = self.0.sessions.with(session, Clone::clone)?;
-                    if user == "refuse" {
-                        return Err(CallError::refused("profile refused"));
-                    }
-                    Ok(vec![Val::from(format!("profile:{user}"))])
-                }
-                function => Err(CallError::unavailable(format!(
-                    "failing resource host has no `{function}` function"
-                ))),
-            }
-        })
+impl host::Host for FailingDropHost {
+    type File = ();
+    type Session = Session;
+
+    fn open_file(&self, _cx: &CallContext, _name: String) -> Result<(), CallError> {
+        Ok(())
     }
 
-    fn drop_resource(&self, cx: &CallContext, resource: Resource) -> Result<(), CallError> {
+    fn session_new(&self, _cx: &CallContext, user: String) -> Result<Session, CallError> {
+        let id = self.0.next_id.get();
+        self.0.next_id.set(id + 1);
+        self.0.sessions.borrow_mut().insert(id, user);
+        Ok(Session(id))
+    }
+
+    fn session_profile(&self, _cx: &CallContext, session: &Session) -> Result<String, CallError> {
+        let user = self.0.sessions.borrow()[&session.0].clone();
+        if user == "refuse" {
+            return Err(CallError::refused("profile refused"));
+        }
+        Ok(format!("profile:{user}"))
+    }
+
+    fn drop_session(&self, cx: &CallContext, session: Session) -> Result<(), CallError> {
         self.0.attempts.borrow_mut().push(DropAttempt {
-            resource: resource.id(),
+            resource: session.0,
             caller: cx.caller().to_string(),
             marker: cx.extensions().get::<DropMarker>().map(|marker| marker.0),
         });
-        if resource.id() == 0 {
+        if session.0 == 0 {
             Err(CallError::trap("drop refused for session#0"))
         } else {
-            drop(self.0.sessions.take(&resource)?);
-            self.0.active.set(self.0.active.get() - 1);
+            self.0.sessions.borrow_mut().remove(&session.0);
             Ok(())
         }
     }
@@ -150,7 +135,7 @@ async fn successful_calls_report_cleanup_failures_after_attempting_every_drop() 
             }
         ]
     );
-    assert_eq!(provider.0.active.get(), 1);
+    assert_eq!(provider.active_resources(), 1);
     provider.remove_failed_resource();
 }
 
@@ -185,7 +170,7 @@ async fn refusals_keep_their_kind_when_cleanup_fails() {
             marker: None,
         }]
     );
-    assert_eq!(provider.0.active.get(), 1);
+    assert_eq!(provider.active_resources(), 1);
     provider.remove_failed_resource();
 }
 
@@ -228,6 +213,6 @@ async fn traps_include_cleanup_failures_after_attempting_every_drop() {
             }
         ]
     );
-    assert_eq!(provider.0.active.get(), 1);
+    assert_eq!(provider.active_resources(), 1);
     provider.remove_failed_resource();
 }

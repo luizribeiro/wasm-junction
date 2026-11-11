@@ -16,9 +16,10 @@ use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use wasm_encoder::{CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection};
 use wasm_encoder::{ImportSection, Instruction, Module, TypeSection, ValType};
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    InputStream, Middleware, Next, OutputStream, Provided, Provider, Resource, TrapCode, Val, Vals,
+    InputStream, Middleware, Next, OutputStream, Resource, TrapCode, Val, Vals,
 };
 use wasm_junction_conformance::{
     CYCLE_A, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, NAMED_VALUE_STREAM_PROBE,
@@ -145,7 +146,7 @@ async fn awaits_an_import_and_uses_a_fresh_instance() {
     let engine = JcoEngine::new();
     let app = App::builder()
         .engine(engine.clone())
-        .provide(Provided::new(DECORATION, DelayedDecoration))
+        .provide(provided(DECORATION, DelayedDecoration))
         .build()
         .unwrap();
     app.load(
@@ -561,7 +562,7 @@ async fn resource_streams_reject_foreign_handles_and_recover() {
     let host = InvalidResourceStreamHost::default();
     let app = App::builder()
         .engine(JcoEngine::new())
-        .provide(Provided::new(RESOURCE_HOST, host.clone()))
+        .provide(provided(RESOURCE_HOST, host.clone()))
         .build()
         .unwrap();
     app.load(
@@ -1084,7 +1085,7 @@ impl Provider for WrongResourceResult {
 async fn provider_resource_results_match_the_import_signature() {
     let app = App::builder()
         .engine(JcoEngine::new())
-        .provide(Provided::new(
+        .provide(provided(
             wasm_junction_conformance::RESOURCE_HOST,
             WrongResourceResult,
         ))
