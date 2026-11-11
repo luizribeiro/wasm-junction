@@ -3,7 +3,7 @@
 use std::future::{IntoFuture, poll_fn};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
@@ -14,7 +14,7 @@ use wasm_junction::{
     InterfaceHandle, Middleware, Next, Resource, TrapCode, Val, Vals,
 };
 #[cfg(feature = "wasi")]
-use wasm_junction::{Caller, LifecycleError, Loaded, WasiSettings};
+use wasm_junction::{Caller, LifecycleError, Loaded};
 use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, RELOAD_GREETER, RESOURCE_CLIENT,
     RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
@@ -630,7 +630,7 @@ fn cloned_wasi_providers_have_independent_configuration() {
 
 #[test]
 #[cfg(feature = "wasi")]
-fn wasi_settings_are_isolated_empty_by_default_and_live() {
+fn wasi_links_are_isolated_empty_by_default_and_live() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
         .build()
@@ -638,7 +638,7 @@ fn wasi_settings_are_isolated_empty_by_default_and_live() {
     let provider = wasm_junction::wasi::provider();
     let first = block_on(
         app.load("first", Component::from_bytes(WASI_COMPONENT).unwrap())
-            .link(provider.clone()),
+            .link(provider.clone().env("GREETING", "one").arg("alpha")),
     )
     .unwrap();
     let second = block_on(
@@ -646,12 +646,6 @@ fn wasi_settings_are_isolated_empty_by_default_and_live() {
             .link(provider),
     )
     .unwrap();
-    app.configure_wasi(
-        "first",
-        WasiSettings::new().env("GREETING", "one").arg("alpha"),
-    )
-    .unwrap();
-
     let read = |component: &Loaded| {
         block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap()
     };
@@ -665,7 +659,8 @@ fn wasi_settings_are_isolated_empty_by_default_and_live() {
         [Val::List(vec![Val::from("alpha")])]
     );
 
-    app.configure_wasi("first", WasiSettings::new().env("GREETING", "two"))
+    first
+        .relink(wasm_junction::wasi::provider().env("GREETING", "two"))
         .unwrap();
     assert_eq!(
         read(&first),
@@ -676,26 +671,54 @@ fn wasi_settings_are_isolated_empty_by_default_and_live() {
 
 #[test]
 #[cfg(feature = "wasi")]
-fn generic_configuration_applies_wasi_settings_to_a_linked_provider() {
+fn relinking_does_not_change_an_in_flight_invocation() {
+    #[derive(Clone)]
+    struct PauseFirstCall {
+        first: Arc<AtomicBool>,
+        barrier: Arc<Barrier>,
+    }
+
+    impl Middleware for PauseFirstCall {
+        async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+            if self.first.swap(false, Ordering::Relaxed) {
+                self.barrier.wait();
+                self.barrier.wait();
+            }
+            next.run(call).await
+        }
+    }
+
+    let pause = PauseFirstCall {
+        first: Arc::new(AtomicBool::new(true)),
+        barrier: Arc::new(Barrier::new(2)),
+    };
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
+        .middleware(pause.clone())
         .build()
         .unwrap();
     let component = block_on(
-        app.load("generic", Component::from_bytes(WASI_COMPONENT).unwrap())
-            .link(wasm_junction::wasi::provider()),
+        app.load("live", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider().env("GREETING", "old")),
     )
     .unwrap();
-    app.configure(
-        "generic",
-        WasiSettings::new().env("GREETING", "configured generically"),
-    );
+    let in_flight = component.clone();
+    let call = std::thread::spawn(move || {
+        block_on(in_flight.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap()
+    });
+    pause.barrier.wait();
+    component
+        .relink(wasm_junction::wasi::provider().env("GREETING", "new"))
+        .unwrap();
+    pause.barrier.wait();
 
     assert_eq!(
-        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")],)).unwrap(),
-        [Val::Option(Some(Box::new(Val::from(
-            "configured generically"
-        ))))]
+        call.join().unwrap(),
+        [Val::Option(Some(Box::new(Val::from("old"))))]
+    );
+    assert_eq!(
+        block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap(),
+        [Val::Option(Some(Box::new(Val::from("new"))))]
     );
 }
 
@@ -710,12 +733,7 @@ fn environment_gate_traces_refuses_and_rewrites() {
         .unwrap();
     let component = block_on(
         app.load("wasi", Component::from_bytes(WASI_COMPONENT).unwrap())
-            .link(wasm_junction::wasi::provider()),
-    )
-    .unwrap();
-    app.configure_wasi(
-        "wasi",
-        WasiSettings::new().env("GREETING", "hello from WASI"),
+            .link(wasm_junction::wasi::provider().env("GREETING", "hello from WASI")),
     )
     .unwrap();
 

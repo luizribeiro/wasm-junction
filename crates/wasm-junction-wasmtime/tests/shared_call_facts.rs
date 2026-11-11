@@ -122,6 +122,28 @@ impl NotesDirectory {
     }
 }
 
+struct ConfigDirectory(PathBuf);
+
+impl ConfigDirectory {
+    fn new(name: &str, contents: &str) -> Self {
+        let id = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "wasm-junction-config-{name}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("note.txt"), contents).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for ConfigDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 impl Drop for NotesDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -208,6 +230,58 @@ fn facts_span_routed_component_and_wasi_calls() {
         .position(|fact| fact.interface == HTTP && fact.context.as_deref() == Some(&authority))
         .unwrap();
     assert!(file < http);
+}
+
+#[test]
+fn routed_components_use_only_their_own_wasi_configuration() {
+    let agent_directory = ConfigDirectory::new("caller", "caller note");
+    let notes_directory = ConfigDirectory::new("callee", "callee note");
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let notes_tools = block_on(
+        app.load(
+            "callee",
+            Component::from_bytes(NOTES_TOOLS_COMPONENT).unwrap(),
+        )
+        .link(
+            wasm_junction::wasi::provider()
+                .env("OWNER", "callee")
+                .preopen(
+                    &notes_directory.0,
+                    "/data",
+                    wasm_junction::wasi::Access::ReadOnly,
+                ),
+        ),
+    )
+    .unwrap();
+    let agent = block_on(
+        app.load("caller", Component::from_bytes(AGENT_COMPONENT).unwrap())
+            .link(
+                wasm_junction::wasi::provider()
+                    .env("OWNER", "caller")
+                    .preopen(
+                        &agent_directory.0,
+                        "/data",
+                        wasm_junction::wasi::Access::ReadOnly,
+                    ),
+            )
+            .link(wasm_junction::wasi::http::provider())
+            .link_component(&notes_tools),
+    )
+    .unwrap()
+    .get::<agent::Agent>()
+    .unwrap();
+
+    assert_eq!(
+        block_on(agent.inspect("/data/note.txt")).unwrap(),
+        (Some("caller".to_owned()), Ok("caller note".to_owned()))
+    );
+    assert_eq!(
+        block_on(agent.route_read("/data/note.txt")).unwrap(),
+        Ok("callee note".to_owned())
+    );
 }
 
 #[test]

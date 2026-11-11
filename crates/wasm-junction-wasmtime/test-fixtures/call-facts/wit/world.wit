@@ -2,6 +2,8 @@ package test:call-facts@0.1.0;
 
 interface agent {
   run: func(path: string, authority: string) -> string;
+  inspect: func(path: string) -> tuple<option<string>, result<string, string>>;
+  route-read: func(path: string) -> result<string, string>;
 }
 
 world fixture {

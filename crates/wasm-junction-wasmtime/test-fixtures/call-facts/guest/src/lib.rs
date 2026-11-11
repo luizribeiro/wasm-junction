@@ -12,6 +12,17 @@ impl exports::test::call_facts::agent::Guest for Component {
             .unwrap_or_else(|error| format!("read error: {error}"));
         format!("{note}|{}", send(authority))
     }
+
+    fn inspect(path: String) -> (Option<String>, Result<String, String>) {
+        (
+            std::env::var("OWNER").ok(),
+            std::fs::read_to_string(path).map_err(|error| format!("{:?}", error.kind())),
+        )
+    }
+
+    fn route_read(path: String) -> Result<String, String> {
+        test::wasi::environment::read_file(&path)
+    }
 }
 
 fn send(authority: String) -> String {

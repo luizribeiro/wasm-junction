@@ -5,9 +5,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use wasm_junction::wasi;
 use wasm_junction::{
-    Access, App, Call, CallError, ChannelDirection, Component, Event, InvocationId, Loaded,
-    Middleware, Next, Val, Vals, WasiSettings,
+    Access, App, Call, CallError, ChannelDirection, Component, Event, InvocationId, LifecycleError,
+    Loaded, Middleware, Next, Val, Vals, WasiSettings,
 };
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
@@ -17,11 +18,15 @@ struct TestDirectory(PathBuf);
 
 impl TestDirectory {
     fn new(name: &str) -> Self {
+        Self::with_contents(name, "a filesystem note")
+    }
+
+    fn with_contents(name: &str, contents: &str) -> Self {
         let path =
             std::env::temp_dir().join(format!("wasm-junction-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("note.txt"), "a filesystem note").unwrap();
+        std::fs::write(path.join("note.txt"), contents).unwrap();
         Self(path)
     }
 }
@@ -131,6 +136,113 @@ fn preopens_default_empty_and_live_configuration_is_readable() {
             "a filesystem note"
         )))))]
     );
+}
+
+fn read_environment(component: &Loaded, runtime: &tokio::runtime::Runtime, name: &str) -> Vals {
+    runtime
+        .block_on(component.call(EXPORT, "read", vec![Val::from(name)]))
+        .unwrap()
+}
+
+fn read_note(component: &Loaded, runtime: &tokio::runtime::Runtime) -> Vals {
+    runtime
+        .block_on(component.call(EXPORT, "read-file", vec![Val::from("/data/note.txt")]))
+        .unwrap()
+}
+
+#[test]
+fn identical_components_keep_separate_environment_and_preopens() {
+    let first_directory = TestDirectory::with_contents("isolation-first", "first note");
+    let second_directory = TestDirectory::with_contents("isolation-second", "second note");
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let load = |name, owner, directory: &TestDirectory| {
+        runtime
+            .block_on(
+                app.load(name, Component::from_bytes(COMPONENT).unwrap())
+                    .link(wasi::provider().env("OWNER", owner).preopen(
+                        &directory.0,
+                        "/data",
+                        Access::ReadOnly,
+                    ))
+                    .into_future(),
+            )
+            .unwrap()
+    };
+    let first = load("first", "first", &first_directory);
+    let second = load("second", "second", &second_directory);
+
+    assert_eq!(
+        read_environment(&first, &runtime, "OWNER"),
+        [Val::Option(Some(Box::new(Val::from("first"))))]
+    );
+    assert_eq!(
+        read_environment(&second, &runtime, "OWNER"),
+        [Val::Option(Some(Box::new(Val::from("second"))))]
+    );
+    assert_eq!(
+        read_note(&first, &runtime),
+        [Val::Result(Ok(Some(Box::new(Val::from("first note")))))]
+    );
+    assert_eq!(
+        read_note(&second, &runtime),
+        [Val::Result(Ok(Some(Box::new(Val::from("second note")))))]
+    );
+}
+
+#[test]
+fn reload_keeps_wasi_configuration_and_unload_drops_it() {
+    let directory = TestDirectory::with_contents("lifecycle", "retained note");
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let component = runtime
+        .block_on(
+            app.load("lifecycle", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasi::provider().env("OWNER", "retained").preopen(
+                    &directory.0,
+                    "/data",
+                    Access::ReadOnly,
+                ))
+                .into_future(),
+        )
+        .unwrap();
+
+    runtime
+        .block_on(
+            component
+                .reload(Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
+        .unwrap();
+    assert_eq!(
+        read_environment(&component, &runtime, "OWNER"),
+        [Val::Option(Some(Box::new(Val::from("retained"))))]
+    );
+    assert_eq!(
+        read_note(&component, &runtime),
+        [Val::Result(Ok(Some(Box::new(Val::from("retained note")))))]
+    );
+
+    runtime.block_on(component.unload().into_future()).unwrap();
+    let error = runtime
+        .block_on(
+            app.load("lifecycle", Component::from_bytes(COMPONENT).unwrap())
+                .into_future(),
+        )
+        .unwrap_err();
+    assert!(matches!(error, LifecycleError::MissingImports(_)));
 }
 
 #[test]
