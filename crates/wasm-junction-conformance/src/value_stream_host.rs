@@ -4,14 +4,14 @@ use wasm_junction::{CallContext, CallError, InputStream, OutputStream, Provided}
 
 use crate::value_stream_bindings::host;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct State {
     strings: Vec<String>,
     lists: Vec<Vec<u32>>,
 }
 
 /// The host used by value-stream conformance scenarios.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ValueStreamHost(Arc<Mutex<State>>);
 
 impl ValueStreamHost {

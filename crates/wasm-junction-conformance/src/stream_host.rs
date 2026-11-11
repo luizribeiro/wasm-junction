@@ -9,7 +9,7 @@ use wasm_junction::{
 
 use crate::stream_bindings::host;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct State {
     writer: Option<OutputStreamWriter>,
     audit: Vec<u8>,
@@ -19,10 +19,10 @@ struct State {
 }
 
 /// The host used by byte-stream conformance scenarios.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct StreamHost(Arc<Mutex<State>>);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct RetainedState {
     first: Vec<u8>,
     input: Option<InputStream>,
@@ -33,10 +33,10 @@ struct RetainedState {
 }
 
 /// A host that retains a guest stream beyond its imported call.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RetainHost(Arc<Mutex<RetainedState>>);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct PoisonState {
     source: Option<OutputStreamWriter>,
     guest: Option<InputStream>,
@@ -44,7 +44,7 @@ struct PoisonState {
 }
 
 /// A host that refuses one import and records any later stream effects.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct PoisonHost(Arc<Mutex<PoisonState>>);
 
 impl StreamHost {

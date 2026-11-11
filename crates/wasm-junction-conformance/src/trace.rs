@@ -7,14 +7,14 @@ use wasm_junction::{
 
 use crate::{SessionId, TranslatorHop};
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct TraceState {
     entries: Vec<String>,
     streams: HashMap<u64, usize>,
 }
 
 /// Middleware that records calls, returns, traps, and invocation boundaries.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Trace(Arc<Mutex<TraceState>>, bool);
 
 impl Trace {
