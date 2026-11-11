@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{error::Error, fmt};
 
-use crate::{BoxFuture, CallError, HostBound, InvocationContext, InvocationId, Resource, Vals};
+use crate::{
+    BoxFuture, CallError, HostBound, InvocationContext, InvocationId, Resource, Signature, Vals,
+};
 
 /// Name shared by applications and engines for the built-in WASI provider.
 pub const WASI_PROVIDER_NAME: &str = "WASI";
@@ -222,6 +224,18 @@ pub trait ImportTarget: HostBound {
 ///
 /// Implement this in an engine crate. Each call must run in a fresh component instance.
 pub trait CompiledComponent: HostBound {
+    /// Returns the shared signature of an imported function.
+    fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+        let _ = (interface, function);
+        None
+    }
+
+    /// Returns the shared signature of an exported function.
+    fn export_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+        let _ = (interface, function);
+        None
+    }
+
     /// Invokes one exported function, routing its imports through `imports`.
     fn call(
         &self,

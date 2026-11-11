@@ -32,6 +32,7 @@ use crate::WASI_HTTP_INTERFACES;
 use crate::WASI_INTERFACES;
 use crate::futures::ActiveFutures;
 use crate::imports::{ResourceDefinition, define_imports};
+use crate::signatures::SignatureMap;
 use crate::stream_types::validate_component_streams;
 use crate::streams::{lower_typed_stream, recover_exported_stream};
 use crate::values::{ExpectedResource, LiftValue, LowerValue, from_wasmtime, to_wasmtime};
@@ -344,6 +345,7 @@ fn compile_component(
 ) -> CompileResult {
     let component =
         Component::new(engine, bytes).map_err(|error| EngineError::new(error.to_string()))?;
+    let signatures = crate::signatures::collect(&component, engine).map_err(EngineError::new)?;
     validate_component_streams(&component, engine, crate::STATIC_STREAM_INTERFACES)
         .map_err(|error| EngineError::new(error.to_string()))?;
     let resources = define_imports(&mut linker, &component)
@@ -355,6 +357,8 @@ fn compile_component(
         pre,
         instantiations,
         resources: resources.into(),
+        import_signatures: signatures.imports,
+        signatures: signatures.exports,
     }))
 }
 
@@ -362,9 +366,31 @@ struct Compiled {
     pre: InstancePre<StoreData>,
     instantiations: Arc<AtomicU64>,
     resources: Arc<[ResourceDefinition]>,
+    import_signatures: SignatureMap,
+    signatures: SignatureMap,
 }
 
 impl CompiledComponent for Compiled {
+    fn import_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<wasm_junction_core::Signature>> {
+        self.import_signatures
+            .get(&(Arc::from(interface), Arc::from(function)))
+            .cloned()
+    }
+
+    fn export_signature(
+        &self,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<wasm_junction_core::Signature>> {
+        self.signatures
+            .get(&(Arc::from(interface), Arc::from(function)))
+            .cloned()
+    }
+
     fn call(
         &self,
         imports: Arc<dyn ImportDispatcher>,

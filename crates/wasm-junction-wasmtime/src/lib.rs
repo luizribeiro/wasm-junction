@@ -18,6 +18,7 @@
 mod engine;
 mod futures;
 mod imports;
+mod signatures;
 mod stream_types;
 mod stream_values;
 mod streams;
