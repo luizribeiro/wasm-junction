@@ -371,6 +371,10 @@ struct Compiled {
 }
 
 impl CompiledComponent for Compiled {
+    fn import_signatures(&self) -> Vec<Arc<wasm_junction_core::Signature>> {
+        self.import_signatures.values().cloned().collect()
+    }
+
     fn import_signature(
         &self,
         interface: &str,

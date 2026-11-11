@@ -16,7 +16,7 @@ use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{ProvidedKind, Provider};
 use crate::{
     BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, HostBound,
-    InvocationId, Middleware, Provided, Resource, Val, Vals, interfaces_compatible,
+    InvocationId, Middleware, Provided, Resource, Signature, Val, Vals, interfaces_compatible,
 };
 
 mod lifecycle;
@@ -193,6 +193,7 @@ impl App {
             .compile(bytes)
             .await
             .map_err(LifecycleError::Compile)?;
+        validate_provider_signatures(&*compiled, &links)?;
         let mut components = self.lock_components();
         let links = self.check_load(&name, &imports, &links, &targets, &components)?;
         lock_or_recover(&self.0.unloaded).remove(&name);
@@ -684,7 +685,7 @@ impl App {
             return Err(ResolveError::Missing);
         };
         match provider {
-            LinkedProvider::Host(provider) => Ok(ResolvedImport::Host {
+            LinkedProvider::Host { provider, .. } => Ok(ResolvedImport::Host {
                 interface: Arc::from(linked_interface),
                 provider: provider.clone(),
             }),
@@ -1578,6 +1579,19 @@ pub enum LifecycleError {
         /// The stable name of the provider the engine cannot serve.
         provider: &'static str,
     },
+    /// A generated host provider does not match the importing component's WIT signature.
+    SignatureMismatch {
+        /// The imported interface.
+        interface: String,
+        /// The imported function.
+        function: String,
+        /// The first differing parameter, or `result`.
+        parameter: String,
+        /// The component's expected shape.
+        expected: String,
+        /// The provider's declared shape.
+        provided: String,
+    },
     /// A reload or unload would remove exports used by components or live handles.
     InUse {
         /// The component that could not be removed.
@@ -1624,6 +1638,16 @@ impl Display for LifecycleError {
                     "selected engine cannot serve linked provider `{provider}`"
                 )
             }
+            Self::SignatureMismatch {
+                interface,
+                function,
+                parameter,
+                expected,
+                provided,
+            } => write!(
+                formatter,
+                "host signature mismatch for `{interface}.{function}` at `{parameter}`: expected {expected}, provided {provided}"
+            ),
             Self::InUse {
                 component,
                 dependents,
@@ -1651,6 +1675,7 @@ impl Error for LifecycleError {
             | Self::MissingImports(_)
             | Self::LinkConflict { .. }
             | Self::UnsupportedLink { .. }
+            | Self::SignatureMismatch { .. }
             | Self::InUse { .. } => None,
         }
     }
@@ -1883,7 +1908,10 @@ fn sorted_link_interfaces<'a>(interfaces: impl Iterator<Item = &'a str>) -> Vec<
 }
 #[derive(Clone)]
 enum LinkedProvider {
-    Host(Arc<dyn Provider>),
+    Host {
+        provider: Arc<dyn Provider>,
+        signatures: Arc<[Arc<Signature>]>,
+    },
     Component(ComponentLink),
     #[cfg(feature = "wasi")]
     Engine {
@@ -1944,9 +1972,15 @@ fn provided_entries(
         ProvidedKind::Interface {
             interface,
             provider,
-            signatures: _,
+            signatures,
         } => (
-            vec![(interface.to_owned(), LinkedProvider::Host(provider))],
+            vec![(
+                interface.to_owned(),
+                LinkedProvider::Host {
+                    provider,
+                    signatures,
+                },
+            )],
             None,
         ),
         #[cfg(feature = "wasi")]
@@ -1973,10 +2007,16 @@ fn provided_entries(
     let ProvidedKind::Interface {
         interface,
         provider,
-        signatures: _,
+        signatures,
     } = kind;
     (
-        vec![(interface.to_owned(), LinkedProvider::Host(provider))],
+        vec![(
+            interface.to_owned(),
+            LinkedProvider::Host {
+                provider,
+                signatures,
+            },
+        )],
         None,
     )
 }
@@ -2033,6 +2073,94 @@ fn register_link(
     Ok(())
 }
 
+fn validate_provider_signatures(
+    compiled: &dyn CompiledComponent,
+    links: &LinkTable,
+) -> Result<(), LifecycleError> {
+    for expected in compiled.import_signatures() {
+        let Some((_, LinkedProvider::Host { signatures, .. })) = links.serves(expected.interface())
+        else {
+            continue;
+        };
+        if signatures.is_empty() {
+            continue;
+        }
+        let Some(provided) = signatures
+            .iter()
+            .find(|signature| signature.function() == expected.function())
+        else {
+            return signature_mismatch(&expected, "function", "present", "missing");
+        };
+        if expected.matches(provided, interfaces_compatible) {
+            continue;
+        }
+        if expected.is_async() != provided.is_async() {
+            return signature_mismatch(
+                &expected,
+                "function mode",
+                if expected.is_async() { "async" } else { "sync" },
+                if provided.is_async() { "async" } else { "sync" },
+            );
+        }
+        if expected.params().len() != provided.params().len() {
+            return signature_mismatch(
+                &expected,
+                "parameters",
+                &expected.params().len().to_string(),
+                &provided.params().len().to_string(),
+            );
+        }
+        for ((expected_name, expected_ty), (provided_name, provided_ty)) in
+            expected.params().iter().zip(provided.params())
+        {
+            if expected_name != provided_name
+                || !expected_ty.matches(provided_ty, &mut interfaces_compatible)
+            {
+                return signature_mismatch(
+                    &expected,
+                    expected_name.as_ref(),
+                    &format!("{expected_name}: {expected_ty}"),
+                    &format!("{provided_name}: {provided_ty}"),
+                );
+            }
+        }
+        if !match (expected.result(), provided.result()) {
+            (Some(expected), Some(provided)) => {
+                expected.matches(provided, &mut interfaces_compatible)
+            }
+            (None, None) => true,
+            _ => false,
+        } {
+            return signature_mismatch(
+                &expected,
+                "result",
+                &expected
+                    .result()
+                    .map_or_else(|| "none".to_owned(), ToString::to_string),
+                &provided
+                    .result()
+                    .map_or_else(|| "none".to_owned(), ToString::to_string),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn signature_mismatch<T>(
+    signature: &Signature,
+    parameter: impl Into<String>,
+    expected: &str,
+    provided: &str,
+) -> Result<T, LifecycleError> {
+    Err(LifecycleError::SignatureMismatch {
+        interface: signature.interface().to_owned(),
+        function: signature.function().to_owned(),
+        parameter: parameter.into(),
+        expected: expected.to_owned(),
+        provided: provided.to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -2079,6 +2207,10 @@ mod tests {
 
     struct RecordEvents(Arc<Mutex<Vec<Event>>>);
 
+    struct SignatureComponent(Arc<Signature>);
+
+    struct SignatureProvider;
+
     impl Middleware for RecordEvents {
         async fn call(&self, call: Call, next: crate::Next) -> Result<Vals, CallError> {
             next.run(call).await
@@ -2086,6 +2218,34 @@ mod tests {
 
         fn event(&self, event: &Event) {
             self.0.lock().unwrap().push(event.clone());
+        }
+    }
+
+    impl CompiledComponent for SignatureComponent {
+        fn import_signatures(&self) -> Vec<Arc<Signature>> {
+            vec![self.0.clone()]
+        }
+
+        fn call(
+            &self,
+            _imports: Arc<dyn ImportDispatcher>,
+            _context: InvocationContext,
+            _component: Arc<str>,
+            _interface: Arc<str>,
+            _function: Arc<str>,
+            _args: Vals,
+        ) -> BoxFuture<'_, Result<Vals, CallError>> {
+            Box::pin(async { unreachable!() })
+        }
+    }
+
+    impl Provider for SignatureProvider {
+        fn call<'a>(
+            &'a self,
+            _cx: &'a CallContext,
+            _call: Call,
+        ) -> BoxFuture<'a, Result<Vals, CallError>> {
+            Box::pin(async { unreachable!() })
         }
     }
 
@@ -2161,6 +2321,91 @@ mod tests {
             .unwrap();
 
         assert_eq!(default_calls.get(), 0);
+    }
+
+    fn resource_signature(
+        interface: &str,
+        resource_interface: &str,
+        is_async: bool,
+    ) -> Arc<Signature> {
+        Arc::new(Signature::new(
+            interface,
+            "read",
+            is_async,
+            [(
+                Arc::from("note"),
+                crate::ValType::Resource {
+                    interface: Arc::from(resource_interface),
+                    name: Arc::from("note"),
+                    ownership: crate::ResourceOwnership::Borrow,
+                },
+            )],
+            Some(crate::ValType::String),
+        ))
+    }
+
+    fn signature_links(interface: &str, signature: Arc<Signature>) -> LinkTable {
+        let mut links = LinkTable::default();
+        links.entries.insert(
+            interface.to_owned(),
+            LinkedProvider::Host {
+                provider: Arc::new(SignatureProvider),
+                signatures: Arc::from([signature]),
+            },
+        );
+        links
+    }
+
+    #[test]
+    fn compatible_resource_interface_versions_match_at_load() {
+        let expected = resource_signature(
+            "example:journal/notes@1.0.0",
+            "example:journal/resources@1.0.0",
+            false,
+        );
+        let provided = resource_signature(
+            "example:journal/notes@1.0.1",
+            "example:journal/resources@1.0.1",
+            false,
+        );
+
+        assert_eq!(
+            validate_provider_signatures(
+                &SignatureComponent(expected),
+                &signature_links("example:journal/notes@1.0.1", provided),
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn sync_and_async_provider_signatures_do_not_match() {
+        let expected = resource_signature(
+            "example:journal/notes@1.0.0",
+            "example:journal/resources@1.0.0",
+            false,
+        );
+        let provided = resource_signature(
+            "example:journal/notes@1.0.0",
+            "example:journal/resources@1.0.0",
+            true,
+        );
+
+        let error = validate_provider_signatures(
+            &SignatureComponent(expected),
+            &signature_links("example:journal/notes@1.0.0", provided),
+        )
+        .unwrap_err();
+
+        assert!(matches!(
+            error,
+            LifecycleError::SignatureMismatch {
+                ref parameter,
+                ref expected,
+                ref provided,
+                ..
+            } if parameter == "function mode" && expected == "sync" && provided == "async"
+        ));
     }
 
     #[test]

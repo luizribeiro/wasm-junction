@@ -14,16 +14,16 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use wasm_encoder::{CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection};
-use wasm_encoder::{ImportSection, Instruction, Module, TypeSection, ValType};
+use wasm_encoder::{ImportSection, Instruction, Module, TypeSection, ValType as WasmValType};
 use wasm_junction::__engine::{
     CompiledComponent, Engine, ImportDispatcher, InvocationContext, WASI_HTTP_PROVIDER_NAME,
     WASI_PROVIDER_NAME,
 };
-use wasm_junction::__private::{Handle, Provider, provided};
+use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatures};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
     InputStream, InterfaceHandle, LifecycleError, Loaded, Middleware, Next, OutputStream, Resource,
-    TrapCode, Val, Vals,
+    Signature, TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, NAMED_VALUE_STREAM_PROBE,
@@ -101,6 +101,56 @@ fn component_importing(dependency: &str, interface: &str) -> Component {
         .encode()
         .unwrap();
     Component::from_bytes(bytes).unwrap()
+}
+
+struct UncalledProvider;
+
+impl Provider for UncalledProvider {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        _call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { unreachable!() })
+    }
+}
+
+#[wasm_bindgen_test]
+async fn load_rejects_a_mismatched_provider_signature() {
+    const INTERFACE: &str = "test:mismatch/notes@1.0.0";
+    let component = component_importing(
+        "package test:mismatch@1.0.0; interface notes { read: func(name: u32); }",
+        INTERFACE,
+    );
+    let provided = Arc::new(Signature::new(
+        INTERFACE,
+        "read",
+        false,
+        [(Arc::from("name"), ValType::String)],
+        None,
+    ));
+
+    let error = App::builder()
+        .build()
+        .unwrap()
+        .load("mismatch", component)
+        .link(provided_with_signatures(
+            INTERFACE,
+            UncalledProvider,
+            [provided],
+        ))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        LifecycleError::SignatureMismatch {
+            ref interface,
+            ref function,
+            ref parameter,
+            ..
+        } if interface == INTERFACE && function == "read" && parameter == "name"
+    ));
 }
 
 #[derive(Clone)]
@@ -1400,7 +1450,7 @@ impl Provider for DelayedDecoration {
 fn jspi_module() -> Vec<u8> {
     let mut module = Module::new();
     let mut types = TypeSection::new();
-    types.ty().function([], [ValType::I32]);
+    types.ty().function([], [WasmValType::I32]);
     module.section(&types);
     let mut imports = ImportSection::new();
     imports.import("host", "delayed", EntityType::Function(0));

@@ -224,6 +224,11 @@ pub trait ImportTarget: HostBound {
 ///
 /// Implement this in an engine crate. Each call must run in a fresh component instance.
 pub trait CompiledComponent: HostBound {
+    /// Returns every shared imported function signature.
+    fn import_signatures(&self) -> Vec<Arc<Signature>> {
+        Vec::new()
+    }
+
     /// Returns the shared signature of an imported function.
     fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
         let _ = (interface, function);

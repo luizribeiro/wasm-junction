@@ -133,6 +133,10 @@ struct BrowserCompiled {
 }
 
 impl CompiledComponent for BrowserCompiled {
+    fn import_signatures(&self) -> Vec<Arc<wasm_junction_core::Signature>> {
+        self.signatures.import_signatures()
+    }
+
     fn import_signature(
         &self,
         interface: &str,

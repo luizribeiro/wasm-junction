@@ -46,6 +46,10 @@ struct NativeCompiled {
 }
 
 impl CompiledComponent for NativeCompiled {
+    fn import_signatures(&self) -> Vec<Arc<wasm_junction_core::Signature>> {
+        self.plan.signatures.import_signatures()
+    }
+
     fn import_signature(
         &self,
         interface: &str,

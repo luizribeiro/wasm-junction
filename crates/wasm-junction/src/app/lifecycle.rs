@@ -5,6 +5,7 @@ use super::{
     App, ClaimedLinks, Generation, LifecycleError, LinkTable, LinkedImports, LinkedProvider,
     LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
     lock_or_recover, sorted_resource_exports, validate_linked_imports,
+    validate_provider_signatures,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -162,6 +163,7 @@ impl App {
                 .get(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
             let links = self.reload_links(&replacement, loaded, &components)?;
+            validate_provider_signatures(&*compiled, &links)?;
             let loaded = components
                 .get_mut(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;

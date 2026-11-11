@@ -49,7 +49,10 @@ pub struct Provided {
     kind: ProvidedKind,
 }
 
-/// Constructs the opaque link value produced by generated bindings.
+/// Constructs a hand-written link without WIT signatures.
+///
+/// Load-time signature compatibility checks are skipped for links built through this low-level
+/// helper. Generated providers use [`provided_with_signatures`] and are checked.
 #[doc(hidden)]
 #[must_use]
 pub fn provided(interface: &'static str, provider: impl Provider + 'static) -> Provided {

@@ -7,8 +7,8 @@ mod support;
 use std::sync::Arc;
 
 use wasm_junction::{
-    App, Call, CallContext, CallError, CallErrorKind, Caller, Component, Middleware, Next,
-    TypedCall, Vals,
+    App, Call, CallContext, CallError, CallErrorKind, Caller, Component, LifecycleError,
+    Middleware, Next, TypedCall, Vals,
 };
 
 wasm_junction::bindgen!({ path: "tests/fixtures/host/wit" });
@@ -25,6 +25,17 @@ const PLUGIN_WIT: &str = r"
       clear: func();
     }
     world plugin { import notes; export summaries; }
+";
+const MISMATCHED_NOTES_WIT: &str = r"
+    package example:journal@0.1.0;
+    interface notes {
+      record note { title: string, body: option<string> }
+      enum access-error { missing, denied }
+      read: func(name: u32) -> result<note, access-error>;
+      search: async func(query: string, limit: u32) -> list<note>;
+      clear: func();
+    }
+    world plugin { import notes; }
 ";
 
 impl notes::Host for Journal {
@@ -114,6 +125,29 @@ fn generated_views_expose_named_signatures() {
     ));
     assert!(!signature.is_async());
     assert!(notes::Search::signature().is_async());
+}
+
+#[test]
+fn mismatched_generated_provider_is_refused_at_load() {
+    let builder = App::builder();
+    #[cfg(not(feature = "wasmtime"))]
+    let builder = builder.engine(support::FakeEngine);
+    let app = builder.build().unwrap();
+    let component =
+        Component::from_bytes(support::component_bytes(MISMATCHED_NOTES_WIT, "plugin")).unwrap();
+    let error = support::block_on(app.load("plugin", component).link(notes::provider(Journal)))
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        LifecycleError::SignatureMismatch {
+            ref interface,
+            ref function,
+            ref parameter,
+            ..
+        } if interface == notes::INTERFACE && function == "read" && parameter == "name"
+    ));
+    assert!(error.to_string().contains("expected name: u32"));
 }
 
 #[test]
