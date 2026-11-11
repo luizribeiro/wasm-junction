@@ -4,26 +4,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use wasm_junction::{
-    App, AppBuilder, BoxFuture, Call, CallContext, CallError, Component, Middleware, Next,
-    Provided, Provider, Val, Vals,
+    App, AppBuilder, Call, CallContext, CallError, Component, Middleware, Next, Val, Vals,
 };
-use wasm_junction_conformance::{DISPATCH_PINGER, DISPATCH_RUNNER, dispatch_component};
+use wasm_junction_conformance::{DISPATCH_RUNNER, dispatch_component};
 use wasm_junction_wasmtime::WasmtimeEngine;
+
+wasm_junction::bindgen!({ path: "../wasm-junction-conformance/dispatch-wit" });
 
 struct Ping;
 
-impl Provider for Ping {
-    fn call<'a>(
-        &'a self,
-        _context: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            let [Val::U32(value)] = call.args.as_slice() else {
-                return Err(CallError::trap("ping expected one u32"));
-            };
-            Ok(vec![Val::U32(value + 1)])
-        })
+impl pinger::Host for Ping {
+    fn ping(&self, _context: &CallContext, value: u32) -> Result<u32, CallError> {
+        Ok(value + 1)
     }
 }
 
@@ -46,7 +38,7 @@ impl Middleware for Counting {
 pub(crate) async fn loaded(middleware: Option<Counting>) -> App {
     let builder = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(Provided::new(DISPATCH_PINGER, Ping));
+        .provide(pinger::provider(Ping));
     let app = add_middleware(builder, middleware).build().unwrap();
     app.load(
         "dispatch",
