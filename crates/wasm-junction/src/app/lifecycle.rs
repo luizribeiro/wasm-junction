@@ -359,8 +359,25 @@ fn breaking_dependents(
                 dependents.push(format!("{consumer} links `{interface}`"));
             }
         }
+        for (interface, target) in &component.component_links {
+            if target.name.as_ref() == name
+                && components
+                    .get(name)
+                    .is_some_and(|provider| Arc::ptr_eq(&provider.identity, &target.identity))
+                && !exports
+                    .iter()
+                    .any(|export| interfaces_compatible(interface, export))
+            {
+                dependents.push(consumer.clone());
+            }
+        }
         for interface in &component.imports {
-            if component.links.contains_key(interface) {
+            if component.links.contains_key(interface)
+                || component
+                    .component_links
+                    .keys()
+                    .any(|linked| interfaces_compatible(interface, linked))
+            {
                 continue;
             }
             let candidates =
