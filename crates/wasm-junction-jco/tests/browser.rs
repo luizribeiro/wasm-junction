@@ -15,14 +15,18 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use wasm_encoder::{CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection};
 use wasm_encoder::{ImportSection, Instruction, Module, TypeSection, ValType};
-use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
-use wasm_junction::__private::{Provider, provided};
+use wasm_junction::__engine::{
+    CompiledComponent, Engine, ImportDispatcher, InvocationContext, WASI_HTTP_PROVIDER_NAME,
+    WASI_PROVIDER_NAME,
+};
+use wasm_junction::__private::{Handle, Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    InputStream, Middleware, Next, OutputStream, Resource, TrapCode, Val, Vals,
+    InputStream, InterfaceHandle, LifecycleError, Loaded, Middleware, Next, OutputStream, Resource,
+    TrapCode, Val, Vals,
 };
 use wasm_junction_conformance::{
-    CYCLE_A, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, NAMED_VALUE_STREAM_PROBE,
+    CYCLE_A, CYCLE_B, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, NAMED_VALUE_STREAM_PROBE,
     PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
     RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR,
     TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
@@ -33,31 +37,70 @@ use wasm_junction_conformance::{
     trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
+use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
+use wit_parser::{ManglingAndAbi, Resolve};
 
 wasm_junction::bindgen!({ path: "../wasm-junction-conformance/dispatch-wit" });
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 #[wasm_bindgen_test]
-fn wasi_provider_is_rejected_during_build() {
-    let error = App::builder()
-        .provide(wasm_junction::wasi::provider())
-        .build()
-        .err()
-        .unwrap();
+async fn wasi_provider_is_rejected_during_load() {
+    let app = App::builder().build().unwrap();
+    let error = app
+        .load(
+            "wasi",
+            component_importing(
+                "package wasi:cli@0.2.12; interface environment { get-environment: func() -> list<tuple<string, string>>; }",
+                "wasi:cli/environment@0.2.12",
+            ),
+        )
+        .link(wasm_junction::wasi::provider())
+        .await
+        .unwrap_err();
 
-    assert!(error.to_string().contains("does not provide WASI yet"));
+    assert!(matches!(
+        error,
+        LifecycleError::UnsupportedLink { provider } if provider == WASI_PROVIDER_NAME
+    ));
 }
 
 #[wasm_bindgen_test]
-fn wasi_http_provider_is_rejected_during_build() {
-    let error = App::builder()
-        .provide(wasm_junction::wasi::http::provider())
-        .build()
-        .err()
-        .unwrap();
+async fn wasi_http_provider_is_rejected_during_load() {
+    let app = App::builder().build().unwrap();
+    let error = app
+        .load(
+            "http",
+            component_importing(
+                "package wasi:http@0.2.12; interface types {}",
+                "wasi:http/types@0.2.12",
+            ),
+        )
+        .link(wasm_junction::wasi::http::provider())
+        .await
+        .unwrap_err();
 
-    assert!(error.to_string().contains("does not provide WASI HTTP yet"));
+    assert!(matches!(
+        error,
+        LifecycleError::UnsupportedLink { provider } if provider == WASI_HTTP_PROVIDER_NAME
+    ));
+}
+
+fn component_importing(dependency: &str, interface: &str) -> Component {
+    let mut resolve = Resolve::default();
+    resolve.push_str("dependency.wit", dependency).unwrap();
+    let fixture = format!("package test:client@1.0.0; world plugin {{ import {interface}; }}");
+    let package = resolve.push_str("fixture.wit", &fixture).unwrap();
+    let world = resolve.select_world(&[package], Some("plugin")).unwrap();
+    let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32);
+    embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8).unwrap();
+    let bytes = ComponentEncoder::default()
+        .module(&module)
+        .unwrap()
+        .validate(true)
+        .encode()
+        .unwrap();
+    Component::from_bytes(bytes).unwrap()
 }
 
 #[derive(Clone)]
@@ -144,20 +187,18 @@ async fn suspends_and_resumes_a_core_wasm_call() {
 #[wasm_bindgen_test]
 async fn awaits_an_import_and_uses_a_fresh_instance() {
     let engine = JcoEngine::new();
-    let app = App::builder()
-        .engine(engine.clone())
-        .provide(provided(DECORATION, DelayedDecoration))
-        .build()
+    let app = App::builder().engine(engine.clone()).build().unwrap();
+    let translator = app
+        .load(
+            "translator",
+            Component::from_bytes(translator_component()).unwrap(),
+        )
+        .link(provided(DECORATION, DelayedDecoration))
+        .await
         .unwrap();
-    app.load(
-        "translator",
-        Component::from_bytes(translator_component()).unwrap(),
-    )
-    .await
-    .unwrap();
     for text in ["first", "second"] {
-        let result = app
-            .call("translator", TRANSLATOR, "translate", vec![Val::from(text)])
+        let result = translator
+            .call(TRANSLATOR, "translate", vec![Val::from(text)])
             .await
             .unwrap();
         assert_eq!(result, [Val::from(format!("host: {text} #1"))]);
@@ -232,13 +273,15 @@ async fn integer_divide_by_zero_guest_trap_has_a_portable_code() {
 
 async fn common_guest_trap(function: &str) -> CallError {
     let app = App::builder().engine(JcoEngine::new()).build().unwrap();
-    app.load(
-        "trap-probe",
-        Component::from_bytes(trap_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    app.call("trap-probe", TRAP_PROBE, function, Vec::new())
+    let component = app
+        .load(
+            "trap-probe",
+            Component::from_bytes(trap_component()).unwrap(),
+        )
+        .await
+        .unwrap();
+    component
+        .call(TRAP_PROBE, function, Vec::new())
         .await
         .unwrap_err()
 }
@@ -354,39 +397,32 @@ async fn host_value_stream_items_reach_the_guest_in_order() {
     let app = App::builder()
         .engine(JcoEngine::new())
         .middleware(FilterValueItems)
-        .provide(host.clone().provided())
         .build()
         .unwrap();
-    app.load(
-        "value-streams",
-        Component::from_bytes(value_stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
+    let component = app
+        .load(
+            "value-streams",
+            Component::from_bytes(value_stream_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
+        .unwrap();
 
     let input =
         OutputStream::from_items(["first".to_owned(), "hidden".to_owned(), "second".to_owned()]);
     assert_eq!(
-        app.call(
-            "value-streams",
-            VALUE_STREAM_PROBE,
-            "echo-strings",
-            vec![input.into()],
-        )
-        .await
-        .unwrap(),
+        component
+            .call(VALUE_STREAM_PROBE, "echo-strings", vec![input.into()],)
+            .await
+            .unwrap(),
         [Val::List(vec![Val::from("first"), Val::from("second")])]
     );
 
     assert_eq!(
-        app.call(
-            "value-streams",
-            VALUE_STREAM_PROBE,
-            "exchange-strings",
-            Vec::new(),
-        )
-        .await
-        .unwrap(),
+        component
+            .call(VALUE_STREAM_PROBE, "exchange-strings", Vec::new(),)
+            .await
+            .unwrap(),
         [Val::List(vec![
             Val::from("host one"),
             Val::from("host two")
@@ -394,13 +430,8 @@ async fn host_value_stream_items_reach_the_guest_in_order() {
     );
     assert_eq!(host.strings(), ["guest one", "guest two"]);
 
-    let mut returned = app
-        .call(
-            "value-streams",
-            VALUE_STREAM_PROBE,
-            "return-host-strings",
-            Vec::new(),
-        )
+    let mut returned = component
+        .call(VALUE_STREAM_PROBE, "return-host-strings", Vec::new())
         .await
         .unwrap();
     let Val::Stream(stream) = returned.remove(0) else {
@@ -418,28 +449,22 @@ async fn host_value_stream_items_reach_the_guest_in_order() {
 
 #[wasm_bindgen_test]
 async fn value_stream_recovers_after_the_guest_drops_early() {
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(ValueStreamHost::default().provided())
-        .build()
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let component = app
+        .load(
+            "value-streams",
+            Component::from_bytes(value_stream_component()).unwrap(),
+        )
+        .link(ValueStreamHost::default().provided())
+        .await
         .unwrap();
-    app.load(
-        "value-streams",
-        Component::from_bytes(value_stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
 
     let (writer, output) = OutputStream::<String>::channel();
     writer.write(["first".to_owned()]).await.unwrap();
-    app.call(
-        "value-streams",
-        VALUE_STREAM_PROBE,
-        "drop-strings",
-        vec![output.into()],
-    )
-    .await
-    .unwrap();
+    component
+        .call(VALUE_STREAM_PROBE, "drop-strings", vec![output.into()])
+        .await
+        .unwrap();
     assert_eq!(
         writer
             .write(["late".to_owned()])
@@ -449,62 +474,55 @@ async fn value_stream_recovers_after_the_guest_drops_early() {
         "stream reader is closed"
     );
     assert!(
-        app.call(
-            "value-streams",
-            VALUE_STREAM_PROBE,
-            "echo-strings",
-            vec![OutputStream::from_items(["recovered".to_owned()]).into()],
-        )
-        .await
-        .is_ok()
+        component
+            .call(
+                VALUE_STREAM_PROBE,
+                "echo-strings",
+                vec![OutputStream::from_items(["recovered".to_owned()]).into()],
+            )
+            .await
+            .is_ok()
     );
 }
 
 #[wasm_bindgen_test]
 async fn nested_and_named_value_streams_round_trip() {
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(ValueStreamHost::default().provided())
-        .build()
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let provider = ValueStreamHost::default().provided();
+    let values = app
+        .load(
+            "values",
+            Component::from_bytes(value_stream_component()).unwrap(),
+        )
+        .link(provider.clone())
+        .await
         .unwrap();
-    app.load(
-        "values",
-        Component::from_bytes(value_stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    app.load(
-        "named",
-        Component::from_bytes(named_value_stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
+    let named = app
+        .load(
+            "named",
+            Component::from_bytes(named_value_stream_component()).unwrap(),
+        )
+        .link(provider)
+        .await
+        .unwrap();
 
     let item = Val::List(vec![Val::Option(Some(Box::new(Val::from("nested"))))]);
     let stream = OutputStream::from_items([item.clone()]).__into_handle_with(Ok);
     assert_eq!(
-        app.call(
-            "values",
-            VALUE_STREAM_PROBE,
-            "echo-nested",
-            vec![Val::Stream(stream)]
-        )
-        .await
-        .unwrap(),
+        values
+            .call(VALUE_STREAM_PROBE, "echo-nested", vec![Val::Stream(stream)])
+            .await
+            .unwrap(),
         [Val::List(vec![item])]
     );
 
     let note = Val::Record(vec![("text".to_owned(), Val::from("hello"))]);
     let stream = OutputStream::from_items([note.clone()]).__into_handle_with(Ok);
     assert_eq!(
-        app.call(
-            "named",
-            NAMED_VALUE_STREAM_PROBE,
-            "echo",
-            vec![Val::Stream(stream)]
-        )
-        .await
-        .unwrap(),
+        named
+            .call(NAMED_VALUE_STREAM_PROBE, "echo", vec![Val::Stream(stream)])
+            .await
+            .unwrap(),
         [Val::List(vec![note])]
     );
 }
@@ -567,25 +585,18 @@ impl Provider for InvalidResourceStreamHost {
 #[wasm_bindgen_test]
 async fn resource_streams_reject_foreign_handles_and_recover() {
     let host = InvalidResourceStreamHost::default();
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(provided(RESOURCE_HOST, host.clone()))
-        .build()
-        .unwrap();
-    app.load(
-        "resources",
-        Component::from_bytes(resource_stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-
-    let error = app
-        .call(
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let resources = app
+        .load(
             "resources",
-            RESOURCE_CLIENT,
-            "send-invalid-sessions",
-            Vec::new(),
+            Component::from_bytes(resource_stream_component()).unwrap(),
         )
+        .link(provided(RESOURCE_HOST, host.clone()))
+        .await
+        .unwrap();
+
+    let error = resources
+        .call(RESOURCE_CLIENT, "send-invalid-sessions", Vec::new())
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -596,7 +607,8 @@ async fn resource_streams_reject_foreign_handles_and_recover() {
     );
     assert_eq!(host.0.active.load(Ordering::Relaxed), 0);
     assert_eq!(
-        app.call("resources", RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
+        resources
+            .call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
             .await
             .unwrap(),
         [Val::from("profile:recovered")]
@@ -608,13 +620,8 @@ async fn resource_streams_reject_foreign_handles_and_recover() {
         "session",
         7,
     )]);
-    let error = app
-        .call(
-            "resources",
-            RESOURCE_CLIENT,
-            "use-sessions",
-            vec![foreign.into()],
-        )
+    let error = resources
+        .call(RESOURCE_CLIENT, "use-sessions", vec![foreign.into()])
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -624,7 +631,8 @@ async fn resource_streams_reject_foreign_handles_and_recover() {
             .contains("does not match the resource type")
     );
     assert_eq!(
-        app.call("resources", RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
+        resources
+            .call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
             .await
             .unwrap(),
         [Val::from("profile:recovered")]
@@ -644,30 +652,28 @@ async fn browser_dispatch_benchmark() {
     const INSTANTIATIONS: u32 = 1_000;
     const SAMPLES: usize = 5;
 
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(pinger::provider(DispatchHost))
-        .build()
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let dispatch = app
+        .load(
+            "dispatch",
+            Component::from_bytes(dispatch_component()).unwrap(),
+        )
+        .link(pinger::provider(DispatchHost))
+        .await
         .unwrap();
-    app.load(
-        "dispatch",
-        Component::from_bytes(dispatch_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    dispatch_imports(&app, 1).await;
-    dispatch_noop(&app).await;
+    dispatch_imports(&dispatch, 1).await;
+    dispatch_noop(&dispatch).await;
 
     let mut imports = Vec::with_capacity(SAMPLES);
     let mut instances = Vec::with_capacity(SAMPLES);
     for _ in 0..SAMPLES {
         let start = benchmark_now();
-        dispatch_imports(&app, CALLS).await;
+        dispatch_imports(&dispatch, CALLS).await;
         imports.push((benchmark_now() - start) * 1_000.0 / f64::from(CALLS));
 
         let start = benchmark_now();
         for _ in 0..INSTANTIATIONS {
-            dispatch_noop(&app).await;
+            dispatch_noop(&dispatch).await;
         }
         instances.push((benchmark_now() - start) * 1_000.0 / f64::from(INSTANTIATIONS));
     }
@@ -690,22 +696,17 @@ impl pinger::Host for DispatchHost {
     }
 }
 
-async fn dispatch_imports(app: &App, iterations: u32) {
-    let values = app
-        .call(
-            "dispatch",
-            DISPATCH_RUNNER,
-            "imports",
-            vec![Val::U32(iterations)],
-        )
+async fn dispatch_imports(component: &Loaded, iterations: u32) {
+    let values = component
+        .call(DISPATCH_RUNNER, "imports", vec![Val::U32(iterations)])
         .await
         .unwrap();
     assert_eq!(values, [Val::U32(iterations)]);
 }
 
-async fn dispatch_noop(app: &App) {
-    let values = app
-        .call("dispatch", DISPATCH_RUNNER, "noop", Vec::new())
+async fn dispatch_noop(component: &Loaded) {
+    let values = component
+        .call(DISPATCH_RUNNER, "noop", Vec::new())
         .await
         .unwrap();
     assert_eq!(values, [Val::U32(0)]);
@@ -717,12 +718,10 @@ async fn browser_reload_benchmark() {
     const SAMPLES: usize = 5;
 
     let host = ReloadHost::default();
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(host.provided())
-        .build()
-        .unwrap();
-    app.load("greeter", benchmark_component(reload_v1_component()))
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let greeter = app
+        .load("greeter", benchmark_component(reload_v1_component()))
+        .link(host.provided())
         .await
         .unwrap();
 
@@ -739,9 +738,7 @@ async fn browser_reload_benchmark() {
             reload_v1_component()
         };
         let start = benchmark_now();
-        app.reload("greeter", benchmark_component(bytes))
-            .await
-            .unwrap();
+        greeter.reload(benchmark_component(bytes)).await.unwrap();
         reloads.push(benchmark_now() - start);
         pauses.push(benchmark_heartbeat_finish(&heartbeat, 1).await);
     }
@@ -774,19 +771,17 @@ fn median(samples: &[f64]) -> f64 {
 async fn retired_generation_drops_after_its_last_call() {
     let engine = TrackingEngine::new();
     let host = ReloadHost::default();
-    let app = App::builder()
-        .engine(engine.clone())
-        .provide(host.clone().provided())
-        .build()
+    let app = App::builder().engine(engine.clone()).build().unwrap();
+    let loaded = app
+        .load(
+            "greeter",
+            Component::from_bytes(reload_v1_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
         .unwrap();
-    app.load(
-        "greeter",
-        Component::from_bytes(reload_v1_component()).unwrap(),
-    )
-    .await
-    .unwrap();
     let old = engine.compilation(0);
-    let greeter = app.get::<ReloadGreeter>("greeter").unwrap();
+    let greeter = loaded.get::<ReloadGreeter>().unwrap();
     let mut slow = Box::pin(greeter.greet_slow("Ada"));
     poll_fn(|context| match slow.as_mut().poll(context) {
         Poll::Pending => Poll::Ready(()),
@@ -795,12 +790,10 @@ async fn retired_generation_drops_after_its_last_call() {
     .await;
     host.wait_until_entered().await;
 
-    app.reload(
-        "greeter",
-        Component::from_bytes(reload_v2_component()).unwrap(),
-    )
-    .await
-    .unwrap();
+    loaded
+        .reload(Component::from_bytes(reload_v2_component()).unwrap())
+        .await
+        .unwrap();
     assert!(old.upgrade().is_some());
     host.release();
     assert_eq!(slow.await.unwrap(), "v1: hello, Ada");
@@ -810,30 +803,26 @@ async fn retired_generation_drops_after_its_last_call() {
 #[wasm_bindgen_test]
 async fn old_generation_stays_alive_until_its_returned_stream_ends() {
     let engine = TrackingEngine::new();
-    let app = App::builder()
-        .engine(engine.clone())
-        .provide(StreamHost::default().provided())
-        .build()
+    let app = App::builder().engine(engine.clone()).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(StreamHost::default().provided())
+        .await
         .unwrap();
-    app.load(
-        "streams",
-        Component::from_bytes(stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
     let old = engine.compilation(0);
-    let mut returned = app
-        .call("streams", STREAM_PROBE, "return-host", Vec::new())
+    let mut returned = streams
+        .call(STREAM_PROBE, "return-host", Vec::new())
         .await
         .unwrap();
     let stream = InputStream::try_from(returned.remove(0)).unwrap();
 
-    app.reload(
-        "streams",
-        Component::from_bytes(stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
+    streams
+        .reload(Component::from_bytes(stream_component()).unwrap())
+        .await
+        .unwrap();
     assert!(old.upgrade().is_some());
     assert_eq!(stream.read_all().await.unwrap(), b"Have a good day.");
     assert!(old.upgrade().is_none());
@@ -842,21 +831,18 @@ async fn old_generation_stays_alive_until_its_returned_stream_ends() {
 #[wasm_bindgen_test]
 async fn host_streams_reach_the_guest_and_close_on_early_drop() {
     let host = StreamHost::default();
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(host.clone().provided())
-        .build()
-        .unwrap();
-    app.load(
-        "streams",
-        Component::from_bytes(stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-
-    let mut nested = app
-        .call(
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let streams = app
+        .load(
             "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
+        .unwrap();
+
+    let mut nested = streams
+        .call(
             STREAM_PROBE,
             "echo-optional",
             vec![Val::Option(Some(Box::new(
@@ -877,7 +863,8 @@ async fn host_streams_reach_the_guest_and_close_on_early_drop() {
         b"nested export"
     );
 
-    app.call("streams", STREAM_PROBE, "drop-early", Vec::new())
+    streams
+        .call(STREAM_PROBE, "drop-early", Vec::new())
         .await
         .unwrap();
     assert!(host.reader_closed());
@@ -886,8 +873,8 @@ async fn host_streams_reach_the_guest_and_close_on_early_drop() {
         Some("stream reader is closed")
     );
 
-    let error = app
-        .call("streams", STREAM_PROBE, "return-guest", Vec::new())
+    let error = streams
+        .call(STREAM_PROBE, "return-guest", Vec::new())
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -897,19 +884,17 @@ async fn host_streams_reach_the_guest_and_close_on_early_drop() {
 #[wasm_bindgen_test]
 async fn guest_reads_the_first_chunk_before_requesting_the_second() {
     let host = StreamHost::default();
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(host.clone().provided())
-        .build()
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
         .unwrap();
-    app.load(
-        "streams",
-        Component::from_bytes(stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    let result = app
-        .call("streams", STREAM_PROBE, "incremental", Vec::new())
+    let result = streams
+        .call(STREAM_PROBE, "incremental", Vec::new())
         .await
         .unwrap();
     assert_eq!(result, [Val::from("first second")]);
@@ -919,18 +904,17 @@ async fn guest_reads_the_first_chunk_before_requesting_the_second() {
 #[wasm_bindgen_test]
 async fn open_guest_stream_is_aborted_when_its_store_ends() {
     let host = RetainHost::default();
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(host.clone().provided())
-        .build()
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
         .unwrap();
-    app.load(
-        "streams",
-        Component::from_bytes(stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    app.call("streams", STREAM_PROBE, "leave-open", Vec::new())
+    streams
+        .call(STREAM_PROBE, "leave-open", Vec::new())
         .await
         .unwrap();
 
@@ -946,19 +930,17 @@ async fn open_guest_stream_is_aborted_when_its_store_ends() {
 #[wasm_bindgen_test]
 async fn poisoned_invocation_blocks_further_stream_effects() {
     let host = PoisonHost::default();
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(host.clone().provided())
-        .build()
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
         .unwrap();
-    app.load(
-        "streams",
-        Component::from_bytes(stream_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    let error = app
-        .call("streams", STREAM_PROBE, "poison-streams", Vec::new())
+    let error = streams
+        .call(STREAM_PROBE, "poison-streams", Vec::new())
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -980,19 +962,17 @@ async fn poisoned_invocation_blocks_further_stream_effects() {
 #[wasm_bindgen_test]
 async fn completed_invocation_cleans_up_retained_host_resources() {
     let host = ResourceHost::default();
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(host.clone().provided())
-        .build()
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let component = app
+        .load(
+            "resource-client",
+            Component::from_bytes(resource_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
         .unwrap();
-    app.load(
-        "resource-client",
-        Component::from_bytes(resource_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    let result = app
-        .call("resource-client", RESOURCE_CLIENT, "retain", Vec::new())
+    let result = component
+        .call(RESOURCE_CLIENT, "retain", Vec::new())
         .await
         .unwrap();
     assert_eq!(result, [Val::from("profile:Grace")]);
@@ -1002,44 +982,29 @@ async fn completed_invocation_cleans_up_retained_host_resources() {
 #[wasm_bindgen_test]
 async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     let host = ResourceHost::default();
-    let app = resource_app(host.clone()).await;
+    let (app, component) = resource_app(host.clone()).await;
 
     let owned = one_resource(
         &call_resource_host(&app, "[constructor]session", vec![Val::from("Lin")]).await,
     );
     let borrowed = owned.borrow();
-    let inspected = app
-        .call(
-            "resource-client",
-            RESOURCE_CLIENT,
-            "inspect",
-            vec![Val::Resource(borrowed)],
-        )
+    let inspected = component
+        .call(RESOURCE_CLIENT, "inspect", vec![Val::Resource(borrowed)])
         .await
         .unwrap();
     assert_eq!(inspected, [Val::from("profile:Lin")]);
     assert_eq!(host.active_resources(), 1);
 
     let borrowed = owned.borrow();
-    let error = app
-        .call(
-            "resource-client",
-            RESOURCE_CLIENT,
-            "round-trip",
-            vec![Val::Resource(borrowed)],
-        )
+    let error = component
+        .call(RESOURCE_CLIENT, "round-trip", vec![Val::Resource(borrowed)])
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(error.to_string().contains("requires Own"), "{error}");
 
-    let returned = app
-        .call(
-            "resource-client",
-            RESOURCE_CLIENT,
-            "round-trip",
-            vec![Val::Resource(owned)],
-        )
+    let returned = component
+        .call(RESOURCE_CLIENT, "round-trip", vec![Val::Resource(owned)])
         .await
         .unwrap();
     let [Val::Resource(returned)] = returned.as_slice() else {
@@ -1093,27 +1058,20 @@ impl Provider for WrongResourceResult {
 
 #[wasm_bindgen_test]
 async fn provider_resource_results_match_the_import_signature() {
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(provided(
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let component = app
+        .load(
+            "resource-client",
+            Component::from_bytes(resource_component()).unwrap(),
+        )
+        .link(provided(
             wasm_junction_conformance::RESOURCE_HOST,
             WrongResourceResult,
         ))
-        .build()
+        .await
         .unwrap();
-    app.load(
-        "resource-client",
-        Component::from_bytes(resource_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    let error = app
-        .call(
-            "resource-client",
-            RESOURCE_CLIENT,
-            "run",
-            vec![Val::Bool(false)],
-        )
+    let error = component
+        .call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -1124,19 +1082,17 @@ async fn provider_resource_results_match_the_import_signature() {
     );
 }
 
-async fn resource_app(host: ResourceHost) -> App {
-    let app = App::builder()
-        .engine(JcoEngine::new())
-        .provide(host.provided())
-        .build()
+async fn resource_app(host: ResourceHost) -> (App, Loaded) {
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let component = app
+        .load(
+            "resource-client",
+            Component::from_bytes(resource_component()).unwrap(),
+        )
+        .link(host.provided())
+        .await
         .unwrap();
-    app.load(
-        "resource-client",
-        Component::from_bytes(resource_component()).unwrap(),
-    )
-    .await
-    .unwrap();
-    app
+    (app, component)
 }
 
 async fn call_resource_host(app: &App, function: &str, args: Vals) -> Vals {
@@ -1224,12 +1180,47 @@ impl Middleware for AwaitRoutedCall {
     }
 }
 
-struct CountCalls(Rc<Cell<usize>>);
+struct RecordCalls(Rc<RefCell<Vec<String>>>);
 
-impl Middleware for CountCalls {
+impl Middleware for RecordCalls {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        self.0.set(self.0.get() + 1);
+        self.0.borrow_mut().push(call.interface.to_string());
         next.run(call).await
+    }
+}
+
+#[derive(Clone)]
+struct CycleA(Handle);
+
+impl InterfaceHandle for CycleA {
+    const INTERFACE: &'static str = CYCLE_A;
+
+    fn from_app(app: App, component: Arc<str>) -> Self {
+        Self(Handle::new(app, component, Self::INTERFACE))
+    }
+}
+
+#[derive(Clone, Default)]
+struct CycleBack(Rc<RefCell<Option<CycleA>>>);
+
+impl Provider for CycleBack {
+    fn call<'a>(
+        &'a self,
+        context: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async move {
+            let handle = self
+                .0
+                .borrow()
+                .clone()
+                .ok_or_else(|| CallError::unavailable("cycle target is not loaded"))?;
+            handle
+                .0
+                .within(context)
+                .call(CYCLE_A, "recurse", call.args)
+                .await
+        })
     }
 }
 
@@ -1251,21 +1242,24 @@ async fn nested_routed_call_can_await_a_timer() {
     let waited = Rc::new(Cell::new(false));
     let app = App::builder()
         .engine(JcoEngine::new())
-        .provide(RoutedHost::default().provided())
         .middleware(AwaitRoutedCall(waited.clone()))
         .build()
         .unwrap();
-    app.load_all([
-        (
+    let translator = app
+        .load(
             "translator",
             Component::from_bytes(translator_component()).unwrap(),
-        ),
-        ("writer", Component::from_bytes(writer_component()).unwrap()),
-    ])
-    .await
-    .unwrap();
-    let result = app
-        .call("writer", WRITER, "write-async", vec![Val::from("async")])
+        )
+        .link(RoutedHost::default().provided())
+        .await
+        .unwrap();
+    let writer = app
+        .load("writer", Component::from_bytes(writer_component()).unwrap())
+        .link_component(&translator)
+        .await
+        .unwrap();
+    let result = writer
+        .call(WRITER, "write-async", vec![Val::from("async")])
         .await
         .unwrap();
     assert_eq!(result, [Val::from("host: async #1")]);
@@ -1278,22 +1272,25 @@ async fn refusal_in_a_routed_callee_stops_its_later_import() {
     let host = RoutedHost::default();
     let app = App::builder()
         .engine(JcoEngine::new())
-        .provide(host.clone().provided())
         .middleware(RefuseDecoration(refusals.clone()))
         .build()
         .unwrap();
-    app.load_all([
-        (
+    let translator = app
+        .load(
             "translator",
             Component::from_bytes(translator_component()).unwrap(),
-        ),
-        ("writer", Component::from_bytes(writer_component()).unwrap()),
-    ])
-    .await
-    .unwrap();
+        )
+        .link(host.clone().provided())
+        .await
+        .unwrap();
+    let writer = app
+        .load("writer", Component::from_bytes(writer_component()).unwrap())
+        .link_component(&translator)
+        .await
+        .unwrap();
 
-    let error = app
-        .call("writer", WRITER, "write-twice", vec![Val::from("blocked")])
+    let error = writer
+        .call(WRITER, "write-twice", vec![Val::from("blocked")])
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -1304,41 +1301,57 @@ async fn refusal_in_a_routed_callee_stops_its_later_import() {
 
 #[wasm_bindgen_test]
 async fn cyclic_routed_calls_stop_at_the_depth_limit_without_leaking_errors() {
-    let calls = Rc::new(Cell::new(0));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let cycle_back = CycleBack::default();
     let app = App::builder()
         .engine(JcoEngine::new())
         .max_call_depth(3)
-        .provide(RoutedHost::default().provided())
-        .middleware(CountCalls(calls.clone()))
+        .middleware(RecordCalls(calls.clone()))
         .build()
         .unwrap();
-    app.load_all([
-        ("a", Component::from_bytes(cycle_a_component()).unwrap()),
-        ("b", Component::from_bytes(cycle_b_component()).unwrap()),
-        (
+    let b = app
+        .load("b", Component::from_bytes(cycle_b_component()).unwrap())
+        .link(provided(CYCLE_A, cycle_back.clone()))
+        .await
+        .unwrap();
+    let a = app
+        .load("a", Component::from_bytes(cycle_a_component()).unwrap())
+        .link_component(&b)
+        .await
+        .unwrap();
+    *cycle_back.0.borrow_mut() = Some(a.get::<CycleA>().unwrap());
+    let translator = app
+        .load(
             "translator",
             Component::from_bytes(translator_component()).unwrap(),
-        ),
-        ("writer", Component::from_bytes(writer_component()).unwrap()),
-    ])
-    .await
-    .unwrap();
+        )
+        .link(RoutedHost::default().provided())
+        .await
+        .unwrap();
+    let writer = app
+        .load("writer", Component::from_bytes(writer_component()).unwrap())
+        .link_component(&translator)
+        .await
+        .unwrap();
 
-    let error = app
-        .call("a", CYCLE_A, "recurse", vec![Val::U32(0)])
+    let error = a
+        .call(CYCLE_A, "recurse", vec![Val::U32(0)])
         .await
         .unwrap_err();
     assert_eq!(
         error.kind(),
         CallErrorKind::Refused,
-        "{error:?}; calls={}",
-        calls.get()
+        "{error:?}; calls={:?}",
+        calls.borrow()
     );
     assert_eq!(error.to_string(), "maximum call depth of 3 exceeded");
-    assert_eq!(calls.get(), 4);
+    assert_eq!(
+        *calls.borrow(),
+        [CYCLE_A, CYCLE_B, CYCLE_A, CYCLE_A, CYCLE_B, CYCLE_A]
+    );
 
-    let result = app
-        .call("writer", WRITER, "write", vec![Val::from("after")])
+    let result = writer
+        .call(WRITER, "write", vec![Val::from("after")])
         .await
         .unwrap();
     assert_eq!(result, [Val::from("host: after #1")]);
@@ -1349,15 +1362,16 @@ async fn middleware_can_await_a_timer_during_a_plain_import() {
     let waited = Rc::new(Cell::new(false));
     let app = App::builder()
         .engine(JcoEngine::new())
-        .provide(FixtureHost::default().provided())
         .middleware(AwaitTimer(waited.clone()))
         .build()
         .unwrap();
-    app.load("summarizer", Component::from_bytes(component()).unwrap())
+    let summarizer = app
+        .load("summarizer", Component::from_bytes(component()).unwrap())
+        .link(FixtureHost::default().provided())
         .await
         .unwrap();
-    let values = app
-        .call("summarizer", SUMMARIZER, "echo", vec![sample_note()])
+    let values = summarizer
+        .call(SUMMARIZER, "echo", vec![sample_note()])
         .await
         .unwrap();
     assert_eq!(values, [sample_note()]);

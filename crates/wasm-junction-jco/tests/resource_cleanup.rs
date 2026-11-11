@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use wasm_junction::__private::Handle;
-use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, TrapCode, Val};
+use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, Loaded, TrapCode, Val};
 use wasm_junction_conformance::{RESOURCE_CLIENT, resource_component};
 use wasm_junction_jco::JcoEngine;
 
@@ -43,19 +43,17 @@ struct FailingDropState {
 struct Session(u32);
 
 impl FailingDropHost {
-    async fn app(&self) -> App {
-        let app = App::builder()
-            .engine(JcoEngine::new())
-            .provide(host::provider(self.clone()))
-            .build()
+    async fn app(&self) -> (App, Loaded) {
+        let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+        let component = app
+            .load(
+                "resource-client",
+                Component::from_bytes(resource_component()).unwrap(),
+            )
+            .link(host::provider(self.clone()))
+            .await
             .unwrap();
-        app.load(
-            "resource-client",
-            Component::from_bytes(resource_component()).unwrap(),
-        )
-        .await
-        .unwrap();
-        app
+        (app, component)
     }
 
     fn remove_failed_resource(&self) {
@@ -116,12 +114,9 @@ impl host::Host for FailingDropHost {
 #[wasm_bindgen_test]
 async fn successful_calls_report_cleanup_failures_after_attempting_every_drop() {
     let provider = FailingDropHost::default();
-    let handle = Handle::new(
-        provider.app().await,
-        Arc::from("resource-client"),
-        RESOURCE_CLIENT,
-    )
-    .with(DropMarker(42));
+    let (app, _) = provider.app().await;
+    let handle =
+        Handle::new(app, Arc::from("resource-client"), RESOURCE_CLIENT).with(DropMarker(42));
     let error = handle
         .call(RESOURCE_CLIENT, "retain", Vec::new())
         .await
@@ -150,15 +145,9 @@ async fn successful_calls_report_cleanup_failures_after_attempting_every_drop() 
 #[wasm_bindgen_test]
 async fn refusals_keep_their_kind_when_cleanup_fails() {
     let provider = FailingDropHost::default();
-    let error = provider
-        .app()
-        .await
-        .call(
-            "resource-client",
-            RESOURCE_CLIENT,
-            "drop-after-refusal",
-            Vec::new(),
-        )
+    let (_, component) = provider.app().await;
+    let error = component
+        .call(RESOURCE_CLIENT, "drop-after-refusal", Vec::new())
         .await
         .unwrap_err();
 
@@ -185,15 +174,9 @@ async fn refusals_keep_their_kind_when_cleanup_fails() {
 #[wasm_bindgen_test]
 async fn traps_include_cleanup_failures_after_attempting_every_drop() {
     let provider = FailingDropHost::default();
-    let error = provider
-        .app()
-        .await
-        .call(
-            "resource-client",
-            RESOURCE_CLIENT,
-            "run",
-            vec![Val::Bool(true)],
-        )
+    let (_, component) = provider.app().await;
+    let error = component
+        .call(RESOURCE_CLIENT, "run", vec![Val::Bool(true)])
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Trap);
