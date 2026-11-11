@@ -1228,7 +1228,10 @@ fn type_only_imports_do_not_require_providers() {
     );
     let component = Component::from_bytes(bytes).unwrap();
     assert!(component.imports().is_empty());
-    assert_eq!(component.type_imports(), ["example:shared/types@0.1.0"]);
+    assert_eq!(
+        wasm_junction::__engine::component_type_imports(&component),
+        ["example:shared/types@0.1.0"]
+    );
 
     let app = App::builder().engine(FakeEngine).build().unwrap();
     block_on(app.load("typed", component)).unwrap();

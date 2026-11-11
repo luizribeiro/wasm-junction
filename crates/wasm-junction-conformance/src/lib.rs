@@ -205,7 +205,10 @@ mod tests {
     fn component_has_only_declared_component_imports() {
         let component = Component::from_bytes(component()).unwrap();
         assert_eq!(component.imports(), [NOTES]);
-        assert_eq!(component.type_imports(), [TYPES]);
+        assert_eq!(
+            wasm_junction::__engine::component_type_imports(&component),
+            [TYPES]
+        );
         assert_eq!(component.exports(), [SUMMARIZER]);
     }
 

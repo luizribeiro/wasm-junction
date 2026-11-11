@@ -91,6 +91,12 @@ pub mod __private {
 /// ```
 #[doc(hidden)]
 pub mod __engine {
+    /// Returns type-only imports for engine and conformance checks.
+    #[must_use]
+    pub fn component_type_imports(component: &crate::Component) -> &[String] {
+        component.type_imports()
+    }
+
     pub use wasm_junction_core::{
         Access, CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget,
         InvocationContext, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,

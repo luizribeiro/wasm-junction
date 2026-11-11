@@ -61,7 +61,7 @@ impl Component {
 
     /// Returns imported interfaces that contain types but no routable functions.
     #[must_use]
-    pub fn type_imports(&self) -> &[String] {
+    pub(crate) fn type_imports(&self) -> &[String] {
         &self.type_imports
     }
 
@@ -72,6 +72,22 @@ impl Component {
     }
 
     /// Returns the raw contents of the first custom section named `name`.
+    ///
+    /// Use custom sections for application metadata that must travel with a component, such as a
+    /// grants manifest.
+    ///
+    /// ```
+    /// use wasm_junction::Component;
+    ///
+    /// let mut bytes = b"\0asm\r\0\x01\0".to_vec();
+    /// // Hand-assemble the custom section to keep the example dependency-free.
+    /// bytes.extend([0, 12, 6]);
+    /// bytes.extend(b"grants");
+    /// bytes.extend(b"notes");
+    /// let component = Component::from_bytes(bytes)?;
+    /// assert_eq!(component.section("grants"), Some(b"notes".as_slice()));
+    /// # Ok::<(), wasm_junction::ComponentError>(())
+    /// ```
     #[must_use]
     pub fn section(&self, name: &str) -> Option<&[u8]> {
         let range = self.sections.get(name)?;
