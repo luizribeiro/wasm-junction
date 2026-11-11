@@ -24,7 +24,8 @@ the reload itself.
 
 The executable tells one short lifecycle story:
 
-1. It loads `greeter` v1 and calls it through a typed handle.
+1. It loads `greeter` v1 with its gate provider linked directly and calls it through a typed
+   handle.
 2. It starts another call, which waits on a host import controlled by the example.
 3. While that call is suspended, it reloads `greeter` with v2.
 4. A new call through the same handle receives v2's answer.
@@ -33,7 +34,8 @@ The executable tells one short lifecycle story:
 A call selects and retains its component generation when it starts. Reload swaps the generation
 used by later calls, while the earlier call keeps its old compiled component alive until it ends.
 A typed handle names the component rather than a particular generation, so existing handles follow
-the replacement automatically.
+the replacement automatically. Provider links also carry over to the replacement, so the v2 guest
+uses the same gate without linking it again.
 
 Tracing middleware prints every call boundary plus the load and reload events. The output contains
 no timing data, and an integration test checks the complete transcript.

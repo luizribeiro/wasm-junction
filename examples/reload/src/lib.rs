@@ -35,11 +35,13 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
     let output: Output = Arc::new(write);
     let gate = Gate::default();
     let app = App::builder()
-        .provide(gate.clone().provided())
         .middleware(Trace::new(output.clone()))
         .build()?;
-    app.load("greeter", Component::from_bytes(V1)?).await?;
-    let greeter = app.get::<greeter::Greeter>("greeter")?;
+    let loaded = app
+        .load("greeter", Component::from_bytes(V1)?)
+        .link(gate.clone().provided())
+        .await?;
+    let greeter = loaded.get::<greeter::Greeter>()?;
     output(format!("first: {}", greeter.greet("Ada").await?));
 
     output("starting slow call".to_owned());
@@ -54,7 +56,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
     gate.wait_until_entered().await;
     output("slow call is waiting on v1".to_owned());
 
-    app.reload("greeter", Component::from_bytes(V2)?).await?;
+    loaded.reload(Component::from_bytes(V2)?).await?;
     output(format!("after reload: {}", greeter.greet("Lin").await?));
 
     gate.release();
