@@ -85,6 +85,13 @@ impl Engine for JcoEngine {
     }
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::arc_with_non_send_sync,
+        reason = "the engine trait requires Arc while browser compiled state stays on one thread"
+    )
+)]
 async fn compile(
     plan: TranspiledComponent,
     instantiations: Rc<Cell<u64>>,
@@ -113,6 +120,13 @@ struct BrowserCompiled {
 }
 
 impl CompiledComponent for BrowserCompiled {
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::too_many_lines,
+            reason = "JavaScript callback lifetimes must span invocation and cleanup in one async block"
+        )
+    )]
     fn call(
         &self,
         imports: Arc<dyn ImportDispatcher>,

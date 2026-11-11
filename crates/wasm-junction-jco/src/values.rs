@@ -206,12 +206,25 @@ pub(crate) fn lower_args_tracked(
         .collect()
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::cast_possible_truncation,
+        reason = "JavaScript arrays use u32 indexes and their length is checked first"
+    )
+)]
 #[cfg(test)]
 pub(crate) fn lift_args(values: &Array, signature: &FunctionType) -> Result<Vals, CallError> {
     lift_args_tracked(values, signature, &ResourceTracker::default())
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::cast_possible_truncation,
+        reason = "JavaScript arrays use u32 indexes and their length is checked first"
+    )
+)]
 pub(crate) fn lift_args_tracked(
     values: &Array,
     signature: &FunctionType,
@@ -300,8 +313,9 @@ fn default_value(ty: &ValueType) -> Result<Val, CallError> {
             .map(default_value)
             .transpose()?
             .map(Box::new))),
-        ValueType::Stream(_) => return Err(unsupported(ty.name())),
-        ValueType::Future => return Err(unsupported(ty.name())),
+        ValueType::Stream(_) | ValueType::Future | ValueType::Unsupported(_) => {
+            return Err(unsupported(ty.name()));
+        }
         ValueType::Resource(resource) => Val::Resource(match resource.ownership {
             ResourceOwnership::Own => {
                 Resource::owned(resource.interface.clone(), resource.name.clone(), u32::MAX)
@@ -310,7 +324,6 @@ fn default_value(ty: &ValueType) -> Result<Val, CallError> {
                 Resource::borrowed(resource.interface.clone(), resource.name.clone(), u32::MAX)
             }
         }),
-        ValueType::Unsupported(_) => return Err(unsupported(ty.name())),
     })
 }
 
@@ -498,8 +511,9 @@ fn lower(
             resources.channel_open(id, ChannelDirection::HostToGuest);
             stream_marker("host", id)
         }
-        (_, ValueType::Stream(_)) => return Err(unsupported(expected.name())),
-        (_, ValueType::Future) => return Err(unsupported(expected.name())),
+        (_, ValueType::Stream(_) | ValueType::Future) => {
+            return Err(unsupported(expected.name()));
+        }
         (_, ValueType::Unsupported(name)) => return Err(unsupported(name)),
         (value, expected) => {
             return Err(wrong_val_type(expected, &value));
@@ -508,6 +522,13 @@ fn lower(
     Ok(value)
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::cast_possible_truncation,
+        reason = "canonical ABI f32 values and JavaScript array indexes require narrowing conversions"
+    )
+)]
 fn lift(
     value: JsValue,
     expected: &ValueType,
@@ -633,7 +654,7 @@ pub(crate) fn lift_stream_chunk(
 }
 
 fn stream_identity(value: &JsValue, expected: &ValueType) -> Result<(String, u64), CallError> {
-    let marker = Reflect::get(&value, &STREAM_MARKER.into())
+    let marker = Reflect::get(value, &STREAM_MARKER.into())
         .map_err(|error| mismatch(expected, &error, "could not read stream marker"))?;
     let marker = js_array(marker, expected)?;
     let kind = marker
@@ -667,6 +688,13 @@ fn lift_sequence(
         .collect()
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "recursive lifting passes owned JavaScript handles through a uniform conversion API"
+    )
+)]
 fn js_array(value: JsValue, expected: &ValueType) -> Result<Array, CallError> {
     if Array::is_array(&value) {
         Ok(Array::from(&value))
@@ -718,6 +746,13 @@ fn lower_record(
     Ok(object.into())
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "recursive lifting passes owned JavaScript handles through a uniform conversion API"
+    )
+)]
 fn lift_record(
     value: JsValue,
     fields: &[crate::types::FieldType],
@@ -762,6 +797,13 @@ fn lift_record(
     Ok(Val::Record(values))
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "lowering owns the variant case so failures can report the complete rejected value"
+    )
+)]
 fn lower_variant(
     case: String,
     value: Option<Box<Val>>,
@@ -796,6 +838,13 @@ fn lower_variant(
     Ok(object.into())
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "recursive lifting passes owned JavaScript handles through a uniform conversion API"
+    )
+)]
 fn lift_variant(
     value: JsValue,
     cases: &[crate::types::CaseType],
@@ -849,6 +898,13 @@ fn lower_flags(
     Ok(object.into())
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "recursive lifting passes owned JavaScript handles through a uniform conversion API"
+    )
+)]
 fn lift_flags(value: JsValue, flags: &[String], expected: &ValueType) -> Result<Val, CallError> {
     if !value.is_object() || Array::is_array(&value) {
         return Err(wrong_js_type(expected, &value));
@@ -964,6 +1020,13 @@ fn lower_nested_result(
     tagged(tag, Some(payload), expected)
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "recursive lifting passes owned JavaScript handles through a uniform conversion API"
+    )
+)]
 fn lift_nested_result(
     value: JsValue,
     ok: Option<&ValueType>,
@@ -983,6 +1046,13 @@ fn lift_nested_result(
     }
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "lowering owns resources so tracked calls can retain them through the uniform API"
+    )
+)]
 fn lower_resource(
     resource: Resource,
     expected: &ResourceType,
@@ -1008,6 +1078,13 @@ fn lower_resource(
     Ok(value.into())
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "recursive lifting passes owned JavaScript handles through a uniform conversion API"
+    )
+)]
 fn lift_resource(
     value: JsValue,
     expected: &ResourceType,
@@ -1032,6 +1109,13 @@ fn resource_mismatch(
     mismatch(&ValueType::Resource(expected.clone()), value, reason)
 }
 
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::needless_pass_by_value,
+        reason = "JsValue string extraction returns an owned String consumed by validation"
+    )
+)]
 fn one_char(value: String) -> Option<char> {
     let mut characters = value.chars();
     let character = characters.next()?;
@@ -1042,7 +1126,13 @@ fn number(value: &JsValue, expected: &ValueType) -> Result<f64, CallError> {
     value.as_f64().ok_or_else(|| wrong_js_type(expected, value))
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[cfg_attr(
+    target_arch = "wasm32",
+    allow(
+        clippy::cast_possible_truncation,
+        reason = "range checks reject values that cannot be represented by the requested WIT integer"
+    )
+)]
 fn integer<T>(value: f64, expected: &ValueType) -> Result<T, CallError>
 where
     T: TryFrom<i64>,
