@@ -2,7 +2,7 @@ use wasm_junction_core::{CallError, CallErrorKind, Val, Vals};
 use wasmtime_wasi::p2::FsResult;
 use wasmtime_wasi::p2::bindings::filesystem::types::{self, ErrorCode};
 
-use super::super::{FromVal, finish, validate_borrowed, views};
+use super::super::{WasiVal, finish, validate_borrowed, views};
 use crate::engine::StoreData;
 
 pub(in crate::wasi::gates) fn join_guest_path(parent: &str, path: &str) -> Option<String> {
@@ -161,9 +161,12 @@ pub(super) fn convert<T>(
     }
 }
 
-pub(super) fn finish_result<T: FromVal>(
+pub(super) fn finish_result<T>(
     outcome: Result<Vals, CallError>,
-) -> wasmtime::Result<Result<T, ErrorCode>> {
+) -> wasmtime::Result<Result<T, ErrorCode>>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     match outcome {
         Err(error) if error.kind() == CallErrorKind::Refused => Ok(Err(ErrorCode::Access)),
         outcome => finish(outcome),
@@ -178,19 +181,22 @@ macro_rules! gate_fs {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![$($arg.to_val()),*], invocation);
+                let mut args = scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 add_context(&mut args, &[$($position),+], store.data_mut())
                     .map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| Box::pin(async move {
                     validate_context(&args, &[$($position),+], store.data_mut())?;
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| super::shape("another argument"))?
                     )?;)*
                     let result = gate_fs!(@call $mode, $method,
                         store.data_mut() $(, $arg)*);
                     let result = convert(store.data_mut(), result)?;
-                    Ok(vec![result.to_val()])
+                    Ok(vec![$crate::wasi::gates::into_val(result)])
                 });
                 let outcome = trampoline::gate(&mut store, INTERFACE, $name, args, real).await;
                 Ok((finish_result::<$ok>(outcome)?,))

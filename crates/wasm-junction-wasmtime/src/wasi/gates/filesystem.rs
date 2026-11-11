@@ -6,8 +6,8 @@ use wasmtime_wasi::p2::bindings::filesystem::types::{
 };
 
 use super::{
-    FromVal, ToVal, WasiVal, WitResource, finish_unit, open_channel, shape, validate_error_borrow,
-    validate_owned,
+    WasiVal, WitResource, finish_unit, into_val, open_channel, shape, try_from_val,
+    validate_error_borrow, validate_owned,
 };
 use wasm_junction_core::{
     CallError, ChannelDirection, EngineEvent, Resource as JunctionResource, Val,
@@ -122,7 +122,7 @@ impl From<NewTimestamp> for WasiVal {
         let (case, value) = match timestamp {
             NewTimestamp::NoChange => ("no-change", None),
             NewTimestamp::Now => ("now", None),
-            NewTimestamp::Timestamp(value) => ("timestamp", Some(Box::new(value.to_val()))),
+            NewTimestamp::Timestamp(value) => ("timestamp", Some(Box::new(into_val(value)))),
         };
         Self(Val::Variant {
             case: case.to_owned(),
@@ -141,7 +141,7 @@ impl TryFrom<WasiVal> for NewTimestamp {
             Val::Variant {
                 case,
                 value: Some(value),
-            } if case == "timestamp" => super::Datetime::from_val(*value).map(Self::Timestamp),
+            } if case == "timestamp" => try_from_val(*value).map(Self::Timestamp),
             _ => Err(shape("new-timestamp")),
         }
     }
@@ -150,20 +150,20 @@ impl TryFrom<WasiVal> for NewTimestamp {
 impl From<DescriptorStat> for WasiVal {
     fn from(stat: DescriptorStat) -> Self {
         Self(Val::Record(vec![
-            ("type".to_owned(), stat.type_.to_val()),
-            ("link-count".to_owned(), stat.link_count.to_val()),
-            ("size".to_owned(), stat.size.to_val()),
+            ("type".to_owned(), into_val(stat.type_)),
+            ("link-count".to_owned(), into_val(stat.link_count)),
+            ("size".to_owned(), into_val(stat.size)),
             (
                 "data-access-timestamp".to_owned(),
-                stat.data_access_timestamp.to_val(),
+                into_val(stat.data_access_timestamp),
             ),
             (
                 "data-modification-timestamp".to_owned(),
-                stat.data_modification_timestamp.to_val(),
+                into_val(stat.data_modification_timestamp),
             ),
             (
                 "status-change-timestamp".to_owned(),
-                stat.status_change_timestamp.to_val(),
+                into_val(stat.status_change_timestamp),
             ),
         ]))
     }
@@ -185,12 +185,12 @@ impl TryFrom<WasiVal> for DescriptorStat {
             (_, changed),
         ] = <[_; 6]>::try_from(fields).map_err(|_| shape("descriptor-stat fields"))?;
         Ok(Self {
-            type_: DescriptorType::from_val(type_)?,
-            link_count: u64::from_val(link_count)?,
-            size: u64::from_val(size)?,
-            data_access_timestamp: Option::<super::Datetime>::from_val(accessed)?,
-            data_modification_timestamp: Option::<super::Datetime>::from_val(modified)?,
-            status_change_timestamp: Option::<super::Datetime>::from_val(changed)?,
+            type_: try_from_val(type_)?,
+            link_count: try_from_val(link_count)?,
+            size: try_from_val(size)?,
+            data_access_timestamp: try_from_val(accessed)?,
+            data_modification_timestamp: try_from_val(modified)?,
+            status_change_timestamp: try_from_val(changed)?,
         })
     }
 }
@@ -198,8 +198,8 @@ impl TryFrom<WasiVal> for DescriptorStat {
 impl From<DirectoryEntry> for WasiVal {
     fn from(entry: DirectoryEntry) -> Self {
         Self(Val::Record(vec![
-            ("type".to_owned(), entry.type_.to_val()),
-            ("name".to_owned(), entry.name.to_val()),
+            ("type".to_owned(), into_val(entry.type_)),
+            ("name".to_owned(), into_val(entry.name)),
         ]))
     }
 }
@@ -214,8 +214,8 @@ impl TryFrom<WasiVal> for DirectoryEntry {
         let [(_, type_), (_, name)] =
             <[_; 2]>::try_from(fields).map_err(|_| shape("directory-entry fields"))?;
         Ok(Self {
-            type_: DescriptorType::from_val(type_)?,
-            name: String::from_val(name)?,
+            type_: try_from_val(type_)?,
+            name: try_from_val(name)?,
         })
     }
 }
@@ -223,8 +223,8 @@ impl TryFrom<WasiVal> for DirectoryEntry {
 impl From<MetadataHashValue> for WasiVal {
     fn from(hash: MetadataHashValue) -> Self {
         Self(Val::Record(vec![
-            ("lower".to_owned(), hash.lower.to_val()),
-            ("upper".to_owned(), hash.upper.to_val()),
+            ("lower".to_owned(), into_val(hash.lower)),
+            ("upper".to_owned(), into_val(hash.upper)),
         ]))
     }
 }
@@ -239,29 +239,35 @@ impl TryFrom<WasiVal> for MetadataHashValue {
         let [(_, lower), (_, upper)] =
             <[_; 2]>::try_from(fields).map_err(|_| shape("metadata-hash-value fields"))?;
         Ok(Self {
-            lower: u64::from_val(lower)?,
-            upper: u64::from_val(upper)?,
+            lower: try_from_val(lower)?,
+            upper: try_from_val(upper)?,
         })
     }
 }
 
-impl<T: ToVal> From<Result<T, ErrorCode>> for WasiVal {
+impl<T> From<Result<T, ErrorCode>> for WasiVal
+where
+    WasiVal: From<T>,
+{
     fn from(result: Result<T, ErrorCode>) -> Self {
         Self(Val::Result(match result {
-            Ok(value) => Ok(Some(Box::new(value.to_val()))),
-            Err(error) => Err(Some(Box::new(error.to_val()))),
+            Ok(value) => Ok(Some(Box::new(into_val(value)))),
+            Err(error) => Err(Some(Box::new(into_val::<ErrorCode>(error)))),
         }))
     }
 }
 
-impl<T: FromVal> TryFrom<WasiVal> for Result<T, ErrorCode> {
+impl<T> TryFrom<WasiVal> for Result<T, ErrorCode>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     type Error = wasm_junction_core::CallError;
 
     fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
         match value.0 {
-            Val::Result(Ok(Some(value))) => T::from_val(*value).map(Ok),
-            Val::Result(Ok(None)) => T::from_val(Val::Tuple(Vec::new())).map(Ok),
-            Val::Result(Err(Some(error))) => ErrorCode::from_val(*error).map(Err),
+            Val::Result(Ok(Some(value))) => try_from_val(*value).map(Ok),
+            Val::Result(Ok(None)) => try_from_val(Val::Tuple(Vec::new())).map(Ok),
+            Val::Result(Err(Some(error))) => try_from_val(*error).map(Err),
             _ => Err(shape("filesystem result")),
         }
     }
@@ -350,13 +356,13 @@ fn add_directory_entry_stream(linker: &mut Linker<StoreData>) -> wasmtime::Resul
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![stream.to_val()], invocation);
+                let mut args = scope_values(vec![into_val(stream)], invocation);
                 add_directory_stream_context(&mut args, store.data_mut())
                     .map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| {
                     Box::pin(async move {
                         validate_directory_stream_context(&args, store.data_mut())?;
-                        let stream = Resource::<types::DirectoryEntryStream>::from_val(
+                        let stream = try_from_val::<Resource<types::DirectoryEntryStream>>(
                             args.into_iter()
                                 .next()
                                 .ok_or_else(|| shape(DIRECTORY_ENTRY_STREAM))?,
@@ -366,7 +372,7 @@ fn add_directory_entry_stream(linker: &mut Linker<StoreData>) -> wasmtime::Resul
                             stream,
                         )
                         .await;
-                        Ok(vec![convert(store.data_mut(), result)?.to_val()])
+                        Ok(vec![into_val(convert(store.data_mut(), result)?)])
                     })
                 };
                 let outcome = trampoline::gate(
@@ -482,16 +488,17 @@ fn add_is_same_object(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![descriptor.to_val(), other.to_val()], invocation);
+                let mut args =
+                    scope_values(vec![into_val(descriptor), into_val(other)], invocation);
                 add_context(&mut args, &[0, 1], store.data_mut()).map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| {
                     Box::pin(async move {
                         validate_context(&args, &[0, 1], store.data_mut())?;
                         let mut args = args.into_iter();
-                        let descriptor = Resource::<types::Descriptor>::from_val(
+                        let descriptor = try_from_val::<Resource<types::Descriptor>>(
                             args.next().ok_or_else(|| shape(DESCRIPTOR))?,
                         )?;
-                        let other = Resource::<types::Descriptor>::from_val(
+                        let other = try_from_val::<Resource<types::Descriptor>>(
                             args.next().ok_or_else(|| shape(DESCRIPTOR))?,
                         )?;
                         let same = HostDescriptor::is_same_object(
@@ -501,7 +508,7 @@ fn add_is_same_object(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         )
                         .await
                         .map_err(|error| CallError::trap(error.to_string()))?;
-                        Ok(vec![same.to_val()])
+                        Ok(vec![into_val(same)])
                     })
                 };
                 let outcome = trampoline::gate(
@@ -540,7 +547,7 @@ fn add_preopens(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             .context
                             .invocation_id()
                             .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
-                        Ok(scope_values(vec![directories.to_val()], invocation))
+                        Ok(scope_values(vec![into_val(directories)], invocation))
                     })
                 };
                 let outcome = trampoline::gate(
