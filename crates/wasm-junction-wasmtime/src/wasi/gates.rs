@@ -27,9 +27,29 @@ trait ToVal {
     fn to_val(self) -> Val;
 }
 
+impl<T> ToVal for T
+where
+    WasiVal: From<T>,
+{
+    fn to_val(self) -> Val {
+        WasiVal::from(self).0
+    }
+}
+
 trait FromVal: Sized {
     fn from_val(value: Val) -> Result<Self, CallError>;
 }
+
+impl<T> FromVal for T
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
+    fn from_val(value: Val) -> Result<Self, CallError> {
+        Self::try_from(WasiVal(value))
+    }
+}
+
+struct WasiVal(Val);
 
 trait WitResource: 'static {
     const INTERFACE: &'static str;
@@ -423,30 +443,34 @@ fn validate_pollable_borrows(values: &[Val], store: &mut StoreData) -> Result<()
     }
     validate_handle_contexts(values, store)
 }
-impl ToVal for String {
-    fn to_val(self) -> Val {
-        Val::String(self)
+impl From<String> for WasiVal {
+    fn from(value: String) -> Self {
+        Self(Val::String(value))
     }
 }
 
-impl FromVal for String {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for String {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::String(value) => Ok(value),
             _ => Err(shape("string")),
         }
     }
 }
 
-impl ToVal for u64 {
-    fn to_val(self) -> Val {
-        Val::U64(self)
+impl From<u64> for WasiVal {
+    fn from(value: u64) -> Self {
+        Self(Val::U64(value))
     }
 }
 
-impl FromVal for u64 {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for u64 {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::U64(value) => Ok(value),
             _ => Err(shape("u64")),
         }
@@ -454,76 +478,86 @@ impl FromVal for u64 {
 }
 
 #[cfg(feature = "wasi-p3")]
-impl ToVal for i64 {
-    fn to_val(self) -> Val {
-        Val::S64(self)
+impl From<i64> for WasiVal {
+    fn from(value: i64) -> Self {
+        Self(Val::S64(value))
     }
 }
 
 #[cfg(feature = "wasi-p3")]
-impl FromVal for i64 {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for i64 {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::S64(value) => Ok(value),
             _ => Err(shape("s64")),
         }
     }
 }
 
-impl ToVal for u8 {
-    fn to_val(self) -> Val {
-        Val::U8(self)
+impl From<u8> for WasiVal {
+    fn from(value: u8) -> Self {
+        Self(Val::U8(value))
     }
 }
 
-impl FromVal for u8 {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for u8 {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::U8(value) => Ok(value),
             _ => Err(shape("u8")),
         }
     }
 }
 
-impl ToVal for u16 {
-    fn to_val(self) -> Val {
-        Val::U16(self)
+impl From<u16> for WasiVal {
+    fn from(value: u16) -> Self {
+        Self(Val::U16(value))
     }
 }
 
-impl FromVal for u16 {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for u16 {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::U16(value) => Ok(value),
             _ => Err(shape("u16")),
         }
     }
 }
 
-impl ToVal for bool {
-    fn to_val(self) -> Val {
-        Val::Bool(self)
+impl From<bool> for WasiVal {
+    fn from(value: bool) -> Self {
+        Self(Val::Bool(value))
     }
 }
 
-impl FromVal for bool {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for bool {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Bool(value) => Ok(value),
             _ => Err(shape("bool")),
         }
     }
 }
 
-impl ToVal for u32 {
-    fn to_val(self) -> Val {
-        Val::U32(self)
+impl From<u32> for WasiVal {
+    fn from(value: u32) -> Self {
+        Self(Val::U32(value))
     }
 }
 
-impl FromVal for u32 {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for u32 {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::U32(value) => Ok(value),
             _ => Err(shape("u32")),
         }
