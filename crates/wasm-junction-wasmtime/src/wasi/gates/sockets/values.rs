@@ -288,18 +288,23 @@ impl TryFrom<WasiVal> for IpSocketAddress {
 
 enum_value!(ShutdownType { Receive => "receive", Send => "send", Both => "both" });
 
-impl ToVal for IncomingDatagram {
-    fn to_val(self) -> Val {
-        Val::Record(vec![
-            ("data".to_owned(), self.data.to_val()),
-            ("remote-address".to_owned(), self.remote_address.to_val()),
-        ])
+impl From<IncomingDatagram> for WasiVal {
+    fn from(datagram: IncomingDatagram) -> Self {
+        Self(Val::Record(vec![
+            ("data".to_owned(), datagram.data.to_val()),
+            (
+                "remote-address".to_owned(),
+                datagram.remote_address.to_val(),
+            ),
+        ]))
     }
 }
 
-impl FromVal for IncomingDatagram {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for IncomingDatagram {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("incoming-datagram"));
         };
         let [(_, data), (_, remote_address)] =
@@ -311,18 +316,23 @@ impl FromVal for IncomingDatagram {
     }
 }
 
-impl ToVal for OutgoingDatagram {
-    fn to_val(self) -> Val {
-        Val::Record(vec![
-            ("data".to_owned(), self.data.to_val()),
-            ("remote-address".to_owned(), self.remote_address.to_val()),
-        ])
+impl From<OutgoingDatagram> for WasiVal {
+    fn from(datagram: OutgoingDatagram) -> Self {
+        Self(Val::Record(vec![
+            ("data".to_owned(), datagram.data.to_val()),
+            (
+                "remote-address".to_owned(),
+                datagram.remote_address.to_val(),
+            ),
+        ]))
     }
 }
 
-impl FromVal for OutgoingDatagram {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for OutgoingDatagram {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("outgoing-datagram"));
         };
         let [(_, data), (_, remote_address)] =
@@ -337,18 +347,20 @@ impl FromVal for OutgoingDatagram {
 list_value!(IncomingDatagram);
 list_value!(OutgoingDatagram);
 
-impl<T: ToVal> ToVal for Result<T, ErrorCode> {
-    fn to_val(self) -> Val {
-        Val::Result(match self {
+impl<T: ToVal> From<Result<T, ErrorCode>> for WasiVal {
+    fn from(result: Result<T, ErrorCode>) -> Self {
+        Self(Val::Result(match result {
             Ok(value) => Ok(Some(Box::new(value.to_val()))),
             Err(error) => Err(Some(Box::new(error.to_val()))),
-        })
+        }))
     }
 }
 
-impl<T: FromVal> FromVal for Result<T, ErrorCode> {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl<T: FromVal> TryFrom<WasiVal> for Result<T, ErrorCode> {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Result(Ok(Some(value))) => T::from_val(*value).map(Ok),
             Val::Result(Ok(None)) => T::from_val(Val::Tuple(Vec::new())).map(Ok),
             Val::Result(Err(Some(error))) => ErrorCode::from_val(*error).map(Err),
