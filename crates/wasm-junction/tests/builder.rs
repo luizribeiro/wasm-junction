@@ -3,18 +3,26 @@
 mod support;
 
 use std::sync::Arc;
+#[cfg(feature = "wasi")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+#[cfg(feature = "wasi")]
+use support::CountingEngine;
+#[cfg(feature = "wasi")]
 use support::block_on;
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+#[cfg(feature = "wasi")]
 use support::component_bytes_from;
 use support::{NOTES, UnusedHost, journal_bindings};
+#[cfg(feature = "wasi")]
+use wasm_junction::__engine::WASI_PROVIDER_NAME;
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher};
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{App, BoxFuture, EngineError, LookupError, WasiSettings};
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-use wasm_junction::{Call, CallContext, CallError, Component, LifecycleError, Vals};
+use wasm_junction::{Call, CallContext, CallError, Vals};
+#[cfg(feature = "wasi")]
+use wasm_junction::{Component, LifecycleError};
 
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
 struct ConflictingProvider;
@@ -83,6 +91,46 @@ fn outgoing_http_provider_requires_engine_support() {
             provider: "WASI HTTP"
         }
     );
+}
+
+#[cfg(feature = "wasi")]
+#[test]
+fn load_rejects_a_wasi_link_the_engine_cannot_serve() {
+    let bytes = component_bytes_from(
+        &[
+            (
+                "cli.wit",
+                "package wasi:cli@0.2.12; interface environment { get-environment: func() -> list<tuple<string, string>>; }",
+            ),
+            (
+                "fixture.wit",
+                "package test:client@1.0.0; world plugin { import wasi:cli/environment@0.2.12; }",
+            ),
+        ],
+        "test:client/plugin@1.0.0",
+    );
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let app = App::builder()
+        .engine(CountingEngine(compiles.clone()))
+        .build()
+        .unwrap();
+
+    let error = block_on(
+        app.load("client", Component::from_bytes(bytes).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        LifecycleError::UnsupportedLink {
+            provider: WASI_PROVIDER_NAME,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "selected engine cannot serve linked provider `WASI`"
+    );
+    assert_eq!(compiles.load(Ordering::Relaxed), 0);
 }
 
 #[cfg(not(any(

@@ -228,6 +228,7 @@ impl App {
     /// - [`LifecycleError::MissingImports`] when an import has no provider.
     /// - [`LifecycleError::LinkConflict`] when multiple links serve one import.
     /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
+    /// - [`LifecycleError::UnsupportedLink`] when the selected engine cannot serve a link.
     /// - [`LifecycleError::WouldMakeAmbiguous`] when the component adds a second provider for an
     ///   existing import.
     /// - [`LifecycleError::Compile`] when the engine cannot compile the component.
@@ -1383,6 +1384,11 @@ pub enum LifecycleError {
         /// The imported interface served by multiple links.
         interface: String,
     },
+    /// The selected engine cannot serve a linked provider.
+    UnsupportedLink {
+        /// The stable name of the provider the engine cannot serve.
+        provider: &'static str,
+    },
     /// The operation would leave one or more component imports ambiguous.
     WouldMakeAmbiguous {
         /// Imports whose resolution would be ambiguous.
@@ -1419,6 +1425,12 @@ impl Display for LifecycleError {
             Self::LinkConflict { interface } => {
                 write!(formatter, "more than one link serves import `{interface}`")
             }
+            Self::UnsupportedLink { provider } => {
+                write!(
+                    formatter,
+                    "selected engine cannot serve linked provider `{provider}`"
+                )
+            }
             Self::WouldMakeAmbiguous { issues } => write!(
                 formatter,
                 "operation would make imports ambiguous: {}",
@@ -1451,6 +1463,7 @@ impl Error for LifecycleError {
             | Self::ResourceExports(_)
             | Self::MissingImports(_)
             | Self::LinkConflict { .. }
+            | Self::UnsupportedLink { .. }
             | Self::WouldMakeAmbiguous { .. }
             | Self::InUse { .. } => None,
         }
@@ -2017,10 +2030,10 @@ fn linked_providers(
 ) -> Result<LinkTable, LifecycleError> {
     let mut linked = LinkTable::default();
     for provided in links {
-        let Ok(interfaces) = provided.interfaces(engine) else {
-            continue;
-        };
-        let interfaces = interfaces.to_vec();
+        let interfaces = provided
+            .interfaces(engine)
+            .map_err(|provider| LifecycleError::UnsupportedLink { provider })?
+            .to_vec();
         register_link(&linked, imports, &interfaces)?;
         for (interface, provider) in provided_entries(provided.into_kind(), &interfaces) {
             linked.providers.insert(interface, provider);
