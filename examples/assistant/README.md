@@ -8,6 +8,16 @@ tools are components too:
 - **`web-tools`** fetches web pages;
 - **`weather-tools`** returns a weather forecast (we'll come back to this one).
 
+Each component declares its capabilities at its load site. `notes-tools` links only WASI, while
+`web-tools` and `weather-tools` also link the HTTP provider. The agent links WASI and HTTP for its
+model request and explicitly links to the three loaded tool components. A component cannot call a
+provider or another component that was not linked to it.
+
+The host applies the current WASI settings immediately after those loads: the agent gets its model
+environment and network access, notes gets its notes-directory preopen, web gets network access,
+and weather gets network access plus a read-only notes preopen. These settings remain a separate
+post-load step until the WASI link builder carries settings itself.
+
 None of these components can touch a file or the network directly. Each file they open and each
 request they send is a WASI call, and junction passes every WASI call, and every call between the
 components, through middleware before it happens. In this example the middleware asks a policy

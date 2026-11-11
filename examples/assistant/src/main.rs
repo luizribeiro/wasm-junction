@@ -20,7 +20,7 @@ use console::Console;
 use policy::{Policy, PolicyMiddleware};
 use settings::Settings;
 use tokio::sync::mpsc;
-use wasm_junction::{Access, AppBuilder, Component, WasiSettings, wasi};
+use wasm_junction::{Access, App, AppBuilder, Component, WasiSettings, wasi};
 
 const AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent.wasm"));
 const NOTES_TOOLS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/notes-tools.wasm"));
@@ -64,46 +64,31 @@ async fn repl(
         verbose,
     )
     .with_consent(consent);
-    let app = configure(
-        AppBuilder::default()
-            .provide(wasi::provider())
-            .provide(wasi::http::provider())
-            .middleware(middleware),
-    )
-    .build()?;
-    app.configure_wasi(
-        "agent",
-        settings.wasi(policy.environment("agent"))?.network(true),
-    )?;
-    app.configure_wasi(
-        "notes-tools",
-        settings.wasi(policy.environment("notes-tools"))?.preopen(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("notes"),
-            "/notes",
-            Access::ReadWrite,
-        ),
-    )?;
-    app.configure_wasi(
-        "web-tools",
-        settings
-            .wasi(policy.environment("web-tools"))?
-            .network(true),
-    )?;
-    app.configure_wasi(
-        "weather-tools",
-        weather_wasi(settings.wasi(policy.environment("weather-tools"))?),
-    )?;
-    app.load("notes-tools", Component::from_bytes(NOTES_TOOLS)?)
+    let app = configure(AppBuilder::default().middleware(middleware)).build()?;
+    let notes_tools = app
+        .load("notes-tools", Component::from_bytes(NOTES_TOOLS)?)
+        .link(wasi::provider())
         .await?;
-    app.load("web-tools", Component::from_bytes(WEB_TOOLS)?)
+    let web_tools = app
+        .load("web-tools", Component::from_bytes(WEB_TOOLS)?)
+        .link(wasi::provider())
+        .link(wasi::http::provider())
         .await?;
-    app.load("weather-tools", Component::from_bytes(WEATHER_TOOLS)?)
+    let weather_tools = app
+        .load("weather-tools", Component::from_bytes(WEATHER_TOOLS)?)
+        .link(wasi::provider())
+        .link(wasi::http::provider())
         .await?;
-    app.load("agent", Component::from_bytes(AGENT)?).await?;
-    if let Some(issue) = app.check().first() {
-        return Err(issue.to_string().into());
-    }
-    let agent = app.get::<Agent>("agent")?;
+    let agent = app
+        .load("agent", Component::from_bytes(AGENT)?)
+        .link(wasi::provider())
+        .link(wasi::http::provider())
+        .link_component(&notes_tools)
+        .link_component(&web_tools)
+        .link_component(&weather_tools)
+        .await?;
+    configure_wasi(&app, settings, &policy)?;
+    let agent = agent.get::<Agent>()?;
 
     let mut conversation = Vec::new();
     loop {
@@ -144,6 +129,32 @@ async fn repl(
             }
         }
     }
+    Ok(())
+}
+
+fn configure_wasi(app: &App, settings: &Settings, policy: &Policy) -> Result<(), Box<dyn Error>> {
+    app.configure_wasi(
+        "agent",
+        settings.wasi(policy.environment("agent"))?.network(true),
+    )?;
+    app.configure_wasi(
+        "notes-tools",
+        settings.wasi(policy.environment("notes-tools"))?.preopen(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("notes"),
+            "/notes",
+            Access::ReadWrite,
+        ),
+    )?;
+    app.configure_wasi(
+        "web-tools",
+        settings
+            .wasi(policy.environment("web-tools"))?
+            .network(true),
+    )?;
+    app.configure_wasi(
+        "weather-tools",
+        weather_wasi(settings.wasi(policy.environment("weather-tools"))?),
+    )?;
     Ok(())
 }
 
