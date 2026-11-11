@@ -19,8 +19,9 @@ use wasm_junction_conformance::{
     CYCLE_A, DECORATION, Fixture, FixtureHost, RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST,
     ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE,
     WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
-    reload_v2_component, resource_component, run, run_reload, run_resource_refusal, run_resources,
-    run_routed, sample_note, translator_component, trap_component, writer_component,
+    reload_v2_component, resource_component, run, run_host_owned_resource_lending, run_reload,
+    run_resource_refusal, run_resources, run_routed, sample_note, translator_component,
+    trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -266,6 +267,14 @@ fn retired_generation_drops_after_its_last_call() {
 #[test]
 fn host_resource_calls_cross_middleware_and_the_engine() {
     block_on(run_resources(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn hosts_can_lend_owned_resources_to_another_component() {
+    block_on(run_host_owned_resource_lending(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]

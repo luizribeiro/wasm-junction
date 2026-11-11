@@ -483,6 +483,74 @@ pub async fn run_resource_refusal(engine: impl Engine + 'static) -> Result<(), F
     Ok(())
 }
 
+/// Checks that a host can lend an owned resource to another component.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the second component cannot use the host-owned resource.
+pub async fn run_host_owned_resource_lending(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let (app, host) = shared_resource_app(engine).await?;
+    let output = app
+        .call(
+            "resource-client-a",
+            RESOURCE_CLIENT,
+            "return-sessions",
+            Vec::new(),
+        )
+        .await
+        .map_err(FixtureError::source)?;
+    let [Val::List(resources)] = output.as_slice() else {
+        return Err(FixtureError::new("component A returned no resource list"));
+    };
+    let Some(Val::Resource(resource)) = resources.first() else {
+        return Err(FixtureError::new("component A returned no resource"));
+    };
+    let borrowed = Resource::borrowed(resource.interface(), resource.name(), resource.id());
+    let output = app
+        .call(
+            "resource-client-b",
+            RESOURCE_CLIENT,
+            "inspect",
+            vec![Val::Resource(borrowed)],
+        )
+        .await
+        .map_err(FixtureError::source)?;
+    if output != [Val::from("profile:Ada")] || host.active_resources() != 2 {
+        return Err(FixtureError::new(format!(
+            "unexpected host-owned resource lending result: {output:?}"
+        )));
+    }
+    Ok(())
+}
+
+async fn shared_resource_app(
+    engine: impl Engine + 'static,
+) -> Result<(App, ResourceHost), FixtureError> {
+    let (app, host) = app_with_resource_host(engine)?;
+    let component = Component::from_bytes(resource_component()).map_err(FixtureError::source)?;
+    app.load_all([
+        ("resource-client-a", component.clone()),
+        ("resource-client-b", component),
+    ])
+    .await
+    .map_err(FixtureError::source)?;
+    Ok((app, host))
+}
+
+fn app_with_resource_host(
+    engine: impl Engine + 'static,
+) -> Result<(App, ResourceHost), FixtureError> {
+    let host = ResourceHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .provide(host.clone().provided())
+        .build()
+        .map_err(FixtureError::source)?;
+    Ok((app, host))
+}
+
 /// Checks byte streams in both directions and their exact lifecycle trace.
 ///
 /// # Errors
