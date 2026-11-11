@@ -32,7 +32,7 @@ use crate::WASI_HTTP_INTERFACES;
 use crate::WASI_INTERFACES;
 use crate::futures::ActiveFutures;
 use crate::imports::{ResourceDefinition, define_imports};
-use crate::signatures::SignatureMap;
+use crate::signatures::{SignatureMap, all_signatures, signature};
 use crate::stream_types::validate_component_streams;
 use crate::streams::{lower_typed_stream, recover_exported_stream};
 use crate::values::{ExpectedResource, LiftValue, LowerValue, from_wasmtime, to_wasmtime};
@@ -372,7 +372,7 @@ struct Compiled {
 
 impl CompiledComponent for Compiled {
     fn import_signatures(&self) -> Vec<Arc<wasm_junction_core::Signature>> {
-        self.import_signatures.values().cloned().collect()
+        all_signatures(&self.import_signatures)
     }
 
     fn import_signature(
@@ -380,9 +380,7 @@ impl CompiledComponent for Compiled {
         interface: &str,
         function: &str,
     ) -> Option<Arc<wasm_junction_core::Signature>> {
-        self.import_signatures
-            .get(&(Arc::from(interface), Arc::from(function)))
-            .cloned()
+        signature(&self.import_signatures, interface, function)
     }
 
     fn export_signature(
@@ -390,9 +388,7 @@ impl CompiledComponent for Compiled {
         interface: &str,
         function: &str,
     ) -> Option<Arc<wasm_junction_core::Signature>> {
-        self.signatures
-            .get(&(Arc::from(interface), Arc::from(function)))
-            .cloned()
+        signature(&self.signatures, interface, function)
     }
 
     fn call(

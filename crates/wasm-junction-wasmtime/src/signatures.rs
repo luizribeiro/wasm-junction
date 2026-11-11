@@ -1,12 +1,37 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+#[cfg(feature = "wasi")]
+use wasm_junction_core::interfaces_compatible;
 use wasm_junction_core::{ResourceOwnership, Signature, ValType};
 use wasmtime::Engine;
 use wasmtime::component::types::{ComponentExtern, ComponentItem};
 use wasmtime::component::{Component, ResourceType, Type};
 
-pub(crate) type SignatureMap = BTreeMap<(Arc<str>, Arc<str>), Arc<Signature>>;
+pub(crate) type SignatureMap = BTreeMap<Arc<str>, BTreeMap<Arc<str>, Arc<Signature>>>;
+
+pub(crate) fn signature(
+    signatures: &SignatureMap,
+    interface: &str,
+    function: &str,
+) -> Option<Arc<Signature>> {
+    signatures.get(interface)?.get(function).cloned()
+}
+
+pub(crate) fn all_signatures(signatures: &SignatureMap) -> Vec<Arc<Signature>> {
+    signatures
+        .values()
+        .flat_map(BTreeMap::values)
+        .cloned()
+        .collect()
+}
+
+fn insert_signature(signatures: &mut SignatureMap, signature: Arc<Signature>) {
+    signatures
+        .entry(signature.shared_interface())
+        .or_default()
+        .insert(signature.shared_function(), signature);
+}
 
 pub(crate) struct ComponentSignatures {
     pub(crate) imports: SignatureMap,
@@ -20,9 +45,104 @@ pub(crate) fn collect(
     let component_type = component.component_type();
     let imports = component_type.imports(engine).collect::<Vec<_>>();
     let exports = component_type.exports(engine).collect::<Vec<_>>();
-    let resources = imports
+    let imported_resources = collect_resources(&imports, engine);
+    let resources = imported_resources
         .iter()
-        .chain(&exports)
+        .cloned()
+        .chain(collect_resources(&exports, engine))
+        .collect::<Vec<_>>();
+    let mut import_signatures = collect_functions(&imports, engine, &resources)?;
+    for (_, interface, name) in imported_resources
+        .into_iter()
+        .filter(|(_, interface, _)| interface.starts_with("wasi:"))
+    {
+        insert_signature(&mut import_signatures, wasi_drop_signature(interface, name));
+    }
+    add_wasi_aliases(&mut import_signatures);
+    Ok(ComponentSignatures {
+        imports: import_signatures,
+        exports: collect_functions(&exports, engine, &resources)?,
+    })
+}
+
+fn wasi_drop_signature(interface: Arc<str>, name: Arc<str>) -> Arc<Signature> {
+    let function: Arc<str> = Arc::from(format!("[drop]{name}"));
+    Arc::new(Signature::new(
+        interface.clone(),
+        function,
+        false,
+        [(
+            Arc::from("self"),
+            ValType::Resource {
+                interface,
+                name,
+                ownership: ResourceOwnership::Own,
+            },
+        )],
+        None,
+    ))
+}
+
+#[cfg(feature = "wasi")]
+fn add_wasi_aliases(signatures: &mut SignatureMap) {
+    let provided = provided_wasi_interfaces();
+    let declared = all_signatures(signatures);
+    for signature in declared {
+        for interface in provided
+            .iter()
+            .copied()
+            .filter(|interface| interfaces_compatible(signature.interface(), interface))
+        {
+            insert_signature(
+                signatures,
+                Arc::new(Signature::new(
+                    interface,
+                    signature.shared_function(),
+                    signature.is_async(),
+                    signature
+                        .params()
+                        .iter()
+                        .map(|(name, ty)| (name.clone(), rebase_type(ty, &provided))),
+                    signature.result().map(|ty| rebase_type(ty, &provided)),
+                )),
+            );
+        }
+    }
+}
+
+#[cfg(feature = "wasi")]
+fn rebase_type(ty: &ValType, provided: &[&str]) -> ValType {
+    ty.map_resources(|resource| {
+        provided
+            .iter()
+            .find(|candidate| interfaces_compatible(resource, candidate))
+            .map_or_else(|| Arc::from(resource), |interface| Arc::from(*interface))
+    })
+}
+
+#[cfg(not(feature = "wasi"))]
+fn add_wasi_aliases(_signatures: &mut SignatureMap) {}
+
+#[cfg(all(feature = "wasi", not(feature = "wasi-http")))]
+fn provided_wasi_interfaces() -> Vec<&'static str> {
+    crate::WASI_INTERFACES.to_vec()
+}
+
+#[cfg(feature = "wasi-http")]
+fn provided_wasi_interfaces() -> Vec<&'static str> {
+    crate::WASI_INTERFACES
+        .iter()
+        .chain(crate::WASI_HTTP_INTERFACES)
+        .copied()
+        .collect()
+}
+
+fn collect_resources(
+    interfaces: &[(&str, ComponentExtern<'_>)],
+    engine: &Engine,
+) -> Vec<(ResourceType, Arc<str>, Arc<str>)> {
+    interfaces
+        .iter()
         .filter_map(|(interface, item)| match &item.ty {
             ComponentItem::ComponentInstance(instance) => Some(
                 instance
@@ -37,11 +157,7 @@ pub(crate) fn collect(
             _ => None,
         })
         .flatten()
-        .collect::<Vec<_>>();
-    Ok(ComponentSignatures {
-        imports: collect_functions(&imports, engine, &resources)?,
-        exports: collect_functions(&exports, engine, &resources)?,
-    })
+        .collect()
 }
 
 fn collect_functions(
@@ -82,7 +198,7 @@ fn collect_functions(
                 params,
                 result,
             ));
-            signatures.insert((Arc::from(*interface), Arc::from(function)), signature);
+            insert_signature(&mut signatures, signature);
         }
     }
     Ok(signatures)
@@ -198,7 +314,8 @@ mod tests {
         let signatures = collect(&component, &engine).unwrap();
         let signature = signatures
             .exports
-            .get(&(Arc::from("test:call-facts/agent@0.1.0"), Arc::from("run")))
+            .get("test:call-facts/agent@0.1.0")
+            .and_then(|functions| functions.get("run"))
             .unwrap();
 
         assert_eq!(
@@ -209,5 +326,57 @@ mod tests {
             ]
         );
         assert_eq!(signature.result(), Some(&ValType::String));
+    }
+
+    #[test]
+    fn synthesizes_owned_wasi_resource_drops() {
+        let signature = wasi_drop_signature(
+            Arc::from("wasi:filesystem/types@0.2.0"),
+            Arc::from("descriptor"),
+        );
+
+        assert_eq!(signature.function(), "[drop]descriptor");
+        assert_eq!(signature.params()[0].0.as_ref(), "self");
+        assert_eq!(
+            signature.params()[0].1,
+            ValType::Resource {
+                interface: Arc::from("wasi:filesystem/types@0.2.0"),
+                name: Arc::from("descriptor"),
+                ownership: ResourceOwnership::Own,
+            }
+        );
+        assert_eq!(signature.result(), None);
+    }
+
+    #[cfg(feature = "wasi")]
+    #[test]
+    fn aliases_wasi_signatures_and_nested_resource_interfaces() {
+        let declared = Arc::new(Signature::new(
+            "wasi:filesystem/types@0.2.0",
+            "inspect",
+            false,
+            [(
+                Arc::from("descriptors"),
+                ValType::List(Box::new(ValType::Resource {
+                    interface: Arc::from("wasi:filesystem/types@0.2.0"),
+                    name: Arc::from("descriptor"),
+                    ownership: ResourceOwnership::Borrow,
+                })),
+            )],
+            None,
+        ));
+        let mut signatures = SignatureMap::new();
+        insert_signature(&mut signatures, declared);
+
+        add_wasi_aliases(&mut signatures);
+
+        let alias = signature(&signatures, "wasi:filesystem/types@0.2.12", "inspect").unwrap();
+        let ValType::List(resource) = &alias.params()[0].1 else {
+            panic!("inspect did not retain its resource list")
+        };
+        let ValType::Resource { interface, .. } = resource.as_ref() else {
+            panic!("inspect did not retain its resource")
+        };
+        assert_eq!(interface.as_ref(), "wasi:filesystem/types@0.2.12");
     }
 }
