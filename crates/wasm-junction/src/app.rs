@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::{self, Display};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
 
 #[cfg(feature = "wasi")]
 use crate::__engine::WASI_PROVIDER_NAME;
@@ -20,6 +20,8 @@ use crate::{
 };
 
 mod lifecycle;
+
+static HOST: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("host"));
 
 /// An application assembled from middleware and WebAssembly components.
 #[derive(Clone)]
@@ -455,6 +457,7 @@ impl App {
                 context,
                 component: component_name.clone(),
                 component_boundary: false,
+                received_signature: ReceivedSignature::default(),
             }),
             call,
             invocation,
@@ -486,7 +489,7 @@ impl App {
                     provider,
                     signatures,
                 }) => (
-                    Arc::from("host"),
+                    HOST.clone(),
                     signatures
                         .iter()
                         .find(|signature| signature.function() == function.as_ref())
@@ -496,6 +499,7 @@ impl App {
                     Arc::new(HostTarget {
                         provider,
                         context: context.clone(),
+                        received_signature: ReceivedSignature::default(),
                     }),
                     None,
                 ),
@@ -524,6 +528,7 @@ impl App {
                             context,
                             component: name,
                             component_boundary: true,
+                            received_signature: ReceivedSignature::default(),
                         }),
                         invocation,
                     )
@@ -568,10 +573,18 @@ impl App {
             .ok_or_else(|| missing_signature(&interface, &function))?;
         let call = call_for_invocation(
             &context,
-            Call::new(Caller::Component(caller), "host", signature, args),
+            Call::new(Caller::Component(caller), HOST.clone(), signature, args),
         );
-        self.dispatch(Arc::new(EngineTarget { target, context }), call, None)
-            .await
+        self.dispatch(
+            Arc::new(EngineTarget {
+                target,
+                context,
+                received_signature: ReceivedSignature::default(),
+            }),
+            call,
+            None,
+        )
+        .await
     }
 
     fn drop_host_resource(&self, cx: &CallContext, resource: Resource) -> Result<(), CallError> {
@@ -620,32 +633,24 @@ impl App {
         invocation: Option<InvocationId>,
     ) -> Result<Vals, CallError> {
         let fallback_signature = call.shared_signature();
-        let received_signature = Arc::new(Mutex::new(None));
+        let component = call.callee.clone();
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationStart {
                 invocation,
-                component: call.callee.clone(),
+                component: component.clone(),
             });
         }
-        let target = Arc::new(SignatureTarget {
-            inner: target,
-            received: received_signature.clone(),
-        });
-        let result = crate::Next::new(self.0.middleware.clone(), target)
-            .run(call.clone())
+        let result = crate::Next::new(self.0.middleware.clone(), target.clone())
+            .run(call)
             .await;
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationEnd {
                 invocation,
-                component: call.callee.clone(),
+                component,
             });
         }
         let values = result?;
-        let signature = received_signature
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
-            .unwrap_or(fallback_signature);
+        let signature = target.received_signature().unwrap_or(fallback_signature);
         signature.check_result(&values)?;
         Ok(values)
     }
@@ -773,18 +778,16 @@ impl App {
     }
 }
 
-struct SignatureTarget {
-    inner: Arc<dyn CallTarget>,
-    received: Arc<Mutex<Option<Arc<Signature>>>>,
-}
+#[derive(Default)]
+struct ReceivedSignature(Mutex<Option<Arc<Signature>>>);
 
-impl CallTarget for SignatureTarget {
-    fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
-        *self
-            .received
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(call.shared_signature());
-        self.inner.call(call)
+impl ReceivedSignature {
+    fn record(&self, call: &Call) {
+        *lock_or_recover(&self.0) = Some(call.shared_signature());
+    }
+
+    fn get(&self) -> Option<Arc<Signature>> {
+        lock_or_recover(&self.0).clone()
     }
 }
 
@@ -905,16 +908,22 @@ impl ImportDispatcher for App {
 struct HostTarget {
     provider: Arc<dyn Provider>,
     context: InvocationContext,
+    received_signature: ReceivedSignature,
 }
 
 impl CallTarget for HostTarget {
     fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+        self.received_signature.record(&call);
         let provider = self.provider.clone();
         let invocation = self.context.with_extensions(call.extensions().clone());
         Box::pin(async move {
             let context = CallContext::new(call.caller.clone(), invocation);
             provider.call(&context, call).await
         })
+    }
+
+    fn received_signature(&self) -> Option<Arc<Signature>> {
+        self.received_signature.get()
     }
 }
 
@@ -924,24 +933,32 @@ struct ComponentTarget {
     context: InvocationContext,
     component: Arc<str>,
     component_boundary: bool,
+    received_signature: ReceivedSignature,
 }
 
 struct EngineTarget {
     target: Arc<dyn ImportTarget>,
     context: InvocationContext,
+    received_signature: ReceivedSignature,
 }
 
 impl CallTarget for EngineTarget {
     fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+        self.received_signature.record(&call);
         self.target.call(
             self.context.with_extensions(call.extensions().clone()),
             call.args,
         )
     }
+
+    fn received_signature(&self) -> Option<Arc<Signature>> {
+        self.received_signature.get()
+    }
 }
 
 impl CallTarget for ComponentTarget {
     fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+        self.received_signature.record(&call);
         let compiled = self.compiled.clone();
         let imports = self.imports.clone();
         let context = self.context.with_extensions(call.extensions().clone());
@@ -971,6 +988,10 @@ impl CallTarget for ComponentTarget {
             pin_streams(&mut result, &compiled)?;
             Ok(result)
         })
+    }
+
+    fn received_signature(&self) -> Option<Arc<Signature>> {
+        self.received_signature.get()
     }
 }
 
@@ -2288,7 +2309,8 @@ mod tests {
 
     struct RecordEvents(Arc<Mutex<Vec<Event>>>);
 
-    struct ReturnReroutedValue;
+    #[derive(Default)]
+    struct ReturnReroutedValue(ReceivedSignature);
 
     struct RerouteCall;
 
@@ -2326,8 +2348,13 @@ mod tests {
 
     impl CallTarget for ReturnReroutedValue {
         fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+            self.0.record(&call);
             assert_eq!(call.function.as_ref(), "rerouted");
             Box::pin(async { Ok(vec![crate::Val::U32(7)]) })
+        }
+
+        fn received_signature(&self) -> Option<Arc<Signature>> {
+            self.0.get()
         }
     }
 
@@ -2453,7 +2480,8 @@ mod tests {
             Vec::new(),
         );
 
-        let values = ready(app.dispatch(Arc::new(ReturnReroutedValue), original, None)).unwrap();
+        let values =
+            ready(app.dispatch(Arc::new(ReturnReroutedValue::default()), original, None)).unwrap();
 
         assert_eq!(values, [crate::Val::U32(7)]);
     }
@@ -2685,6 +2713,7 @@ mod tests {
             context: InvocationContext::default(),
             component: Arc::from("destination"),
             component_boundary: true,
+            received_signature: ReceivedSignature::default(),
         };
         let call = Call::new(
             Caller::Component(Arc::from("source")),

@@ -3,7 +3,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::{
-    BoxFuture, Call, CallError, ChannelDirection, HostBound, InvocationId, MaybeSend, Vals,
+    BoxFuture, Call, CallError, ChannelDirection, HostBound, InvocationId, MaybeSend, Signature,
+    Vals,
 };
 
 /// A lifecycle notification observed by middleware.
@@ -116,6 +117,10 @@ impl<T: Middleware> ErasedMiddleware for T {
 
 pub(crate) trait CallTarget: HostBound {
     fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>>;
+
+    fn received_signature(&self) -> Option<Arc<Signature>> {
+        None
+    }
 }
 
 /// The remainder of a middleware chain.
