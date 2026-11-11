@@ -41,7 +41,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
             output(format!("google refused: {error}"));
         }
         Err(error) => return Err(error.into()),
-        Ok(()) => return Err("google unexpectedly loaded".into()),
+        Ok(_) => return Err("google unexpectedly loaded".into()),
     }
 
     app.link("writer", translator::INTERFACE, "deepl")?;

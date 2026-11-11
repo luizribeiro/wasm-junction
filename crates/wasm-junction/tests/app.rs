@@ -351,7 +351,7 @@ fn load_builder_links_providers_and_applies_transforms() {
     }
 
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
+    let loaded = block_on(
         app.load("summarizer", component("summarizer"))
             .link(journal_bindings::notes::provider(NotesProvider(
                 Arc::default(),
@@ -361,11 +361,18 @@ fn load_builder_links_providers_and_applies_transforms() {
     )
     .unwrap();
 
-    let summaries = app.get::<Summaries>("summarizer").unwrap();
+    assert_eq!(loaded.name(), "summarizer");
+    let summaries = loaded.get::<Summaries>().unwrap();
     assert_eq!(
         block_on(summaries.summarize("today")).unwrap(),
         [Val::from("contents of today")]
     );
+    assert_eq!(
+        block_on(loaded.call(SUMMARIES, "summarize", vec![Val::from("tomorrow")])).unwrap(),
+        [Val::from("contents of tomorrow")]
+    );
+    drop(loaded);
+    assert!(app.get::<Summaries>("summarizer").is_ok());
 }
 
 #[test]
@@ -851,7 +858,7 @@ fn typed_handle_queries_report_names_and_export_mismatches() {
     assert_eq!(
         app.all::<Summaries>()
             .into_iter()
-            .map(|(name, _)| name)
+            .map(|(component, _)| component.name().to_owned())
             .collect::<Vec<_>>(),
         ["home", "work"]
     );

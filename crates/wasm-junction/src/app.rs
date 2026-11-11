@@ -67,6 +67,7 @@ pub(crate) struct AppInner {
 #[derive(Clone)]
 struct LoadedComponent {
     name: Arc<str>,
+    identity: Arc<()>,
     generation: Arc<Generation>,
     links: HashMap<String, String>,
     provider_links: LinkTable,
@@ -246,7 +247,7 @@ impl App {
         name: String,
         component: Component,
         links: Vec<Provided>,
-    ) -> Result<(), LifecycleError> {
+    ) -> Result<Loaded, LifecycleError> {
         let ComponentParts {
             bytes,
             imports,
@@ -278,10 +279,17 @@ impl App {
             component: Arc::from(name.clone()),
             exports: exports.iter().cloned().map(Arc::from).collect(),
         };
+        let identity = Arc::new(());
+        let loaded = Loaded {
+            app: self.clone(),
+            name: Arc::from(name.clone()),
+            identity: identity.clone(),
+        };
         components.insert(
             name.clone(),
             LoadedComponent {
                 name: Arc::from(name),
+                identity,
                 generation: Arc::new(Generation {
                     imports: imports.into_iter().map(Arc::from).collect(),
                     exports: exports.into_iter().map(Arc::from).collect(),
@@ -293,7 +301,7 @@ impl App {
         );
         drop(components);
         self.emit(&event);
-        Ok(())
+        Ok(loaded)
     }
 
     /// Compiles and loads a set of components as one atomic operation.
@@ -360,6 +368,7 @@ impl App {
                 component.name.clone(),
                 LoadedComponent {
                     name: Arc::from(component.name),
+                    identity: Arc::new(()),
                     generation: Arc::new(Generation {
                         imports: component.imports.into_iter().map(Arc::from).collect(),
                         exports: component.exports.into_iter().map(Arc::from).collect(),
@@ -481,13 +490,17 @@ impl App {
 
     /// Returns generated handles for every component exporting `I`.
     #[must_use]
-    pub fn all<I: InterfaceHandle>(&self) -> Vec<(String, I)> {
+    pub fn all<I: InterfaceHandle>(&self) -> Vec<(Loaded, I)> {
         self.lock_components()
             .iter()
             .filter(|(_, component)| component.exports_interface(I::INTERFACE))
-            .map(|(name, component)| {
+            .map(|(_, component)| {
                 (
-                    name.clone(),
+                    Loaded {
+                        app: self.clone(),
+                        name: component.name.clone(),
+                        identity: component.identity.clone(),
+                    },
                     I::from_app(self.clone(), component.name.clone()),
                 )
             })
@@ -596,6 +609,7 @@ impl App {
     ) -> Result<Vals, CallError> {
         self.call_with_context(
             component,
+            None,
             interface,
             function.into(),
             args,
@@ -607,6 +621,7 @@ impl App {
     async fn call_with_context(
         &self,
         component: &str,
+        identity: Option<&Arc<()>>,
         interface: &str,
         function: Arc<str>,
         args: Vals,
@@ -619,6 +634,11 @@ impl App {
             let loaded = components
                 .get(component)
                 .ok_or_else(|| self.component_unavailable(component))?;
+            if identity.is_some_and(|identity| !Arc::ptr_eq(&loaded.identity, identity)) {
+                return Err(CallError::unavailable(format!(
+                    "component `{component}` was unloaded"
+                )));
+            }
             let resolved = loaded.export_name(interface).ok_or_else(|| {
                 CallError::unavailable(format!(
                     "component `{component}` does not export `{interface}`"
@@ -1279,6 +1299,7 @@ impl Handle {
         self.app
             .call_with_context(
                 &self.component,
+                None,
                 interface,
                 Arc::from(function),
                 args,
@@ -1338,11 +1359,84 @@ impl Load<'_> {
 }
 
 impl<'a> IntoFuture for Load<'a> {
-    type Output = Result<(), LifecycleError>;
+    type Output = Result<Loaded, LifecycleError>;
     type IntoFuture = BoxFuture<'a, Self::Output>;
 
     fn into_future(self) -> Self::IntoFuture {
         Box::pin(self.app.load_inner(self.name, self.component, self.links))
+    }
+}
+
+/// A cheap, cloneable handle to one loaded component identity.
+///
+/// The handle follows reloads and does not unload the component when dropped.
+#[derive(Clone)]
+pub struct Loaded {
+    app: App,
+    name: Arc<str>,
+    identity: Arc<()>,
+}
+
+impl Loaded {
+    /// Returns the application name assigned when this component was loaded.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns a generated handle for one exported interface.
+    /// Typed handles currently identify their component by its application name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::Unloaded`] after this component identity is unloaded, or
+    /// [`LookupError::MissingExport`] when it does not export `I`.
+    pub fn get<I: InterfaceHandle>(&self) -> Result<I, LookupError> {
+        let components = self.app.lock_components();
+        let component = components
+            .get(self.name())
+            .filter(|component| Arc::ptr_eq(&component.identity, &self.identity))
+            .ok_or(LookupError::Unloaded)?;
+        if !component.exports_interface(I::INTERFACE) {
+            return Err(LookupError::MissingExport {
+                component: self.name().to_owned(),
+                interface: I::INTERFACE.to_owned(),
+            });
+        }
+        Ok(I::from_app(self.app.clone(), component.name.clone()))
+    }
+
+    /// Calls an exported function without generated bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CallError`] when the component was unloaded, the export is unavailable,
+    /// middleware refuses the call, or the engine reports a failure.
+    pub async fn call(
+        &self,
+        interface: &str,
+        function: impl Into<Arc<str>>,
+        args: Vals,
+    ) -> Result<Vals, CallError> {
+        self.app
+            .call_with_context(
+                self.name(),
+                Some(&self.identity),
+                interface,
+                function.into(),
+                args,
+                InvocationContext::default(),
+            )
+            .await
+    }
+}
+
+impl fmt::Debug for Loaded {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Loaded")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1480,6 +1574,8 @@ fn sorted_resource_exports(mut interfaces: Vec<String>) -> Vec<String> {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookupError {
+    /// The component identity named by a [`Loaded`] handle was unloaded.
+    Unloaded,
     /// No component is loaded under this name.
     UnknownComponent(String),
     /// The named component does not export the requested interface.
@@ -1499,6 +1595,7 @@ pub enum LookupError {
 impl Display for LookupError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Unloaded => formatter.write_str("component was unloaded"),
             Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
             Self::MissingExport {
                 component,
@@ -2186,6 +2283,7 @@ mod tests {
             "greeter".into(),
             LoadedComponent {
                 name: Arc::from("greeter"),
+                identity: Arc::new(()),
                 generation: Arc::new(Generation {
                     imports: Vec::new(),
                     exports: Vec::new(),
@@ -2236,6 +2334,7 @@ mod tests {
             "greeter".into(),
             LoadedComponent {
                 name: Arc::from("greeter"),
+                identity: Arc::new(()),
                 generation: Arc::new(Generation {
                     imports: vec![Arc::from(INTERFACE)],
                     exports: Vec::new(),
@@ -2264,6 +2363,7 @@ mod tests {
             "guest".into(),
             LoadedComponent {
                 name: Arc::from("guest"),
+                identity: Arc::new(()),
                 generation: Arc::new(Generation {
                     imports: vec![Arc::from(INTERFACE)],
                     exports: Vec::new(),
@@ -2362,6 +2462,7 @@ mod tests {
             "guest".into(),
             LoadedComponent {
                 name: Arc::from("guest"),
+                identity: Arc::new(()),
                 generation: Arc::new(Generation {
                     imports: vec![Arc::from(INTERFACE)],
                     exports: Vec::new(),
