@@ -111,12 +111,6 @@ pub const WASI_INTERFACES: &[&str] = &{
     interfaces
 };
 
-/// WASI interfaces available through a component's WASI provider link.
-///
-/// Every call to these interfaces passes through application middleware.
-#[cfg(feature = "wasi")]
-pub const GATED_WASI_INTERFACES: &[&str] = WASI_INTERFACES;
-
 /// WASI HTTP interfaces available through a component's explicit HTTP provider link.
 #[cfg(all(feature = "wasi-http", not(feature = "wasi-p3")))]
 pub const WASI_HTTP_INTERFACES: &[&str] = &[

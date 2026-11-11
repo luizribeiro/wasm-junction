@@ -13,7 +13,7 @@ use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Loaded, Middleware, Next,
     Resource, Val, Vals,
 };
-use wasm_junction_wasmtime::{GATED_WASI_INTERFACES, WASI_INTERFACES};
+use wasm_junction_wasmtime::WASI_INTERFACES;
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -550,7 +550,7 @@ impl Middleware for RecordChannels {
 #[test]
 fn gated_wasi_set_changes_only_deliberately() {
     assert_eq!(
-        &GATED_WASI_INTERFACES[..27],
+        &WASI_INTERFACES[..27],
         [
             "wasi:cli/environment@0.2.12",
             "wasi:cli/exit@0.2.12",
@@ -582,10 +582,10 @@ fn gated_wasi_set_changes_only_deliberately() {
         ]
     );
     #[cfg(not(feature = "wasi-p3"))]
-    assert_eq!(GATED_WASI_INTERFACES.len(), 27);
+    assert_eq!(WASI_INTERFACES.len(), 27);
     #[cfg(feature = "wasi-p3")]
     assert_eq!(
-        &GATED_WASI_INTERFACES[27..],
+        &WASI_INTERFACES[27..],
         [
             "wasi:cli/environment@0.3.0",
             "wasi:cli/exit@0.3.0",
@@ -712,11 +712,6 @@ fn refused_stream_drop_does_not_emit_channel_close() {
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(*events.lock().unwrap(), ["open", "drop"]);
-}
-
-#[test]
-fn every_advertised_wasi_interface_is_gated() {
-    assert_eq!(WASI_INTERFACES, GATED_WASI_INTERFACES);
 }
 
 #[test]
@@ -1060,7 +1055,7 @@ fn wit_functions() -> BTreeSet<(String, String)> {
         .flat_map(|(_, package)| {
             package.interfaces.iter().filter_map(|(name, interface)| {
                 let name = package.name.interface_id(name);
-                GATED_WASI_INTERFACES
+                WASI_INTERFACES
                     .contains(&name.as_str())
                     .then_some((name, &resolve.interfaces[*interface]))
             })
