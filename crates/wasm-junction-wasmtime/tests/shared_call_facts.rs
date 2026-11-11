@@ -52,14 +52,14 @@ impl Middleware for Policy {
         let facts = call.extensions().get::<Facts>().cloned();
         if let Some(facts) = &facts {
             facts.0.lock().unwrap().calls.push(CallFact {
-                caller: call.caller.to_string(),
-                callee: call.callee.to_string(),
-                interface: call.interface.to_string(),
-                function: call.function.to_string(),
+                caller: call.caller().to_string(),
+                callee: call.callee().to_owned(),
+                interface: call.interface().to_owned(),
+                function: call.function().to_owned(),
                 context: policy_context(&call),
             });
         }
-        let outgoing = call.interface.as_ref() == HTTP && call.function.as_ref() == "handle";
+        let outgoing = call.interface() == HTTP && call.function() == "handle";
         if outgoing && let Some(rendezvous) = &self.rendezvous {
             rendezvous.wait();
         }
@@ -81,19 +81,22 @@ fn private_note_was_read(facts: &Facts) -> bool {
 }
 
 fn policy_context(call: &Call) -> Option<String> {
-    if call.interface.as_ref() == FILESYSTEM
-        && call.function.as_ref() == "[method]descriptor.open-at"
-    {
-        let (Some(Val::String(path)), Some(Val::String(root))) =
-            (call.args.get(2), call.args.last())
-        else {
+    if call.interface() == FILESYSTEM && call.function() == "[method]descriptor.open-at" {
+        let Ok(Val::String(path)) = call.args().get("path") else {
+            return None;
+        };
+        let [Val::String(root)] = call.args().appended() else {
             return None;
         };
         return Some(format!("{}/{path}", root.trim_end_matches('/')));
     }
-    (call.interface.as_ref() == HTTP && call.function.as_ref() == "handle")
-        .then(|| optional_string(call.args.get(3)))
-        .flatten()
+    if call.interface() == HTTP && call.function() == "handle" {
+        let [_method, _scheme, authority, _path, _headers] = call.args().appended() else {
+            return None;
+        };
+        return optional_string(Some(authority));
+    }
+    None
 }
 
 fn optional_string(value: Option<&Val>) -> Option<String> {
