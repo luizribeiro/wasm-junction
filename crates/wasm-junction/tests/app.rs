@@ -10,7 +10,9 @@ use support::{
     NOTES, UnusedHost, block_on, component_bytes, component_bytes_from, context_bindings,
     hosted_bindings, journal_bindings,
 };
-use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
+use wasm_junction::__engine::{
+    CompiledComponent, Engine, ImportDispatcher, ImportTarget, InvocationContext,
+};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component,
     InterfaceHandle, IssueKind, LifecycleError, LookupError, Middleware, Next, OutputStream,
@@ -76,6 +78,11 @@ const RESOURCE_COLLISION_WIT: &str = r"
     interface client { resource session; round-trip: func(value: session) -> session; }
     world plugin { import host; export client; }
 ";
+const NOTES_PROVIDER_WIT: &str = r"
+    package example:journal@0.1.0;
+    interface notes { read: func(name: string) -> string; }
+    world provider { export notes; }
+";
 
 fn component(_name: &str) -> Component {
     Component::from_bytes(component_bytes(PLUGIN_WIT, "plugin")).unwrap()
@@ -123,6 +130,57 @@ impl Summaries {
 }
 
 struct Trace(Arc<Mutex<Vec<Call>>>);
+
+struct UndeclaredEngineImport;
+
+impl Engine for UndeclaredEngineImport {
+    fn compile(
+        &self,
+        _bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        Box::pin(async { Ok(Arc::new(ImportsWithoutDeclaring) as Arc<dyn CompiledComponent>) })
+    }
+}
+
+struct ImportsWithoutDeclaring;
+
+impl CompiledComponent for ImportsWithoutDeclaring {
+    fn call(
+        &self,
+        imports: Arc<dyn ImportDispatcher>,
+        context: InvocationContext,
+        component: Arc<str>,
+        _interface: Arc<str>,
+        _function: Arc<str>,
+        _args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(async move {
+            imports
+                .call_engine(
+                    context,
+                    component,
+                    Arc::from("system:settings/config@1.0.0"),
+                    Arc::from("read"),
+                    Vec::new(),
+                    Arc::new(UnusedEngineTarget),
+                )
+                .await
+        })
+    }
+}
+
+struct UnusedEngineTarget;
+
+impl ImportTarget for UnusedEngineTarget {
+    fn call(
+        &self,
+        _context: InvocationContext,
+        _args: Vals,
+    ) -> wasm_junction::BoxFuture<'static, Result<Vals, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
 
 impl Middleware for Trace {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
@@ -195,6 +253,28 @@ impl journal_bindings::notes::Host for NotesProvider {
     }
 }
 
+struct Notebook {
+    name: &'static str,
+    reads: Mutex<usize>,
+}
+
+impl Notebook {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            reads: Mutex::new(0),
+        }
+    }
+}
+
+impl journal_bindings::notes::Host for Notebook {
+    fn read(&self, _cx: &CallContext, note: String) -> Result<String, CallError> {
+        let mut reads = self.reads.lock().unwrap();
+        *reads += 1;
+        Ok(format!("{}:{note}:{}", self.name, *reads))
+    }
+}
+
 struct Notes;
 
 impl InterfaceHandle for Notes {
@@ -234,6 +314,33 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
     assert_eq!(
         error.to_string(),
         "component `summarizer` is already loaded"
+    );
+}
+
+#[test]
+fn undeclared_engine_import_is_unavailable_at_run_time() {
+    let app = App::builder()
+        .engine(UndeclaredEngineImport)
+        .build()
+        .unwrap();
+    block_on(app.load(
+        "translator",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap();
+
+    let error = block_on(app.call(
+        "translator",
+        "example:translate/translator@0.1.0",
+        "translate",
+        Vec::new(),
+    ))
+    .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert_eq!(
+        error.to_string(),
+        "no provider for `system:settings/config@1.0.0`"
     );
 }
 
@@ -803,6 +910,156 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
     assert_eq!(
         *callers.lock().unwrap(),
         [Caller::Component(Arc::from("summarizer"))]
+    );
+}
+
+fn linked_tools() -> (App, Component, Summaries, Summaries, Arc<Mutex<Vec<Call>>>) {
+    let trace = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .middleware(Trace(trace.clone()))
+        .build()
+        .unwrap();
+    let tools = component("tools");
+    block_on(
+        app.load("work-tools", tools.clone())
+            .link(journal_bindings::notes::provider(Notebook::new("work"))),
+    )
+    .unwrap();
+    block_on(
+        app.load("home-tools", tools.clone())
+            .link(journal_bindings::notes::provider(Notebook::new("home"))),
+    )
+    .unwrap();
+
+    let work = app.get::<Summaries>("work-tools").unwrap();
+    let home = app.get::<Summaries>("home-tools").unwrap();
+    (app, tools, work, home, trace)
+}
+
+#[test]
+fn component_links_isolate_providers() {
+    let (_app, _tools, work, home, _trace) = linked_tools();
+
+    assert_eq!(
+        block_on(work.summarize("today")).unwrap(),
+        [Val::from("work:today:1")]
+    );
+    assert_eq!(
+        block_on(home.summarize("today")).unwrap(),
+        [Val::from("home:today:1")]
+    );
+}
+
+#[test]
+fn component_links_survive_reload() {
+    let (app, tools, work, _home, _trace) = linked_tools();
+
+    assert_eq!(
+        block_on(work.summarize("today")).unwrap(),
+        [Val::from("work:today:1")]
+    );
+    block_on(app.reload("work-tools", tools)).unwrap();
+    assert_eq!(
+        block_on(work.summarize("tomorrow")).unwrap(),
+        [Val::from("work:tomorrow:2")]
+    );
+}
+
+#[test]
+fn component_link_calls_run_middleware() {
+    let (_app, _tools, work, home, trace) = linked_tools();
+
+    block_on(work.summarize("today")).unwrap();
+    block_on(home.summarize("today")).unwrap();
+
+    let linked_calls = trace
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| call.interface.as_ref() == NOTES)
+        .map(|call| (call.caller.clone(), call.callee.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        linked_calls,
+        [
+            (
+                Caller::Component(Arc::from("work-tools")),
+                Arc::from("host")
+            ),
+            (
+                Caller::Component(Arc::from("home-tools")),
+                Arc::from("host")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn component_link_precedes_an_app_wide_provider() {
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::notes::provider(Notebook::new("app")))
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .build()
+        .unwrap();
+    block_on(
+        app.load("tools", component("tools"))
+            .link(journal_bindings::notes::provider(Notebook::new("linked"))),
+    )
+    .unwrap();
+
+    let tools = app.get::<Summaries>("tools").unwrap();
+    assert_eq!(
+        block_on(tools.summarize("today")).unwrap(),
+        [Val::from("linked:today:1")]
+    );
+}
+
+#[test]
+fn component_link_precedes_an_implicit_guest_provider() {
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .build()
+        .unwrap();
+    let guest = wit_component(NOTES_PROVIDER_WIT, "provider", "guest-notes");
+    block_on(app.load("guest-notes", guest)).unwrap();
+    block_on(
+        app.load("tools", component("tools"))
+            .link(journal_bindings::notes::provider(Notebook::new("linked"))),
+    )
+    .unwrap();
+
+    let tools = app.get::<Summaries>("tools").unwrap();
+    assert_eq!(
+        block_on(tools.summarize("today")).unwrap(),
+        [Val::from("linked:today:1")]
+    );
+}
+
+#[test]
+fn cloned_component_links_share_provider_state() {
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .build()
+        .unwrap();
+    let tools = component("tools");
+    let notes = journal_bindings::notes::provider(Notebook::new("shared"));
+    block_on(app.load("work-tools", tools.clone()).link(notes.clone())).unwrap();
+    block_on(app.load("home-tools", tools).link(notes)).unwrap();
+
+    let work = app.get::<Summaries>("work-tools").unwrap();
+    let home = app.get::<Summaries>("home-tools").unwrap();
+    assert_eq!(
+        block_on(work.summarize("today")).unwrap(),
+        [Val::from("shared:today:1")]
+    );
+    assert_eq!(
+        block_on(home.summarize("today")).unwrap(),
+        [Val::from("shared:today:2")]
     );
 }
 
