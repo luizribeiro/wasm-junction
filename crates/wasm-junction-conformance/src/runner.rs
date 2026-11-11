@@ -6,7 +6,8 @@ use std::task::Poll;
 
 use wasm_junction::__engine::{Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, Call, CallError, CallErrorKind, Component, Middleware, Next, Resource, Val, Vals,
+    App, Call, CallError, CallErrorKind, Component, Loaded, Middleware, Next, Provided, Resource,
+    Val, Vals,
 };
 
 use crate::host::summary;
@@ -24,6 +25,7 @@ use crate::{
 #[derive(Debug)]
 pub struct Fixture {
     app: App,
+    component: Loaded,
     host: FixtureHost,
     trace: Trace,
 }
@@ -41,6 +43,7 @@ pub struct RoutedFixture {
 #[derive(Debug)]
 pub struct ResourceFixture {
     app: App,
+    component: Loaded,
     host: ResourceHost,
     trace: Trace,
 }
@@ -48,7 +51,7 @@ pub struct ResourceFixture {
 /// A loaded byte-stream component and its hand-written provider.
 #[derive(Debug)]
 pub struct StreamFixture {
-    app: App,
+    component: Loaded,
     host: StreamHost,
     trace: Trace,
 }
@@ -80,18 +83,23 @@ impl StreamFixture {
         let trace = Trace::default();
         let app = App::builder()
             .engine(engine)
-            .provide(host.clone().provided())
             .middleware(trace.clone())
             .middleware(FlushMotd)
             .build()
             .map_err(FixtureError::source)?;
-        app.load(
-            "streams",
-            Component::from_bytes(stream_component()).map_err(FixtureError::source)?,
-        )
-        .await
-        .map_err(FixtureError::source)?;
-        Ok(Self { app, host, trace })
+        let component = app
+            .load(
+                "streams",
+                Component::from_bytes(stream_component()).map_err(FixtureError::source)?,
+            )
+            .link(host.clone().provided())
+            .await
+            .map_err(FixtureError::source)?;
+        Ok(Self {
+            component,
+            host,
+            trace,
+        })
     }
 
     /// Invokes one exported stream fixture function.
@@ -100,7 +108,7 @@ impl StreamFixture {
     ///
     /// Returns [`CallError`] when middleware, the guest, or its host import traps.
     pub async fn call(&self, function: &str, args: Vals) -> Result<Vals, CallError> {
-        self.app.call("streams", STREAM_PROBE, function, args).await
+        self.component.call(STREAM_PROBE, function, args).await
     }
 }
 
@@ -115,16 +123,22 @@ impl ResourceFixture {
         let trace = Trace::default();
         let app = App::builder()
             .engine(engine)
-            .provide(host.clone().provided())
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
         let component =
             Component::from_bytes(resource_component()).map_err(FixtureError::source)?;
-        app.load("resource-client", component)
+        let component = app
+            .load("resource-client", component)
+            .link(host.clone().provided())
             .await
             .map_err(FixtureError::source)?;
-        Ok(Self { app, host, trace })
+        Ok(Self {
+            app,
+            component,
+            host,
+            trace,
+        })
     }
 
     /// Invokes the guest's resource lifecycle scenario.
@@ -133,13 +147,8 @@ impl ResourceFixture {
     ///
     /// Returns [`CallError`] when middleware, the guest, or its host import traps.
     pub async fn run(&self, trap: bool) -> Result<Vals, CallError> {
-        self.app
-            .call(
-                "resource-client",
-                RESOURCE_CLIENT,
-                "run",
-                vec![Val::Bool(trap)],
-            )
+        self.component
+            .call(RESOURCE_CLIENT, "run", vec![Val::Bool(trap)])
             .await
     }
 
@@ -171,18 +180,25 @@ impl RoutedFixture {
         let trace = Trace::default();
         let app = App::builder()
             .engine(engine)
-            .provide(host.clone().provided())
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
         let translator =
             Component::from_bytes(translator_component()).map_err(FixtureError::source)?;
-        let writer = Component::from_bytes(writer_component()).map_err(FixtureError::source)?;
-        app.load_all([("translator", translator), ("writer", writer)])
+        let translator = app
+            .load("translator", translator)
+            .link(host.clone().provided())
             .await
             .map_err(FixtureError::source)?;
         let writer = app
-            .get::<writer::Writer>("writer")
+            .load(
+                "writer",
+                Component::from_bytes(writer_component()).map_err(FixtureError::source)?,
+            )
+            .link_component(&translator)
+            .await
+            .map_err(FixtureError::source)?
+            .get::<writer::Writer>()
             .map_err(FixtureError::source)?;
         Ok(Self {
             app,
@@ -245,15 +261,21 @@ impl Fixture {
         let host = FixtureHost::default();
         let trace = Trace::default();
         let app = builder
-            .provide(host.clone().provided())
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
         let component = Component::from_bytes(component()).map_err(FixtureError::source)?;
-        app.load("summarizer", component)
+        let component = app
+            .load("summarizer", component)
+            .link(host.clone().provided())
             .await
             .map_err(FixtureError::source)?;
-        Ok(Self { app, host, trace })
+        Ok(Self {
+            app,
+            component,
+            host,
+            trace,
+        })
     }
 
     /// Invokes a fixture export through the application dispatcher.
@@ -262,9 +284,7 @@ impl Fixture {
     ///
     /// Returns [`CallError`] when middleware, the guest, or its host import traps.
     pub async fn call(&self, function: &str, args: Vals) -> Result<Vals, CallError> {
-        self.app
-            .call("summarizer", SUMMARIZER, function, args)
-            .await
+        self.component.call(SUMMARIZER, function, args).await
     }
 
     /// Returns the host used by this fixture.
@@ -306,8 +326,8 @@ async fn check_fixture(fixture: Fixture) -> Result<Fixture, FixtureError> {
         .app
         .configure("summarizer", ComponentSettings("summarizer"));
     let handle = fixture
-        .app
-        .get::<summarizer::Summarizer>("summarizer")
+        .component
+        .get::<summarizer::Summarizer>()
         .map_err(FixtureError::source)?;
     let result = handle
         .summarize("daily")
@@ -450,13 +470,8 @@ pub async fn run_resources(engine: impl Engine + 'static) -> Result<ResourceFixt
 pub async fn run_resource_refusal(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let fixture = ResourceFixture::new(engine).await?;
     let error = match fixture
-        .app
-        .call(
-            "resource-client",
-            RESOURCE_CLIENT,
-            "drop-after-refusal",
-            Vec::new(),
-        )
+        .component
+        .call(RESOURCE_CLIENT, "drop-after-refusal", Vec::new())
         .await
     {
         Ok(output) => {
@@ -491,14 +506,9 @@ pub async fn run_resource_refusal(engine: impl Engine + 'static) -> Result<(), F
 pub async fn run_host_owned_resource_lending(
     engine: impl Engine + 'static,
 ) -> Result<(), FixtureError> {
-    let (app, host) = shared_resource_app(engine).await?;
-    let output = app
-        .call(
-            "resource-client-a",
-            RESOURCE_CLIENT,
-            "return-sessions",
-            Vec::new(),
-        )
+    let (component_a, component_b, host) = shared_resource_app(engine).await?;
+    let output = component_a
+        .call(RESOURCE_CLIENT, "return-sessions", Vec::new())
         .await
         .map_err(FixtureError::source)?;
     let [Val::List(resources)] = output.as_slice() else {
@@ -508,13 +518,8 @@ pub async fn run_host_owned_resource_lending(
         return Err(FixtureError::new("component A returned no resource"));
     };
     let borrowed = resource.borrow();
-    let output = app
-        .call(
-            "resource-client-b",
-            RESOURCE_CLIENT,
-            "inspect",
-            vec![Val::Resource(borrowed)],
-        )
+    let output = component_b
+        .call(RESOURCE_CLIENT, "inspect", vec![Val::Resource(borrowed)])
         .await
         .map_err(FixtureError::source)?;
     if output != [Val::from("profile:Ada")] || host.active_resources() != 2 {
@@ -533,15 +538,16 @@ pub async fn run_host_owned_resource_lending(
 ///
 /// Returns [`FixtureError`] if an unheld guest handle reaches the provider.
 pub async fn run_guest_resource_forgery(engine: impl Engine + 'static) -> Result<(), FixtureError> {
-    let (app, host) = app_with_resource_host(engine)?;
+    let (app, host, provider) = app_with_resource_host(engine)?;
     let component =
         Component::from_bytes(resource_forger_component()).map_err(FixtureError::source)?;
-    app.load("resource-forger", component)
+    let component = app
+        .load("resource-forger", component)
+        .link(provider)
         .await
         .map_err(FixtureError::source)?;
     expect_engine_rejection(
-        app.call("resource-forger", RESOURCE_FORGER, "forge", Vec::new())
-            .await,
+        component.call(RESOURCE_FORGER, "forge", Vec::new()).await,
         "guest method call with an unheld resource handle",
     )?;
     if host.profile_calls() != 0 || host.active_resources() != 0 {
@@ -556,28 +562,32 @@ pub async fn run_guest_resource_forgery(engine: impl Engine + 'static) -> Result
 
 async fn shared_resource_app(
     engine: impl Engine + 'static,
-) -> Result<(App, ResourceHost), FixtureError> {
-    let (app, host) = app_with_resource_host(engine)?;
+) -> Result<(Loaded, Loaded, ResourceHost), FixtureError> {
+    let (app, host, provider) = app_with_resource_host(engine)?;
     let component = Component::from_bytes(resource_component()).map_err(FixtureError::source)?;
-    app.load_all([
-        ("resource-client-a", component.clone()),
-        ("resource-client-b", component),
-    ])
-    .await
-    .map_err(FixtureError::source)?;
-    Ok((app, host))
+    let first = app
+        .load("resource-client-a", component.clone())
+        .link(provider.clone())
+        .await
+        .map_err(FixtureError::source)?;
+    let second = app
+        .load("resource-client-b", component)
+        .link(provider)
+        .await
+        .map_err(FixtureError::source)?;
+    Ok((first, second, host))
 }
 
 fn app_with_resource_host(
     engine: impl Engine + 'static,
-) -> Result<(App, ResourceHost), FixtureError> {
+) -> Result<(App, ResourceHost, Provided), FixtureError> {
     let host = ResourceHost::default();
     let app = App::builder()
         .engine(engine)
-        .provide(host.clone().provided())
         .build()
         .map_err(FixtureError::source)?;
-    Ok((app, host))
+    let provider = host.clone().provided();
+    Ok((app, host, provider))
 }
 
 fn expect_engine_rejection(
@@ -654,20 +664,21 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     let trace = Trace::with_lifecycle();
     let app = App::builder()
         .engine(engine)
-        .provide(host.clone().provided())
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
-    app.load("greeter", reload_component(reload_v1_component())?)
+    let loaded_greeter = app
+        .load("greeter", reload_component(reload_v1_component())?)
+        .link(host.clone().provided())
         .await
         .map_err(FixtureError::source)?;
-    app.load("writer", reload_component(reload_writer_component())?)
+    let loaded_writer = app
+        .load("writer", reload_component(reload_writer_component())?)
+        .link_component(&loaded_greeter)
         .await
         .map_err(FixtureError::source)?;
-    app.link("writer", RELOAD_GREETER, "greeter")
-        .map_err(FixtureError::source)?;
-    let greeter = app
-        .get::<ReloadGreeter>("greeter")
+    let greeter = loaded_greeter
+        .get::<ReloadGreeter>()
         .map_err(FixtureError::source)?;
 
     let slow = greeter.greet_slow("Ada");
@@ -681,12 +692,12 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     .await?;
     host.wait_until_entered().await;
 
-    app.reload("greeter", reload_component(reload_v2_component())?)
+    loaded_greeter
+        .reload(reload_component(reload_v2_component())?)
         .await
         .map_err(FixtureError::source)?;
     expect_call(
-        &app,
-        "greeter",
+        &loaded_greeter,
         RELOAD_GREETER,
         "greet",
         "Bob",
@@ -694,8 +705,7 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     )
     .await?;
     expect_call(
-        &app,
-        "writer",
+        &loaded_writer,
         RELOAD_WRITER,
         "write",
         "Lin",
@@ -708,18 +718,22 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     }
 
     let breaking = reload_component(reload_breaking_component())?;
-    let Err(error) = app.reload("greeter", breaking.clone()).await else {
+    let Err(error) = loaded_greeter.reload(breaking.clone()).await else {
         return Err(FixtureError::new("breaking reload unexpectedly succeeded"));
     };
     let message = error.to_string();
-    if !message.contains("writer links") || !message.contains("host handle") {
+    let expected = "component `greeter` is in use; dependents: host handle for `greeter` uses \
+                    `example:reload/greeter@0.1.0`, writer";
+    if message != expected {
         return Err(FixtureError::new(format!("unnamed dependents: {error}")));
     }
-    app.reload_force("greeter", breaking)
+    loaded_greeter
+        .reload(breaking)
+        .force()
         .await
         .map_err(FixtureError::source)?;
-    let Err(error) = app
-        .call("writer", RELOAD_WRITER, "write", vec![Val::from("Eve")])
+    let Err(error) = loaded_writer
+        .call(RELOAD_WRITER, "write", vec![Val::from("Eve")])
         .await
     else {
         return Err(FixtureError::new("dependent call unexpectedly succeeded"));
@@ -729,7 +743,9 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
             "unclear dependent error: {error}"
         )));
     }
-    app.unload_force("greeter")
+    loaded_greeter
+        .unload()
+        .force()
         .await
         .map_err(FixtureError::source)?;
     if trace.entries() != EXPECTED_RELOAD_TRACE {
@@ -746,15 +762,14 @@ fn reload_component(bytes: &'static [u8]) -> Result<Component, FixtureError> {
 }
 
 async fn expect_call(
-    app: &App,
-    component: &str,
+    component: &Loaded,
     interface: &str,
     function: &str,
     input: &str,
     expected: &str,
 ) -> Result<(), FixtureError> {
-    let output = app
-        .call(component, interface, function, vec![Val::from(input)])
+    let output = component
+        .call(interface, function, vec![Val::from(input)])
         .await
         .map_err(FixtureError::source)?;
     if output == [Val::from(expected)] {
