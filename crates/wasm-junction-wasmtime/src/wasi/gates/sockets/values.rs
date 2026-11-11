@@ -4,7 +4,7 @@ use wasmtime_wasi::p2::bindings::sockets::network::{
 use wasmtime_wasi::p2::bindings::sockets::tcp::ShutdownType;
 use wasmtime_wasi::p2::bindings::sockets::udp::{IncomingDatagram, OutgoingDatagram};
 
-use super::super::{FromVal, ToVal, shape};
+use super::super::{FromVal, ToVal, WasiVal, shape};
 use wasm_junction_core::{CallError, Val};
 
 #[cfg(feature = "wasi-p3")]
@@ -38,15 +38,19 @@ pub(crate) fn decode_socket_address(value: Val) -> Result<std::net::SocketAddr, 
 
 macro_rules! enum_value {
     ($ty:ty { $($variant:ident => $name:literal),+ $(,)? }) => {
-        impl ToVal for $ty {
-            fn to_val(self) -> Val {
-                Val::Enum(match self { $(Self::$variant => $name),+ }.to_owned())
+        impl From<$ty> for WasiVal {
+            fn from(value: $ty) -> Self {
+                Self(Val::Enum(
+                    match value { $(<$ty>::$variant => $name),+ }.to_owned()
+                ))
             }
         }
 
-        impl FromVal for $ty {
-            fn from_val(value: Val) -> Result<Self, CallError> {
-                let Val::Enum(value) = value else { return Err(shape("enum")); };
+        impl TryFrom<WasiVal> for $ty {
+            type Error = CallError;
+
+            fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+                let Val::Enum(value) = value.0 else { return Err(shape("enum")); };
                 match value.as_str() {
                     $($name => Ok(Self::$variant),)+
                     _ => Err(shape(stringify!($ty))),
