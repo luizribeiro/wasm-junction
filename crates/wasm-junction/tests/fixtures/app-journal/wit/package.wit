@@ -4,4 +4,16 @@ interface notes {
   read: func(name: string) -> string;
 }
 
-interface clock {}
+interface clock {
+  now: func() -> u64;
+}
+
+interface summaries {
+  summarize: func(note: string) -> string;
+}
+
+world plugin {
+  import notes;
+  import clock;
+  export summaries;
+}

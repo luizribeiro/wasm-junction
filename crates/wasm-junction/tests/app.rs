@@ -6,25 +6,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use support::{
-    CONTEXT_TARGET, ContextMarker, FailingEngine, FakeEngine, MiddlewareMarker, NOTES, Read,
-    UnusedProvider, block_on, component_bytes, component_bytes_from,
+    CONTEXT_TARGET, ContextMarker, FailingEngine, FakeEngine, MiddlewareMarker, NOTES, UnusedHost,
+    block_on, component_bytes, component_bytes_from, context_bindings, hosted_bindings,
+    journal_bindings,
 };
 use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component,
+    App, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component,
     InterfaceHandle, IssueKind, LifecycleError, LookupError, Middleware, Next, OutputStream,
-    Provided, Provider, Resource, TypedCall, Val, Vals,
+    Resource, Val, Vals,
 };
 
 const CLOCK: &str = "example:journal/clock@0.1.0";
 const SUMMARIES: &str = "example:journal/summaries@0.1.9";
-const PLUGIN_WIT: &str = r"
-    package example:journal@0.1.0;
-    interface notes { read: func(name: string) -> string; }
-    interface clock { now: func() -> u64; }
-    interface summaries { summarize: func(note: string) -> string; }
-    world plugin { import notes; import clock; export summaries; }
-";
+const PLUGIN_WIT: &str = include_str!("fixtures/app-journal/wit/package.wit");
 const TYPES_WIT: &str = r"
     package example:shared@0.1.0;
     interface types { record note { text: string } }
@@ -67,26 +62,14 @@ const CYCLE_WIT: &str = r"
         export second-api;
     }
 ";
-const CONTEXT_WIT: &str = r"
-    package example:context@1.0.0;
-    interface target { read: func() -> u32; }
-    world target-component { export target; }
-";
+const CONTEXT_WIT: &str = include_str!("fixtures/app-context/wit/package.wit");
 const RESOURCE_EXPORT_WIT: &str = r"
     package example:resources@1.0.0;
     interface sessions { resource session; open: func() -> session; }
     interface files { resource file; create: func() -> file; }
     world plugin { export sessions; export files; }
 ";
-const RESOURCE_ALIAS_WIT: &str = r"
-    package example:hosted@1.0.0;
-    interface host { resource session; }
-    interface client {
-        use host.{session};
-        round-trip: func(value: session) -> session;
-    }
-    world plugin { import host; export client; }
-";
+const RESOURCE_ALIAS_WIT: &str = include_str!("fixtures/app-hosted/wit/package.wit");
 const RESOURCE_COLLISION_WIT: &str = r"
     package example:hosted@1.0.0;
     interface host { resource session; }
@@ -167,16 +150,10 @@ impl Middleware for AttachInvocationData {
 
 struct ContextProvider;
 
-impl Provider for ContextProvider {
-    fn call<'a>(
-        &'a self,
-        cx: &'a CallContext,
-        _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            let marker = cx.extensions().get::<MiddlewareMarker>().unwrap();
-            Ok(vec![Val::U32(marker.0)])
-        })
+impl context_bindings::target::Host for ContextProvider {
+    fn attach(&self, cx: &CallContext) -> Result<u32, CallError> {
+        let marker = cx.extensions().get::<MiddlewareMarker>().unwrap();
+        Ok(marker.0)
     }
 }
 
@@ -193,43 +170,28 @@ struct SettingsProvider {
     gate: Option<Arc<SettingsGate>>,
 }
 
-impl Provider for SettingsProvider {
-    fn call<'a>(
-        &'a self,
-        cx: &'a CallContext,
-        _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            if let Some(gate) = &self.gate
-                && gate.first.swap(false, Ordering::SeqCst)
-            {
-                gate.barrier.wait();
-                gate.barrier.wait();
-            }
-            self.seen
-                .lock()
-                .unwrap()
-                .push(cx.settings::<NotesSettings>().map(|value| value.0));
-            Ok(vec![Val::from("note")])
-        })
+impl journal_bindings::notes::Host for SettingsProvider {
+    fn read(&self, cx: &CallContext, _name: String) -> Result<String, CallError> {
+        if let Some(gate) = &self.gate
+            && gate.first.swap(false, Ordering::SeqCst)
+        {
+            gate.barrier.wait();
+            gate.barrier.wait();
+        }
+        self.seen
+            .lock()
+            .unwrap()
+            .push(cx.settings::<NotesSettings>().map(|value| value.0));
+        Ok("note".to_owned())
     }
 }
 
 struct NotesProvider(Arc<Mutex<Vec<Caller>>>);
 
-impl Provider for NotesProvider {
-    fn call<'a>(
-        &'a self,
-        cx: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async move {
-            self.0.lock().unwrap().push(cx.caller().clone());
-            let read = call
-                .view::<Read>()?
-                .ok_or_else(|| CallError::trap("unknown notes function"))?;
-            Ok(Read::output(format!("contents of {}", read.name)))
-        })
+impl journal_bindings::notes::Host for NotesProvider {
+    fn read(&self, cx: &CallContext, name: String) -> Result<String, CallError> {
+        self.0.lock().unwrap().push(cx.caller().clone());
+        Ok(format!("contents of {name}"))
     }
 }
 
@@ -247,7 +209,7 @@ impl InterfaceHandle for Notes {
 fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
     let missing = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(NOTES, UnusedProvider))
+        .provide(journal_bindings::notes::provider(UnusedHost))
         .build()
         .unwrap();
     let error = block_on(missing.load("summarizer", component("summarizer"))).unwrap_err();
@@ -259,8 +221,8 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
 
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(NOTES, UnusedProvider))
-        .provide(Provided::new(CLOCK, UnusedProvider))
+        .provide(journal_bindings::notes::provider(UnusedHost))
+        .provide(journal_bindings::clock::provider(UnusedHost))
         .build()
         .unwrap();
     block_on(app.load("summarizer", component("summarizer"))).unwrap();
@@ -297,7 +259,7 @@ fn load_refuses_interfaces_that_export_resources() {
 fn load_accepts_exports_that_only_reuse_a_host_resource() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new("example:hosted/host@1.0.0", UnusedProvider))
+        .provide(hosted_bindings::host::provider(UnusedHost))
         .build()
         .unwrap();
     let component = wit_component(RESOURCE_ALIAS_WIT, "plugin", "resource-client");
@@ -308,7 +270,7 @@ fn load_accepts_exports_that_only_reuse_a_host_resource() {
 fn load_refuses_a_local_resource_with_an_imported_resource_name() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new("example:hosted/host@1.0.0", UnusedProvider))
+        .provide(hosted_bindings::host::provider(UnusedHost))
         .build()
         .unwrap();
     let component = wit_component(RESOURCE_COLLISION_WIT, "plugin", "resource-client");
@@ -427,7 +389,7 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
 fn middleware_data_reaches_provider_context() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(CONTEXT_TARGET, ContextProvider))
+        .provide(context_bindings::target::provider(ContextProvider))
         .middleware(AttachInvocationData)
         .build()
         .unwrap();
@@ -453,14 +415,11 @@ fn component_settings_are_type_indexed_per_name_and_replace_live() {
     });
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(
-            NOTES,
-            SettingsProvider {
-                seen: seen.clone(),
-                gate: Some(gate.clone()),
-            },
-        ))
-        .provide(Provided::new(CLOCK, UnusedProvider))
+        .provide(journal_bindings::notes::provider(SettingsProvider {
+            seen: seen.clone(),
+            gate: Some(gate.clone()),
+        }))
+        .provide(journal_bindings::clock::provider(UnusedHost))
         .build()
         .unwrap();
     app.configure("alpha", NotesSettings("research"));
@@ -682,8 +641,8 @@ fn load_all_inserts_nothing_when_a_later_compile_fails() {
 fn typed_handle_queries_report_names_and_export_mismatches() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(NOTES, UnusedProvider))
-        .provide(Provided::new(CLOCK, UnusedProvider))
+        .provide(journal_bindings::notes::provider(UnusedHost))
+        .provide(journal_bindings::clock::provider(UnusedHost))
         .build()
         .unwrap();
     block_on(app.load("work", component("work"))).unwrap();
@@ -728,8 +687,10 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
     let callers = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(NOTES, NotesProvider(callers.clone())))
-        .provide(Provided::new(CLOCK, UnusedProvider))
+        .provide(journal_bindings::notes::provider(NotesProvider(
+            callers.clone(),
+        )))
+        .provide(journal_bindings::clock::provider(UnusedHost))
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
@@ -758,8 +719,10 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
 fn raw_calls_accept_function_names_built_at_runtime() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(NOTES, NotesProvider(Arc::default())))
-        .provide(Provided::new(CLOCK, UnusedProvider))
+        .provide(journal_bindings::notes::provider(NotesProvider(
+            Arc::default(),
+        )))
+        .provide(journal_bindings::clock::provider(UnusedHost))
         .build()
         .unwrap();
     block_on(app.load("summarizer", component("summarizer"))).unwrap();
@@ -798,8 +761,8 @@ fn type_only_imports_do_not_require_providers() {
 fn engine_compilation_errors_are_distinct_from_call_traps() {
     let app = App::builder()
         .engine(FailingEngine::after(0))
-        .provide(Provided::new(NOTES, UnusedProvider))
-        .provide(Provided::new(CLOCK, UnusedProvider))
+        .provide(journal_bindings::notes::provider(UnusedHost))
+        .provide(journal_bindings::clock::provider(UnusedHost))
         .build()
         .unwrap();
 

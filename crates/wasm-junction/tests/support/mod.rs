@@ -12,8 +12,8 @@ use std::task::{Context, Poll, Waker};
 
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    BoxFuture, Call, CallContext, CallError, Caller, EngineError, InputStream, Provider, Resource,
-    TypeError, TypedCall, Val, Vals,
+    BoxFuture, Call, CallContext, CallError, Caller, EngineError, InputStream, Resource, TypeError,
+    TypedCall, Val, Vals,
 };
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
 use wit_parser::{ManglingAndAbi, Resolve};
@@ -27,7 +27,10 @@ pub mod context_bindings {
 }
 
 pub mod hosted_bindings {
-    wasm_junction::bindgen!({ path: "tests/fixtures/app-hosted/wit" });
+    wasm_junction::bindgen!({
+        path: "tests/fixtures/app-hosted/wit",
+        interfaces: ["example:hosted/host@1.0.0"]
+    });
 }
 
 /// The interface implemented by the handwritten notes fixtures.
@@ -640,16 +643,26 @@ fn handle_call(function: &str, args: Vals) -> Result<Vals, CallError> {
     }
 }
 
-/// A provider used only to satisfy a component import.
-pub struct UnusedProvider;
+/// A host used only to satisfy a component import.
+pub struct UnusedHost;
 
-impl Provider for UnusedProvider {
-    fn call<'a>(
-        &'a self,
-        _cx: &'a CallContext,
-        _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Err(CallError::trap("unused provider")) })
+impl journal_bindings::notes::Host for UnusedHost {
+    fn read(&self, _cx: &CallContext, _name: String) -> Result<String, CallError> {
+        Err(CallError::trap("unused provider"))
+    }
+}
+
+impl journal_bindings::clock::Host for UnusedHost {
+    fn now(&self, _cx: &CallContext) -> Result<u64, CallError> {
+        Err(CallError::trap("unused provider"))
+    }
+}
+
+impl hosted_bindings::host::Host for UnusedHost {
+    type Session = ();
+
+    fn drop_session(&self, _cx: &CallContext, _value: ()) -> Result<(), CallError> {
+        Ok(())
     }
 }
 

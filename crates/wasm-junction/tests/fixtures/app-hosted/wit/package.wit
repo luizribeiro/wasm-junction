@@ -3,3 +3,13 @@ package example:hosted@1.0.0;
 interface host {
   resource session;
 }
+
+interface client {
+  use host.{session};
+  round-trip: func(value: session) -> session;
+}
+
+world plugin {
+  import host;
+  export client;
+}
