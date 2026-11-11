@@ -100,6 +100,15 @@ struct ResolutionProblems {
     ambiguous: Vec<ResolutionIssue>,
 }
 
+struct LinksMut<'a> {
+    legacy: &'a mut HashMap<String, String>,
+    providers: &'a mut LinkTable,
+}
+
+#[derive(Clone, Copy)]
+enum LinkReplacement<'a> {
+    Provider(&'a LinkTable),
+}
 impl LoadedComponent {
     fn export_name(&self, interface: &str) -> Option<Arc<str>> {
         self.generation
@@ -111,6 +120,22 @@ impl LoadedComponent {
 
     fn exports_interface(&self, interface: &str) -> bool {
         self.export_name(interface).is_some()
+    }
+
+    fn links_mut(&mut self) -> LinksMut<'_> {
+        LinksMut {
+            legacy: &mut self.links,
+            providers: &mut self.provider_links,
+        }
+    }
+}
+
+impl ProspectiveComponent {
+    fn links_mut(&mut self) -> LinksMut<'_> {
+        LinksMut {
+            legacy: &mut self.links,
+            providers: &mut self.provider_links,
+        }
     }
 }
 
@@ -546,6 +571,37 @@ impl App {
             .ok_or_else(|| LookupError::UnknownComponent(consumer.to_owned()))?
             .links
             .insert(interface, provider.to_owned());
+        Ok(())
+    }
+
+    fn relink_loaded(
+        &self,
+        name: &str,
+        identity: &Arc<()>,
+        provided: Provided,
+    ) -> Result<(), LifecycleError> {
+        let mut components = self.lock_components();
+        let component = components
+            .get(name)
+            .filter(|component| Arc::ptr_eq(&component.identity, identity))
+            .ok_or(LifecycleError::Unloaded)?;
+        let imports = component
+            .generation
+            .imports
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+        let replacement = linked_providers(vec![provided], &*self.0.engine, &imports)?;
+        let mut prospective = prospective_components(&components);
+        let next = prospective.get_mut(name).ok_or(LifecycleError::Unloaded)?;
+        apply_replacement(next.links_mut(), LinkReplacement::Provider(&replacement));
+        let problems = self.resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
+        load_resolution_result(problems.missing, problems.ambiguous)?;
+        let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
+        apply_replacement(
+            component.links_mut(),
+            LinkReplacement::Provider(&replacement),
+        );
         Ok(())
     }
 
@@ -1451,6 +1507,21 @@ impl Loaded {
             force: false,
         }
     }
+
+    /// Replaces the link serving the provider's interfaces.
+    ///
+    /// Each import call resolves its link when it is made. A later import call within the same
+    /// running guest call can therefore observe this replacement.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LifecycleError::Unloaded`] after this component identity is unloaded,
+    /// [`LifecycleError::MissingImports`] if the replacement leaves an import unsatisfied, or
+    /// [`LifecycleError::UnsupportedLink`] when the selected engine cannot serve the provider.
+    pub fn relink(&self, provided: impl Into<Provided>) -> Result<(), LifecycleError> {
+        self.app
+            .relink_loaded(self.name(), &self.identity, provided.into())
+    }
 }
 
 impl fmt::Debug for Loaded {
@@ -2136,6 +2207,18 @@ fn prospective_components(
         .collect()
 }
 
+fn apply_replacement(links: LinksMut<'_>, replacement: LinkReplacement<'_>) {
+    let LinksMut { legacy, providers } = links;
+    match replacement {
+        LinkReplacement::Provider(replacement) => {
+            legacy.retain(|interface, _| replacement.serves(interface).is_none());
+            providers
+                .providers
+                .retain(|interface, _| replacement.serves(interface).is_none());
+            providers.providers.extend(replacement.providers.clone());
+        }
+    }
+}
 fn prospective_candidates(
     providers: &HashMap<&'static str, Arc<dyn Provider>>,
     components: &BTreeMap<String, ProspectiveComponent>,

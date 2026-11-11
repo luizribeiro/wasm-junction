@@ -3,7 +3,9 @@
 mod support;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Barrier, Mutex};
+use std::time::Duration;
 
 use support::{
     CONTEXT_TARGET, ContextMarker, CountingEngine, FailingEngine, FakeEngine, MiddlewareMarker,
@@ -130,6 +132,46 @@ impl Summaries {
 }
 
 struct Trace(Arc<Mutex<Vec<Call>>>);
+
+struct PauseLinkedCall {
+    first: Arc<AtomicBool>,
+    entered: SyncSender<()>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Middleware for PauseLinkedCall {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface.as_ref() == NOTES && self.first.swap(false, Ordering::SeqCst) {
+            self.entered
+                .send(())
+                .map_err(|_| CallError::trap("relink test stopped waiting for the call"))?;
+            self.release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .map_err(|_| CallError::trap("relink test did not release the call"))?;
+        }
+        next.run(call).await
+    }
+}
+
+struct ReleaseOnDrop(Option<std::sync::mpsc::Sender<()>>);
+
+impl ReleaseOnDrop {
+    fn release(mut self) {
+        if let Some(sender) = self.0.take() {
+            sender.send(()).unwrap();
+        }
+    }
+}
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.send(());
+        }
+    }
+}
 
 struct UndeclaredEngineImport;
 
@@ -1092,6 +1134,70 @@ fn cloned_component_links_share_provider_state() {
     assert_eq!(
         block_on(home.summarize("today")).unwrap(),
         [Val::from("shared:today:2")]
+    );
+}
+
+#[test]
+fn loaded_relink_switches_the_next_call() {
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .build()
+        .unwrap();
+    let loaded = block_on(
+        app.load("tools", component("tools"))
+            .link(journal_bindings::notes::provider(Notebook::new("work"))),
+    )
+    .unwrap();
+    let tools = loaded.get::<Summaries>().unwrap();
+
+    assert_eq!(
+        block_on(tools.summarize("today")).unwrap(),
+        [Val::from("work:today:1")]
+    );
+    loaded
+        .relink(journal_bindings::notes::provider(Notebook::new("home")))
+        .unwrap();
+    assert_eq!(
+        block_on(tools.summarize("today")).unwrap(),
+        [Val::from("home:today:1")]
+    );
+}
+
+#[test]
+fn relink_keeps_the_provider_selected_by_an_in_flight_call() {
+    let first = Arc::new(AtomicBool::new(true));
+    let (entered_sender, entered) = std::sync::mpsc::sync_channel(0);
+    let (release_sender, release) = std::sync::mpsc::channel();
+    let app = App::builder()
+        .engine(FakeEngine)
+        .provide(journal_bindings::clock::provider(UnusedHost))
+        .middleware(PauseLinkedCall {
+            first,
+            entered: entered_sender,
+            release: Mutex::new(release),
+        })
+        .build()
+        .unwrap();
+    let loaded = block_on(
+        app.load("tools", component("tools"))
+            .link(journal_bindings::notes::provider(Notebook::new("old"))),
+    )
+    .unwrap();
+    let tools = loaded.get::<Summaries>().unwrap();
+    let in_flight = std::thread::spawn(move || block_on(tools.summarize("today")).unwrap());
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    let release = ReleaseOnDrop(Some(release_sender));
+
+    loaded
+        .relink(journal_bindings::notes::provider(Notebook::new("new")))
+        .unwrap();
+    release.release();
+
+    assert_eq!(in_flight.join().unwrap(), [Val::from("old:today:1")]);
+    assert_eq!(
+        block_on(loaded.get::<Summaries>().unwrap().summarize("today")).unwrap(),
+        [Val::from("new:today:1")]
     );
 }
 
