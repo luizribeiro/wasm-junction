@@ -1,7 +1,8 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use crate::{Caller, Extensions, HostBound, InvocationContext, InvocationId};
+use crate::__engine::InvocationContext;
+use crate::{Caller, Extensions, HostBound, InvocationId};
 
 /// Information propagated through a call to a host provider.
 #[derive(Debug)]

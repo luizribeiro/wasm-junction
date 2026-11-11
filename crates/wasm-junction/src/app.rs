@@ -9,15 +9,17 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use semver::Version;
 
 #[cfg(feature = "wasi")]
-use crate::WASI_HTTP_PROVIDER_NAME;
+use crate::__engine::WASI_HTTP_PROVIDER_NAME;
+use crate::__engine::{
+    CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget, InvocationContext,
+    WASI_PROVIDER_NAME,
+};
 use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::ProvidedKind;
 use crate::{
-    BoxFuture, Call, CallContext, CallError, Caller, CompiledComponent, Component, Engine,
-    EngineError, EngineEvent, Event, Extensions, HostBound, ImportDispatcher, ImportTarget,
-    InvocationContext, InvocationId, Middleware, Provided, Provider, Resource, Val, Vals,
-    WASI_PROVIDER_NAME, WasiSettings,
+    BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, Extensions,
+    HostBound, InvocationId, Middleware, Provided, Provider, Resource, Val, Vals, WasiSettings,
 };
 
 mod lifecycle;
@@ -2158,7 +2160,7 @@ mod tests {
     fn unsupported_engine_provider_fails_during_build() {
         let error = App::builder()
             .engine(ExplicitEngine)
-            .provide(Provided::engine(crate::WASI_PROVIDER_NAME))
+            .provide(Provided::engine(crate::__engine::WASI_PROVIDER_NAME))
             .build()
             .err()
             .unwrap();
@@ -2166,7 +2168,7 @@ mod tests {
         assert_eq!(
             error,
             BuildError::UnsupportedEngineProvider {
-                provider: crate::WASI_PROVIDER_NAME,
+                provider: crate::__engine::WASI_PROVIDER_NAME,
             }
         );
         assert_eq!(

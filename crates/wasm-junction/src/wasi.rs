@@ -5,7 +5,8 @@
     doc = "Outgoing HTTP is absent unless its feature is enabled:\n\n```compile_fail\nlet _ = wasm_junction::wasi::http::provider();\n```"
 )]
 
-use crate::{Provided, WASI_PROVIDER_NAME};
+use crate::__engine::WASI_PROVIDER_NAME;
+use crate::Provided;
 
 /// Registers the selected engine's WASI Preview 2 implementation.
 ///
@@ -48,7 +49,8 @@ pub const fn provider() -> Provided {
 /// Outgoing HTTP support implemented by the selected component engine.
 #[cfg(feature = "wasi-http")]
 pub mod http {
-    use crate::{Provided, WASI_HTTP_PROVIDER_NAME};
+    use crate::__engine::WASI_HTTP_PROVIDER_NAME;
+    use crate::Provided;
 
     /// Registers the selected engine's WASI outgoing HTTP implementation.
     ///
