@@ -7,6 +7,7 @@ members = [
   "crates/wasm-junction-guest-build",
   "crates/wasm-junction-jco",
   "crates/wasm-junction-macros",
+  "crates/wasm-junction-test-guests",
   "crates/wasm-junction-wasmtime",
   "examples/greeter",
   "examples/clock",

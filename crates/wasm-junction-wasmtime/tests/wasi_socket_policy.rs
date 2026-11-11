@@ -9,7 +9,7 @@ use std::thread;
 
 use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals};
 
-const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
+const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
 
 fn address(port: u16) -> Val {

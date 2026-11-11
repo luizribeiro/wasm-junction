@@ -1,4 +1,4 @@
-//! Builds Wasmtime-specific test components.
+//! Builds components shared by engine tests and benchmarks.
 
 fn main() -> std::io::Result<()> {
     println!("cargo::rerun-if-changed=test-fixtures/wasi");

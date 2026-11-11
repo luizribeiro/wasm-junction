@@ -37,11 +37,11 @@ use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_compon
 #[cfg(feature = "wasi-p3")]
 use wit_parser::{ManglingAndAbi, Resolve};
 
-const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-p3-test.wasm"));
+const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_P3_TEST;
 #[cfg(feature = "wasi-p3")]
 const EXPORT: &str = "test:wasi-p3/probe@0.1.0";
 #[cfg(feature = "wasi-p3")]
-const P2_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
+const P2_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 #[cfg(feature = "wasi-p3")]
 const P2_EXPORT: &str = "test:wasi/environment@0.1.0";
 

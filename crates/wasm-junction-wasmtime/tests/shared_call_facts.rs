@@ -13,12 +13,12 @@ use support::HttpServer;
 use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals};
 
 wasm_junction::bindgen!({
-    path: "test-fixtures/call-facts/wit",
+    path: "../wasm-junction-test-guests/test-fixtures/call-facts/wit",
     interfaces: ["test:call-facts/agent@0.1.0"],
 });
 
-const AGENT_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/call-facts-test.wasm"));
-const NOTES_TOOLS_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
+const AGENT_COMPONENT: &[u8] = wasm_junction_test_guests::CALL_FACTS_TEST;
+const NOTES_TOOLS_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const NOTES_TOOLS_INTERFACE: &str = "test:wasi/environment@0.1.0";
 const FILESYSTEM: &str = "wasi:filesystem/types@0.2.12";
 const HTTP: &str = "wasi:http/outgoing-handler@0.2.12";

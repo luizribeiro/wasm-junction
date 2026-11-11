@@ -2100,6 +2100,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-junction-test-guests"
+version = "0.0.0"
+dependencies = [
+ "wasm-junction-guest-build",
+]
+
+[[package]]
 name = "wasm-junction-wasmtime"
 version = "0.0.0"
 dependencies = [
@@ -2111,7 +2118,7 @@ dependencies = [
  "wasm-junction",
  "wasm-junction-conformance",
  "wasm-junction-core",
- "wasm-junction-guest-build",
+ "wasm-junction-test-guests",
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",

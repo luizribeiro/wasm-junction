@@ -16,19 +16,18 @@ use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 #[cfg(feature = "wasi-http")]
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
+const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
 #[cfg(feature = "wasi-http")]
-const P2_HTTP_COMPONENT: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-p2-test.wasm"));
+const P2_HTTP_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_HTTP_P2_TEST;
 #[cfg(feature = "wasi-http")]
 const P2_HTTP_EXPORT: &str = "test:wasi-http-p2/probe@0.1.0";
 #[cfg(feature = "wasi-p3")]
-const P3_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-p3-test.wasm"));
+const P3_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_P3_TEST;
 #[cfg(feature = "wasi-p3")]
 const P3_EXPORT: &str = "test:wasi-p3/probe@0.1.0";
 #[cfg(all(feature = "wasi-http", feature = "wasi-p3"))]
-const HTTP_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-test.wasm"));
+const HTTP_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_HTTP_TEST;
 #[cfg(all(feature = "wasi-http", feature = "wasi-p3"))]
 const HTTP_EXPORT: &str = "test:wasi-http/probe@0.1.0";
 

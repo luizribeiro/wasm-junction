@@ -31,7 +31,7 @@ use wasm_junction_wasmtime::WasmtimeEngine;
 const DEADLOCK_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[cfg(feature = "wasi")]
-const WASI_COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
+const WASI_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 #[cfg(feature = "wasi")]
 const ENVIRONMENT: &str = "test:wasi/environment@0.1.0";
 #[cfg(feature = "wasi")]

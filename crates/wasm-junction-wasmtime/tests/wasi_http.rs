@@ -18,7 +18,7 @@ use wasm_junction::{
 use wasm_junction_wasmtime::__engine::WASI_HTTP_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
 
-const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-test.wasm"));
+const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_HTTP_TEST;
 const EXPORT: &str = "test:wasi-http/probe@0.1.0";
 
 fn block_on<F: IntoFuture>(future: F) -> F::Output {

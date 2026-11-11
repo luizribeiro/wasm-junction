@@ -1,0 +1,21 @@
+//! Built WebAssembly components used by engine tests and benchmarks.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+/// A WASI Preview 2 component used to exercise host capabilities.
+pub const WASI_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
+
+/// A WASI HTTP Preview 2 component used to exercise outgoing requests.
+pub const WASI_HTTP_P2_TEST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-p2-test.wasm"));
+
+/// A component whose imports and exports cover shared call facts.
+pub const CALL_FACTS_TEST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/call-facts-test.wasm"));
+
+/// A WASI Preview 3 component used to exercise asynchronous capabilities.
+pub const WASI_P3_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-p3-test.wasm"));
+
+/// A WASI HTTP Preview 3 component used to exercise outgoing requests.
+pub const WASI_HTTP_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-test.wasm"));

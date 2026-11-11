@@ -327,11 +327,8 @@ mod tests {
         let mut config = Config::new();
         config.wasm_component_model_async(true);
         let engine = Engine::new(&config).unwrap();
-        let component = Component::new(
-            &engine,
-            include_bytes!(concat!(env!("OUT_DIR"), "/call-facts-test.wasm")),
-        )
-        .unwrap();
+        let component =
+            Component::new(&engine, wasm_junction_test_guests::CALL_FACTS_TEST).unwrap();
         let signatures = collect(&component, &engine).unwrap();
         let signature = signatures
             .exports

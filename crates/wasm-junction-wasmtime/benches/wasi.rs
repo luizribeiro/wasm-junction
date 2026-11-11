@@ -15,7 +15,7 @@ use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 const CALLS: u32 = 10_000;
 const SAMPLES: usize = 5;
-const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
+const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const INTERFACE: &str = "test:wasi/environment@0.1.0";
 
 struct State {
