@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    App, ClaimedLinks, ComponentLink, Generation, LifecycleError, LinkTable, LinkedImports,
+    App, ClaimedLinks, Generation, LifecycleError, LinkTable, LinkedImports, LinkedProvider,
     LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
     lock_or_recover, sorted_resource_exports, validate_linked_imports,
 };
@@ -18,12 +18,6 @@ struct PendingReload {
     component_links: Vec<super::Loaded>,
     identity: Arc<()>,
     force: bool,
-}
-
-struct ReloadLinks {
-    legacy: HashMap<String, String>,
-    components: HashMap<String, ComponentLink>,
-    providers: LinkTable,
 }
 
 impl App {
@@ -172,9 +166,7 @@ impl App {
             let loaded = components
                 .get_mut(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
-            loaded.provider_links = links.providers;
-            loaded.component_links = links.components;
-            loaded.links = links.legacy;
+            loaded.links = links;
             let old_exports = loaded.generation.exports.clone();
             let new_exports = replacement
                 .exports
@@ -218,9 +210,7 @@ impl App {
                 .get_mut(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
             let links = self.reload_links(replacement, loaded, components)?;
-            next.links = links.legacy;
-            next.provider_links = links.providers;
-            next.component_links = links.components;
+            next.links = links;
             next.imports.clone_from(&replacement.imports);
         }
         for replacement in pending {
@@ -244,12 +234,7 @@ impl App {
             let links = links_by_component
                 .get(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
-            validate_linked_imports(
-                &links.imports,
-                &links.links,
-                &links.component_links,
-                &links.provider_links,
-            )?;
+            validate_linked_imports(&links.imports, &links.links)?;
         }
         Ok(())
     }
@@ -259,33 +244,22 @@ impl App {
         replacement: &PendingReload,
         loaded: &LoadedComponent,
         components: &std::collections::BTreeMap<String, LoadedComponent>,
-    ) -> Result<ReloadLinks, LifecycleError> {
-        let legacy = retained_links(&loaded.links, &replacement.imports);
-        let merged = loaded
-            .provider_links
-            .merged(&replacement.links, &replacement.imports)?;
-        let providers = retained_provider_links(&merged, &replacement.imports);
-        let mut component_links =
-            retained_component_links(&loaded.component_links, &replacement.imports);
+    ) -> Result<LinkTable, LifecycleError> {
+        let retained = retained_links(&loaded.links, &replacement.imports);
+        let mut links = retained.merged(&replacement.links, &replacement.imports)?;
         let additions = self.linked_components(
             &replacement.name,
             Some(&loaded.identity),
             &replacement.imports,
             ClaimedLinks {
-                provider_links: &providers,
-                legacy_links: &legacy,
-                component_links: &component_links,
-                additions: HashMap::new(),
+                links: &links,
+                additions: LinkTable::default(),
             },
             &replacement.component_links,
             components,
         )?;
-        component_links.extend(additions);
-        Ok(ReloadLinks {
-            legacy,
-            components: component_links,
-            providers,
-        })
+        links.entries.extend(additions.entries);
+        Ok(links)
     }
 }
 
@@ -330,16 +304,10 @@ fn breaking_dependents(
         if consumer == name {
             continue;
         }
-        for (interface, provider) in &component.links {
-            if provider == name
-                && !exports
-                    .iter()
-                    .any(|export| interfaces_compatible(interface, export))
-            {
-                dependents.push(format!("{consumer} links `{interface}`"));
-            }
-        }
-        for (interface, target) in &component.component_links {
+        for (interface, provider) in &component.links.entries {
+            let LinkedProvider::Component(target) = provider else {
+                continue;
+            };
             if target.name.as_ref() == name
                 && components
                     .get(name)
@@ -370,43 +338,16 @@ fn breaking_dependents(
     dependents
 }
 
-fn retained_links(links: &HashMap<String, String>, imports: &[String]) -> HashMap<String, String> {
-    imports
-        .iter()
-        .filter_map(|import| {
-            links
-                .iter()
-                .find(|(linked, _)| interfaces_compatible(import, linked))
-                .map(|(_, provider)| (import.clone(), provider.clone()))
-        })
-        .collect()
-}
-
-fn retained_component_links(
-    links: &HashMap<String, ComponentLink>,
-    imports: &[String],
-) -> HashMap<String, ComponentLink> {
-    imports
-        .iter()
-        .filter_map(|import| {
-            links
-                .iter()
-                .find(|(linked, _)| interfaces_compatible(import, linked))
-                .map(|(_, provider)| (import.clone(), provider.clone()))
-        })
-        .collect()
-}
-
-fn retained_provider_links(links: &LinkTable, imports: &[String]) -> LinkTable {
-    let providers = links
-        .providers
+fn retained_links(links: &LinkTable, imports: &[String]) -> LinkTable {
+    let entries = links
+        .entries
         .iter()
         .filter(|(interface, _)| {
             imports
                 .iter()
                 .any(|import| interfaces_compatible(import, interface))
         })
-        .map(|(&interface, provider)| (interface, provider.clone()))
+        .map(|(interface, provider)| (interface.clone(), provider.clone()))
         .collect();
-    LinkTable { providers }
+    LinkTable { entries }
 }

@@ -483,6 +483,90 @@ fn reload_drops_provider_links_for_removed_imports() {
 }
 
 #[test]
+fn reload_prunes_stale_component_link_before_merging_a_host_link() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let notes = block_on(app.load(
+        "notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
+    ))
+    .unwrap();
+    let loaded = block_on(
+        app.load("service", component("service"))
+            .link(journal_bindings::clock::provider(UnusedHost))
+            .link_component(&notes),
+    )
+    .unwrap();
+
+    block_on(loaded.reload(wit_component(TRANSLATOR_WIT, "service", "service"))).unwrap();
+    block_on(
+        loaded
+            .reload(component("service"))
+            .link(journal_bindings::notes::provider(Notebook::new("new")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
+
+    assert_eq!(
+        block_on(loaded.get::<Summaries>().unwrap().summarize("today")).unwrap(),
+        [Val::from("new:today:1")]
+    );
+}
+
+#[test]
+fn reload_host_link_conflicts_with_a_retained_component_link() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let notes = block_on(app.load(
+        "notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
+    ))
+    .unwrap();
+    let loaded = block_on(
+        app.load("service", component("service"))
+            .link(journal_bindings::clock::provider(UnusedHost))
+            .link_component(&notes),
+    )
+    .unwrap();
+
+    let error = block_on(
+        loaded
+            .reload(component("service"))
+            .link(journal_bindings::notes::provider(UnusedHost)),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        LifecycleError::LinkConflict {
+            interface: NOTES.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn reload_keeps_extra_links_for_later_imports() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let loaded = block_on(app.load(
+        "service",
+        wit_component(TRANSLATOR_WIT, "service", "service"),
+    ))
+    .unwrap();
+
+    block_on(
+        loaded
+            .reload(wit_component(TRANSLATOR_WIT, "service", "service"))
+            .link(journal_bindings::notes::provider(Notebook::new("kept")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
+    block_on(loaded.reload(component("service"))).unwrap();
+
+    assert_eq!(
+        block_on(loaded.get::<Summaries>().unwrap().summarize("today")).unwrap(),
+        [Val::from("kept:today:1")]
+    );
+}
+
+#[test]
 fn load_builder_rejects_two_links_for_one_import() {
     let compiles = Arc::new(AtomicUsize::new(0));
     let app = App::builder()

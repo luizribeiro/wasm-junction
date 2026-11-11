@@ -64,9 +64,7 @@ struct LoadedComponent {
     name: Arc<str>,
     identity: Arc<()>,
     generation: Arc<Generation>,
-    links: HashMap<String, String>,
-    component_links: HashMap<String, ComponentLink>,
-    provider_links: LinkTable,
+    links: LinkTable,
 }
 
 #[derive(Clone)]
@@ -85,49 +83,17 @@ struct Generation {
 #[derive(Clone)]
 struct LinkedImports {
     imports: Vec<String>,
-    links: HashMap<String, String>,
-    component_links: HashMap<String, ComponentLink>,
-    provider_links: LinkTable,
-}
-
-struct LinksMut<'a> {
-    legacy: &'a mut HashMap<String, String>,
-    components: &'a mut HashMap<String, ComponentLink>,
-    providers: &'a mut LinkTable,
-}
-
-impl LinksMut<'_> {
-    fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
-        self.legacy.retain(|interface, _| keep(interface));
-        self.components.retain(|interface, _| keep(interface));
-        self.providers
-            .providers
-            .retain(|interface, _| keep(interface));
-    }
-}
-
-#[derive(Clone, Copy)]
-enum LinkReplacement<'a> {
-    Provider(&'a LinkTable),
-    Component(&'a HashMap<String, ComponentLink>),
+    links: LinkTable,
 }
 
 struct ClaimedLinks<'a> {
-    provider_links: &'a LinkTable,
-    legacy_links: &'a HashMap<String, String>,
-    component_links: &'a HashMap<String, ComponentLink>,
-    additions: HashMap<String, ComponentLink>,
+    links: &'a LinkTable,
+    additions: LinkTable,
 }
 
 impl ClaimedLinks<'_> {
     fn conflicts_with(&self, import: &str) -> bool {
-        self.provider_links.serves(import).is_some()
-            || self
-                .legacy_links
-                .keys()
-                .chain(self.component_links.keys())
-                .chain(self.additions.keys())
-                .any(|linked| interfaces_compatible(import, linked))
+        self.links.serves(import).is_some() || self.additions.serves(import).is_some()
     }
 }
 impl LoadedComponent {
@@ -155,7 +121,7 @@ impl App {
     fn engine_link_provides(&self, caller: &str, requested: &str) -> bool {
         self.lock_components().get(caller).is_some_and(|component| {
             component
-                .provider_links
+                .links
                 .serves(requested)
                 .is_some_and(|(_, provider)| matches!(provider, LinkedProvider::Engine { .. }))
         })
@@ -212,12 +178,8 @@ impl App {
         let name = name.into();
         #[cfg(feature = "wasi")]
         let linked = self.lock_components().get(&name).is_some_and(|component| {
-            component
-                .provider_links
-                .has_engine_provider(WASI_PROVIDER_NAME)
-                || component
-                    .provider_links
-                    .has_engine_provider(WASI_HTTP_PROVIDER_NAME)
+            component.links.has_engine_provider(WASI_PROVIDER_NAME)
+                || component.links.has_engine_provider(WASI_HTTP_PROVIDER_NAME)
         });
         #[cfg(not(feature = "wasi"))]
         let linked = false;
@@ -276,14 +238,8 @@ impl App {
         if !resource_exports.is_empty() {
             return Err(LifecycleError::ResourceExports(resource_exports));
         }
-        let provider_links = linked_providers(links, &*self.0.engine, &imports)?;
-        self.check_load(
-            &name,
-            &imports,
-            &provider_links,
-            &targets,
-            &self.lock_components(),
-        )?;
+        let links = linked_providers(links, &*self.0.engine, &imports)?;
+        self.check_load(&name, &imports, &links, &targets, &self.lock_components())?;
         let compiled = self
             .0
             .engine
@@ -291,8 +247,7 @@ impl App {
             .await
             .map_err(LifecycleError::Compile)?;
         let mut components = self.lock_components();
-        let component_links =
-            self.check_load(&name, &imports, &provider_links, &targets, &components)?;
+        let links = self.check_load(&name, &imports, &links, &targets, &components)?;
         lock_or_recover(&self.0.unloaded).remove(&name);
         let event = Event::Load {
             component: Arc::from(name.clone()),
@@ -314,9 +269,7 @@ impl App {
                     exports: exports.into_iter().map(Arc::from).collect(),
                     compiled,
                 }),
-                links: HashMap::new(),
-                component_links,
-                provider_links,
+                links,
             },
         );
         drop(components);
@@ -328,28 +281,28 @@ impl App {
         &self,
         name: &str,
         imports: &[String],
-        provider_links: &LinkTable,
+        links: &LinkTable,
         targets: &[Loaded],
         components: &BTreeMap<String, LoadedComponent>,
-    ) -> Result<HashMap<String, ComponentLink>, LifecycleError> {
+    ) -> Result<LinkTable, LifecycleError> {
         if components.contains_key(name) {
             return Err(LifecycleError::DuplicateName(name.to_owned()));
         }
-        let component_links = self.linked_components(
+        let additions = self.linked_components(
             name,
             None,
             imports,
             ClaimedLinks {
-                provider_links,
-                legacy_links: &HashMap::new(),
-                component_links: &HashMap::new(),
-                additions: HashMap::new(),
+                links,
+                additions: LinkTable::default(),
             },
             targets,
             components,
         )?;
-        validate_linked_imports(imports, &HashMap::new(), &component_links, provider_links)?;
-        Ok(component_links)
+        let mut links = links.clone();
+        links.entries.extend(additions.entries);
+        validate_linked_imports(imports, &links)?;
+        Ok(links)
     }
 
     fn linked_components(
@@ -360,7 +313,7 @@ impl App {
         mut claimed: ClaimedLinks<'_>,
         targets: &[Loaded],
         components: &BTreeMap<String, LoadedComponent>,
-    ) -> Result<HashMap<String, ComponentLink>, LifecycleError> {
+    ) -> Result<LinkTable, LifecycleError> {
         for target in targets {
             if !Arc::ptr_eq(&self.0, &target.app.0) {
                 return Err(LifecycleError::ForeignApp {
@@ -385,12 +338,12 @@ impl App {
                         interface: import.clone(),
                     });
                 }
-                claimed.additions.insert(
+                claimed.additions.entries.insert(
                     import.clone(),
-                    ComponentLink {
+                    LinkedProvider::Component(ComponentLink {
                         name: component.name.clone(),
                         identity: component.identity.clone(),
-                    },
+                    }),
                 );
             }
         }
@@ -434,31 +387,12 @@ impl App {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         let replacement = linked_providers(vec![provided], &*self.0.engine, &imports)?;
-        let interfaces = sorted_link_interfaces(replacement.providers.keys().copied());
+        let interfaces = sorted_link_interfaces(replacement.entries.keys().map(String::as_str));
         let mut next = linked_imports_from(component);
-        apply_replacement(
-            links_mut(
-                &mut next.links,
-                &mut next.component_links,
-                &mut next.provider_links,
-            ),
-            LinkReplacement::Provider(&replacement),
-        );
-        validate_linked_imports(
-            &next.imports,
-            &next.links,
-            &next.component_links,
-            &next.provider_links,
-        )?;
+        next.links.replace_with(&replacement);
+        validate_linked_imports(&next.imports, &next.links)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
-        apply_replacement(
-            links_mut(
-                &mut component.links,
-                &mut component.component_links,
-                &mut component.provider_links,
-            ),
-            LinkReplacement::Provider(&replacement),
-        );
+        component.links.replace_with(&replacement);
         drop(components);
         self.emit(&Event::Relink {
             component: Arc::from(name),
@@ -489,44 +423,23 @@ impl App {
             Some(identity),
             &imports,
             ClaimedLinks {
-                provider_links: &LinkTable::default(),
-                legacy_links: &HashMap::new(),
-                component_links: &HashMap::new(),
-                additions: HashMap::new(),
+                links: &LinkTable::default(),
+                additions: LinkTable::default(),
             },
             std::slice::from_ref(target),
             &components,
         )?;
-        if replacement.is_empty() {
+        if replacement.entries.is_empty() {
             return Err(LifecycleError::NoMatchingImports {
                 component: target.name().to_owned(),
             });
         }
-        let interfaces = sorted_link_interfaces(replacement.keys().map(String::as_str));
+        let interfaces = sorted_link_interfaces(replacement.entries.keys().map(String::as_str));
         let mut next = linked_imports_from(component);
-        apply_replacement(
-            links_mut(
-                &mut next.links,
-                &mut next.component_links,
-                &mut next.provider_links,
-            ),
-            LinkReplacement::Component(&replacement),
-        );
-        validate_linked_imports(
-            &next.imports,
-            &next.links,
-            &next.component_links,
-            &next.provider_links,
-        )?;
+        next.links.replace_with(&replacement);
+        validate_linked_imports(&next.imports, &next.links)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
-        apply_replacement(
-            links_mut(
-                &mut component.links,
-                &mut component.component_links,
-                &mut component.provider_links,
-            ),
-            LinkReplacement::Component(&replacement),
-        );
+        component.links.replace_with(&replacement);
         drop(components);
         self.emit(&Event::Relink {
             component: Arc::from(name),
@@ -623,7 +536,7 @@ impl App {
                     provider,
                 }) => (
                     Arc::from("host"),
-                    Arc::from(interface),
+                    interface,
                     Arc::new(HostTarget {
                         provider,
                         context: context.clone(),
@@ -810,55 +723,36 @@ impl App {
         requested: &str,
     ) -> Result<ResolvedImport, ResolveError> {
         let components = self.lock_components();
-        if let Some((interface, LinkedProvider::Host(provider))) = components
+        let Some((linked_interface, provider)) = components
             .get(caller)
-            .and_then(|component| component.provider_links.serves(requested))
-        {
-            return Ok(ResolvedImport::Host {
-                interface,
+            .and_then(|component| component.links.serves(requested))
+        else {
+            return Err(ResolveError::Missing);
+        };
+        match provider {
+            LinkedProvider::Host(provider) => Ok(ResolvedImport::Host {
+                interface: Arc::from(linked_interface),
                 provider: provider.clone(),
-            });
+            }),
+            LinkedProvider::Component(target) => {
+                let component = components
+                    .get(target.name.as_ref())
+                    .filter(|component| Arc::ptr_eq(&component.identity, &target.identity))
+                    .ok_or_else(|| ResolveError::ComponentUnloaded(target.name.to_string()))?;
+                Ok(ResolvedImport::Component {
+                    name: component.name.clone(),
+                    interface: component.export_name(linked_interface).ok_or_else(|| {
+                        ResolveError::MissingLinkedExport {
+                            component: target.name.to_string(),
+                            interface: linked_interface.to_owned(),
+                        }
+                    })?,
+                    compiled: component.generation.compiled.clone(),
+                })
+            }
+            #[cfg(feature = "wasi")]
+            LinkedProvider::Engine { .. } => Err(ResolveError::Missing),
         }
-        if let Some((linked_interface, target)) = components.get(caller).and_then(|component| {
-            component
-                .component_links
-                .iter()
-                .find(|(linked, _)| interfaces_compatible(requested, linked))
-        }) {
-            let component = components
-                .get(target.name.as_ref())
-                .filter(|component| Arc::ptr_eq(&component.identity, &target.identity))
-                .ok_or_else(|| ResolveError::ComponentUnloaded(target.name.to_string()))?;
-            return Ok(ResolvedImport::Component {
-                name: component.name.clone(),
-                interface: component.export_name(linked_interface).ok_or_else(|| {
-                    ResolveError::MissingLinkedExport {
-                        component: target.name.to_string(),
-                        interface: linked_interface.clone(),
-                    }
-                })?,
-                compiled: component.generation.compiled.clone(),
-            });
-        }
-        if let Some(provider_name) = components
-            .get(caller)
-            .and_then(|component| component.links.get(requested))
-        {
-            let component = components
-                .get(provider_name)
-                .ok_or_else(|| ResolveError::ComponentUnloaded(provider_name.clone()))?;
-            return Ok(ResolvedImport::Component {
-                name: component.name.clone(),
-                interface: component.export_name(requested).ok_or_else(|| {
-                    ResolveError::MissingLinkedExport {
-                        component: provider_name.clone(),
-                        interface: requested.to_owned(),
-                    }
-                })?,
-                compiled: component.generation.compiled.clone(),
-            });
-        }
-        Err(ResolveError::Missing)
     }
 
     fn lock_components(&self) -> MutexGuard<'_, BTreeMap<String, LoadedComponent>> {
@@ -888,7 +782,7 @@ enum ResolveError {
 
 enum ResolvedImport {
     Host {
-        interface: &'static str,
+        interface: Arc<str>,
         provider: Arc<dyn Provider>,
     },
     Component {
@@ -1894,26 +1788,13 @@ fn linked_imports_from(component: &LoadedComponent) -> LinkedImports {
             .map(ToString::to_string)
             .collect(),
         links: component.links.clone(),
-        component_links: component.component_links.clone(),
-        provider_links: component.provider_links.clone(),
     }
 }
 
-fn validate_linked_imports(
-    imports: &[String],
-    links: &HashMap<String, String>,
-    component_links: &HashMap<String, ComponentLink>,
-    provider_links: &LinkTable,
-) -> Result<(), LifecycleError> {
+fn validate_linked_imports(imports: &[String], links: &LinkTable) -> Result<(), LifecycleError> {
     let missing = imports
         .iter()
-        .filter(|import| {
-            provider_links.serves(import).is_none()
-                && !links
-                    .keys()
-                    .any(|linked| interfaces_compatible(import, linked))
-                && !component_links_serve(component_links, import)
-        })
+        .filter(|import| links.serves(import).is_none())
         .cloned()
         .collect();
     missing_imports_result(missing)
@@ -1929,40 +1810,6 @@ fn missing_imports_result(mut missing: Vec<String>) -> Result<(), LifecycleError
     }
 }
 
-fn component_links_serve(links: &HashMap<String, ComponentLink>, requested: &str) -> bool {
-    links
-        .keys()
-        .any(|interface| interfaces_compatible(requested, interface))
-}
-
-fn links_mut<'a>(
-    legacy: &'a mut HashMap<String, String>,
-    components: &'a mut HashMap<String, ComponentLink>,
-    providers: &'a mut LinkTable,
-) -> LinksMut<'a> {
-    LinksMut {
-        legacy,
-        components,
-        providers,
-    }
-}
-
-fn apply_replacement(mut links: LinksMut<'_>, replacement: LinkReplacement<'_>) {
-    match replacement {
-        LinkReplacement::Provider(replacement) => {
-            links.retain(|interface| replacement.serves(interface).is_none());
-            links
-                .providers
-                .providers
-                .extend(replacement.providers.clone());
-        }
-        LinkReplacement::Component(replacement) => {
-            links.retain(|interface| !component_links_serve(replacement, interface));
-            links.components.extend(replacement.clone());
-        }
-    }
-}
-
 fn sorted_link_interfaces<'a>(interfaces: impl Iterator<Item = &'a str>) -> Vec<Arc<str>> {
     let mut interfaces = interfaces.map(Arc::from).collect::<Vec<_>>();
     interfaces.sort();
@@ -1971,6 +1818,7 @@ fn sorted_link_interfaces<'a>(interfaces: impl Iterator<Item = &'a str>) -> Vec<
 #[derive(Clone)]
 enum LinkedProvider {
     Host(Arc<dyn Provider>),
+    Component(ComponentLink),
     #[cfg(feature = "wasi")]
     Engine {
         provider: &'static str,
@@ -1979,29 +1827,35 @@ enum LinkedProvider {
 
 #[derive(Clone, Default)]
 struct LinkTable {
-    providers: HashMap<&'static str, LinkedProvider>,
+    entries: HashMap<String, LinkedProvider>,
 }
 
 impl LinkTable {
-    fn serves(&self, requested: &str) -> Option<(&'static str, &LinkedProvider)> {
-        self.providers
+    fn serves(&self, requested: &str) -> Option<(&str, &LinkedProvider)> {
+        self.entries
             .iter()
             .find(|(provided, _)| interfaces_compatible(requested, provided))
-            .map(|(&interface, provider)| (interface, provider))
+            .map(|(interface, provider)| (interface.as_str(), provider))
     }
 
     fn merged(&self, additions: &Self, imports: &[String]) -> Result<Self, LifecycleError> {
         let mut merged = self.clone();
-        for (&interface, provider) in &additions.providers {
-            register_link(&merged, imports, &[interface])?;
-            merged.providers.insert(interface, provider.clone());
+        for (interface, provider) in &additions.entries {
+            register_link(&merged, imports, &[interface.as_str()])?;
+            merged.entries.insert(interface.clone(), provider.clone());
         }
         Ok(merged)
     }
 
+    fn replace_with(&mut self, replacement: &Self) {
+        self.entries
+            .retain(|interface, _| replacement.serves(interface).is_none());
+        self.entries.extend(replacement.entries.clone());
+    }
+
     #[cfg(feature = "wasi")]
     fn has_engine_provider(&self, requested: &str) -> bool {
-        self.providers.values().any(
+        self.entries.values().any(
             |provider| matches!(provider, LinkedProvider::Engine { provider } if *provider == requested),
         )
     }
@@ -2011,16 +1865,16 @@ impl LinkTable {
 fn provided_entries(
     kind: ProvidedKind,
     interfaces: &[&'static str],
-) -> Vec<(&'static str, LinkedProvider)> {
+) -> Vec<(String, LinkedProvider)> {
     match kind {
         ProvidedKind::Interface {
             interface,
             provider,
-        } => vec![(interface, LinkedProvider::Host(provider))],
+        } => vec![(interface.to_owned(), LinkedProvider::Host(provider))],
         #[cfg(feature = "wasi")]
         ProvidedKind::Engine(provider) => interfaces
             .iter()
-            .map(|&interface| (interface, LinkedProvider::Engine { provider }))
+            .map(|&interface| (interface.to_owned(), LinkedProvider::Engine { provider }))
             .collect(),
     }
 }
@@ -2029,12 +1883,12 @@ fn provided_entries(
 fn provided_entries(
     kind: ProvidedKind,
     _interfaces: &[&'static str],
-) -> Vec<(&'static str, LinkedProvider)> {
+) -> Vec<(String, LinkedProvider)> {
     let ProvidedKind::Interface {
         interface,
         provider,
     } = kind;
-    vec![(interface, LinkedProvider::Host(provider))]
+    vec![(interface.to_owned(), LinkedProvider::Host(provider))]
 }
 
 fn linked_providers(
@@ -2050,7 +1904,7 @@ fn linked_providers(
             .to_vec();
         register_link(&linked, imports, &interfaces)?;
         for (interface, provider) in provided_entries(provided.into_kind(), &interfaces) {
-            linked.providers.insert(interface, provider);
+            linked.entries.insert(interface, provider);
         }
     }
     Ok(linked)
@@ -2176,9 +2030,7 @@ mod tests {
                     exports: Vec::new(),
                     compiled: Arc::new(StreamGeneration),
                 }),
-                links: HashMap::new(),
-                component_links: HashMap::new(),
-                provider_links: LinkTable::default(),
+                links: LinkTable::default(),
             },
         );
 
@@ -2247,11 +2099,9 @@ mod tests {
                     exports: Vec::new(),
                     compiled: Arc::new(StreamGeneration),
                 }),
-                links: HashMap::new(),
-                component_links: HashMap::new(),
-                provider_links: LinkTable {
-                    providers: HashMap::from([(
-                        INTERFACE,
+                links: LinkTable {
+                    entries: HashMap::from([(
+                        INTERFACE.to_owned(),
                         LinkedProvider::Engine {
                             provider: "settings",
                         },
