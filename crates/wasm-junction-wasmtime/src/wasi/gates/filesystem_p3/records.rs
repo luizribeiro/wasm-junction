@@ -2,26 +2,28 @@ use wasmtime_wasi::p3::bindings::filesystem::types::{
     DescriptorStat, DescriptorType, DirectoryEntry, MetadataHashValue, NewTimestamp,
 };
 
-use super::{CallError, FromVal, ToVal, Val, shape};
+use super::{CallError, FromVal, ToVal, Val, WasiVal, shape};
 use crate::engine::StoreData;
 
-impl ToVal for NewTimestamp {
-    fn to_val(self) -> Val {
-        let (case, value) = match self {
-            Self::NoChange => ("no-change", None),
-            Self::Now => ("now", None),
-            Self::Timestamp(value) => ("timestamp", Some(Box::new(value.to_val()))),
+impl From<NewTimestamp> for WasiVal {
+    fn from(timestamp: NewTimestamp) -> Self {
+        let (case, value) = match timestamp {
+            NewTimestamp::NoChange => ("no-change", None),
+            NewTimestamp::Now => ("now", None),
+            NewTimestamp::Timestamp(value) => ("timestamp", Some(Box::new(value.to_val()))),
         };
-        Val::Variant {
+        Self(Val::Variant {
             case: case.to_owned(),
             value,
-        }
+        })
     }
 }
 
-impl FromVal for NewTimestamp {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for NewTimestamp {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Variant { case, value: None } if case == "no-change" => Ok(Self::NoChange),
             Val::Variant { case, value: None } if case == "now" => Ok(Self::Now),
             Val::Variant {
@@ -36,31 +38,33 @@ impl FromVal for NewTimestamp {
     }
 }
 
-impl ToVal for DescriptorStat {
-    fn to_val(self) -> Val {
-        Val::Record(vec![
-            ("type".to_owned(), self.type_.to_val()),
-            ("link-count".to_owned(), self.link_count.to_val()),
-            ("size".to_owned(), self.size.to_val()),
+impl From<DescriptorStat> for WasiVal {
+    fn from(stat: DescriptorStat) -> Self {
+        Self(Val::Record(vec![
+            ("type".to_owned(), stat.type_.to_val()),
+            ("link-count".to_owned(), stat.link_count.to_val()),
+            ("size".to_owned(), stat.size.to_val()),
             (
                 "data-access-timestamp".to_owned(),
-                self.data_access_timestamp.to_val(),
+                stat.data_access_timestamp.to_val(),
             ),
             (
                 "data-modification-timestamp".to_owned(),
-                self.data_modification_timestamp.to_val(),
+                stat.data_modification_timestamp.to_val(),
             ),
             (
                 "status-change-timestamp".to_owned(),
-                self.status_change_timestamp.to_val(),
+                stat.status_change_timestamp.to_val(),
             ),
-        ])
+        ]))
     }
 }
 
-impl FromVal for DescriptorStat {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for DescriptorStat {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("descriptor-stat"));
         };
         let [
@@ -82,18 +86,20 @@ impl FromVal for DescriptorStat {
     }
 }
 
-impl ToVal for MetadataHashValue {
-    fn to_val(self) -> Val {
-        Val::Record(vec![
-            ("lower".to_owned(), self.lower.to_val()),
-            ("upper".to_owned(), self.upper.to_val()),
-        ])
+impl From<MetadataHashValue> for WasiVal {
+    fn from(hash: MetadataHashValue) -> Self {
+        Self(Val::Record(vec![
+            ("lower".to_owned(), hash.lower.to_val()),
+            ("upper".to_owned(), hash.upper.to_val()),
+        ]))
     }
 }
 
-impl FromVal for MetadataHashValue {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for MetadataHashValue {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("metadata-hash-value"));
         };
         let [(_, lower), (_, upper)] =
@@ -105,18 +111,20 @@ impl FromVal for MetadataHashValue {
     }
 }
 
-impl ToVal for DirectoryEntry {
-    fn to_val(self) -> Val {
-        Val::Record(vec![
-            ("type".to_owned(), self.type_.to_val()),
-            ("name".to_owned(), self.name.to_val()),
-        ])
+impl From<DirectoryEntry> for WasiVal {
+    fn from(entry: DirectoryEntry) -> Self {
+        Self(Val::Record(vec![
+            ("type".to_owned(), entry.type_.to_val()),
+            ("name".to_owned(), entry.name.to_val()),
+        ]))
     }
 }
 
-impl FromVal for DirectoryEntry {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for DirectoryEntry {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("directory-entry"));
         };
         let [(_, type_), (_, name)] =
