@@ -4,7 +4,7 @@ use std::error::Error;
 use std::fmt::{self, Display};
 use std::panic::Location;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use semver::Version;
 
@@ -25,6 +25,27 @@ mod lifecycle;
 /// An application assembled from host providers, middleware, and WebAssembly components.
 #[derive(Clone)]
 pub struct App(pub(crate) Arc<AppInner>);
+
+impl fmt::Debug for App {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut debug = formatter.debug_struct("App");
+        match self.0.components.try_lock() {
+            Ok(components) => {
+                debug.field("components", &components.keys().collect::<Vec<_>>());
+            }
+            Err(TryLockError::Poisoned(poisoned)) => {
+                let components = poisoned.into_inner();
+                debug.field("components", &components.keys().collect::<Vec<_>>());
+            }
+            Err(TryLockError::WouldBlock) => {
+                debug.field("components", &"<locked>");
+            }
+        }
+        debug
+            .field("max_call_depth", &self.0.max_call_depth)
+            .finish_non_exhaustive()
+    }
+}
 
 pub(crate) struct AppInner {
     engine: Arc<dyn Engine>,
@@ -1094,6 +1115,16 @@ pub struct Handle {
     context: InvocationContext,
 }
 
+impl fmt::Debug for Handle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Handle")
+            .field("component", &self.component)
+            .field("context", &self.context)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Handle {
     /// Creates the backing state for a generated interface handle.
     #[doc(hidden)]
@@ -1581,6 +1612,24 @@ pub struct AppBuilder {
     max_call_depth: Option<usize>,
 }
 
+impl fmt::Debug for AppBuilder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AppBuilder")
+            .field(
+                "providers",
+                &self
+                    .providers
+                    .iter()
+                    .map(|registration| &registration.provided)
+                    .collect::<Vec<_>>(),
+            )
+            .field("middleware_count", &self.middleware.len())
+            .field("max_call_depth", &self.max_call_depth)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AppBuilder {
     /// Selects the engine used to compile subsequently loaded components.
     #[must_use]
@@ -1951,6 +2000,18 @@ mod tests {
 
     struct ExplicitEngine;
 
+    struct ExplicitProvider;
+
+    impl Provider for ExplicitProvider {
+        fn call<'a>(
+            &'a self,
+            _cx: &'a CallContext,
+            _call: Call,
+        ) -> BoxFuture<'a, Result<Vals, CallError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
     struct StreamGeneration;
 
     impl CompiledComponent for StreamGeneration {
@@ -2015,6 +2076,49 @@ mod tests {
         ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
             Box::pin(async { Err(EngineError::new("unused engine")) })
         }
+    }
+
+    #[test]
+    fn app_debug_reports_component_names() {
+        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        lock_or_recover(&app.0.components).insert(
+            "greeter".into(),
+            LoadedComponent {
+                name: Arc::from("greeter"),
+                generation: Arc::new(Generation {
+                    imports: Vec::new(),
+                    exports: Vec::new(),
+                    compiled: Arc::new(StreamGeneration),
+                }),
+                links: HashMap::new(),
+            },
+        );
+
+        assert!(format!("{app:?}").contains("greeter"));
+    }
+
+    #[test]
+    fn app_debug_does_not_block_on_the_components_lock() {
+        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let _components = lock_or_recover(&app.0.components);
+
+        assert!(format!("{app:?}").contains("<locked>"));
+    }
+
+    #[test]
+    fn handle_debug_reports_component_name() {
+        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let handle = Handle::new(app, Arc::from("greeter"), "example:greet/greeter@1.0.0");
+        assert!(format!("{handle:?}").contains("greeter"));
+    }
+
+    #[test]
+    fn builder_debug_reports_provider_interface() {
+        let builder = App::builder().provide(Provided::new(
+            "example:greet/greeter@1.0.0",
+            ExplicitProvider,
+        ));
+        assert!(format!("{builder:?}").contains("example:greet/greeter@1.0.0"));
     }
 
     #[test]
