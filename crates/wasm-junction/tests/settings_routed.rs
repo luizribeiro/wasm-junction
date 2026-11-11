@@ -128,20 +128,26 @@ fn routed_components_use_their_own_settings() {
     let events = InvocationEvents::default();
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(provided(SETTINGS_HOST, host.clone()))
         .middleware(calls.clone())
         .middleware(events.clone())
         .build()
         .unwrap();
     app.configure("caller", Label("A"));
     app.configure("callee", Label("B"));
-    block_on(app.load_all([
-        ("caller", component("caller-component")),
-        ("callee", component("target-component")),
-    ]))
+    let provider = provided(SETTINGS_HOST, host.clone());
+    let target_component = block_on(
+        app.load("callee", component("target-component"))
+            .link(provider.clone()),
+    )
+    .unwrap();
+    let caller_component = block_on(
+        app.load("caller", component("caller-component"))
+            .link(provider)
+            .link_component(&target_component),
+    )
     .unwrap();
 
-    let result = block_on(app.call("caller", SETTINGS_CALLER, "run", Vec::new())).unwrap();
+    let result = block_on(caller_component.call(SETTINGS_CALLER, "run", Vec::new())).unwrap();
     assert_eq!(result, [Val::Tuple(vec![Val::from("A"), Val::from("B")])]);
     let recorded = calls.0.lock().unwrap();
     let [outer, own_import, routed, reached_import] = recorded.as_slice() else {
@@ -162,7 +168,7 @@ fn routed_components_use_their_own_settings() {
     let first = outer.2;
     drop(recorded);
 
-    block_on(app.call("caller", SETTINGS_CALLER, "run", Vec::new())).unwrap();
+    block_on(caller_component.call(SETTINGS_CALLER, "run", Vec::new())).unwrap();
     assert_ne!(calls.0.lock().unwrap()[4].2, first);
 }
 
@@ -172,17 +178,25 @@ fn within_uses_the_reached_components_settings() {
     let calls = InvocationCalls::default();
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(provided(SETTINGS_HOST, host.clone()))
         .middleware(calls.clone())
         .build()
         .unwrap();
-    for (name, label) in [("within-caller", "A"), ("callee", "B")] {
-        app.configure(name, Label(label));
-        block_on(app.load(name, component("target-component"))).unwrap();
-    }
-    *host.nested.lock().unwrap() = Some(app.get::<Target>("callee").unwrap());
+    let provider = provided(SETTINGS_HOST, host.clone());
+    app.configure("within-caller", Label("A"));
+    app.configure("callee", Label("B"));
+    let caller_component = block_on(
+        app.load("within-caller", component("target-component"))
+            .link(provider.clone()),
+    )
+    .unwrap();
+    let target_component = block_on(
+        app.load("callee", component("target-component"))
+            .link(provider),
+    )
+    .unwrap();
+    *host.nested.lock().unwrap() = Some(target_component.get::<Target>().unwrap());
 
-    let result = block_on(app.call("within-caller", SETTINGS_TARGET, "run", Vec::new())).unwrap();
+    let result = block_on(caller_component.call(SETTINGS_TARGET, "run", Vec::new())).unwrap();
     assert_eq!(result, [Val::from("B")]);
     let recorded = calls.0.lock().unwrap();
     let [outer, import, nested, nested_import] = recorded.as_slice() else {
