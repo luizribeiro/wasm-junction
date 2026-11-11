@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use wasm_junction::{
-    App, Call, CallError, ChannelDirection, Component, Event, InvocationId, Middleware, Next, Val,
-    Vals, WasiSettings,
+    App, Call, CallError, ChannelDirection, Component, Event, InvocationId, Loaded, Middleware,
+    Next, Val, Vals, WasiSettings,
 };
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
@@ -23,15 +23,18 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
         .block_on(future.into_future())
 }
 
-fn load(settings: WasiSettings) -> App {
+fn load(settings: WasiSettings) -> Loaded {
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("sockets", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
     app.configure_wasi("sockets", settings).unwrap();
-    block_on(app.load("sockets", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-    app
+    component
 }
 
 fn tcp_echo_server() -> (u16, JoinHandle<Vec<u8>>) {
@@ -62,7 +65,7 @@ fn udp_echo_server() -> (u16, JoinHandle<Vec<u8>>) {
 #[test]
 fn sockets_and_name_lookup_are_denied_by_default() {
     let app = load(WasiSettings::new());
-    let result = block_on(app.call("sockets", EXPORT, "sockets-denied", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "sockets-denied", Vec::new())).unwrap();
 
     assert_eq!(
         result,
@@ -76,7 +79,7 @@ fn sockets_and_name_lookup_are_denied_by_default() {
 #[test]
 fn http_network_access_does_not_enable_raw_sockets() {
     let app = load(WasiSettings::new().network(true));
-    let result = block_on(app.call("sockets", EXPORT, "sockets-denied", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "sockets-denied", Vec::new())).unwrap();
 
     assert_eq!(
         result,
@@ -95,7 +98,7 @@ fn enabled_tcp_and_udp_sockets_reach_loopback_peers() {
 
     for (function, port, expected) in [("tcp-echo", tcp_port, "tcp"), ("udp-echo", udp_port, "udp")]
     {
-        let result = block_on(app.call("sockets", EXPORT, function, vec![Val::U16(port)])).unwrap();
+        let result = block_on(app.call(EXPORT, function, vec![Val::U16(port)])).unwrap();
         assert_eq!(
             result,
             [Val::Result(Ok(Some(Box::new(Val::from(expected)))))]
@@ -160,28 +163,28 @@ fn tcp_and_udp_streams_open_and_close_invocation_channels() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(RecordSocketChannels {
             calls: calls.clone(),
             events: events.clone(),
         })
         .build()
         .unwrap();
-    app.configure_wasi("channels", WasiSettings::new().sockets(true))
-        .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load("channels", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
+    app.configure_wasi("channels", WasiSettings::new().sockets(true))
+        .unwrap();
     for (function, port) in [("tcp-echo", tcp_port), ("udp-echo", udp_port)] {
         runtime
-            .block_on(app.call("channels", EXPORT, function, vec![Val::U16(port)]))
+            .block_on(component.call(EXPORT, function, vec![Val::U16(port)]))
             .unwrap();
     }
     tcp_thread.join().unwrap();

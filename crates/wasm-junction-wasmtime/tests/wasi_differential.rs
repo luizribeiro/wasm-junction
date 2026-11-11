@@ -362,23 +362,22 @@ fn gated_and_plain_wasi_match_for_standard_interfaces() {
         .unwrap();
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
+        .unwrap();
+    let component = runtime
+        .block_on(
+            app.load("gated", JunctionComponent::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
+                .into_future(),
+        )
         .unwrap();
     app.configure_wasi(
         "gated",
         WasiSettings::new().env("GREETING", "hello").arg("alpha"),
     )
     .unwrap();
-    runtime
-        .block_on(
-            app.load("gated", JunctionComponent::from_bytes(COMPONENT).unwrap())
-                .into_future(),
-        )
-        .unwrap();
-
     let gated = runtime
-        .block_on(app.call("gated", EXPORT, "differential", Vec::new()))
+        .block_on(component.call(EXPORT, "differential", Vec::new()))
         .unwrap();
     let [Val::String(gated)] = gated.as_slice() else {
         panic!("gated WASI returned the wrong shape")
@@ -400,25 +399,25 @@ fn gated_and_plain_filesystems_match_on_temporary_directories() {
         .unwrap();
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
+        .unwrap();
+    let component = runtime
+        .block_on(
+            app.load(
+                "gated-files",
+                JunctionComponent::from_bytes(COMPONENT).unwrap(),
+            )
+            .link(wasm_junction::wasi::provider())
+            .into_future(),
+        )
         .unwrap();
     app.configure_wasi(
         "gated-files",
         WasiSettings::new().preopen(&gated_dir, "/data", Access::ReadWrite),
     )
     .unwrap();
-    runtime
-        .block_on(
-            app.load(
-                "gated-files",
-                JunctionComponent::from_bytes(COMPONENT).unwrap(),
-            )
-            .into_future(),
-        )
-        .unwrap();
     let gated = runtime
-        .block_on(app.call("gated-files", EXPORT, "filesystem-differential", Vec::new()))
+        .block_on(component.call(EXPORT, "filesystem-differential", Vec::new()))
         .unwrap();
     let plain = runtime.block_on(plain_filesystem(&plain_dir));
     assert_eq!(gated, [Val::from(plain)]);
@@ -442,23 +441,22 @@ fn gated_and_plain_tcp_and_udp_sockets_match() {
     let plain_peers = echo_peers();
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    app.configure_wasi("gated-sockets", WasiSettings::new().sockets(true))
-        .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load(
                 "gated-sockets",
                 JunctionComponent::from_bytes(COMPONENT).unwrap(),
             )
+            .link(wasm_junction::wasi::provider())
             .into_future(),
         )
         .unwrap();
+    app.configure_wasi("gated-sockets", WasiSettings::new().sockets(true))
+        .unwrap();
     let gated = runtime
-        .block_on(app.call(
-            "gated-sockets",
+        .block_on(component.call(
             EXPORT,
             "socket-differential",
             vec![Val::U16(gated_peers.0), Val::U16(gated_peers.1)],
@@ -480,26 +478,25 @@ fn gated_and_plain_wasi_match_for_preview_3_interfaces() {
         .unwrap();
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
+        .unwrap();
+    let component = runtime
+        .block_on(
+            app.load(
+                "gated-p3",
+                JunctionComponent::from_bytes(P3_COMPONENT).unwrap(),
+            )
+            .link(wasm_junction::wasi::provider())
+            .into_future(),
+        )
         .unwrap();
     app.configure_wasi(
         "gated-p3",
         WasiSettings::new().env("GREETING", "hello").arg("alpha"),
     )
     .unwrap();
-    runtime
-        .block_on(
-            app.load(
-                "gated-p3",
-                JunctionComponent::from_bytes(P3_COMPONENT).unwrap(),
-            )
-            .into_future(),
-        )
-        .unwrap();
-
     let gated = runtime
-        .block_on(app.call("gated-p3", P3_EXPORT, "coverage", Vec::new()))
+        .block_on(component.call(P3_EXPORT, "coverage", Vec::new()))
         .unwrap();
     let [Val::String(gated)] = gated.as_slice() else {
         panic!("gated Preview 3 WASI returned the wrong shape")
@@ -518,24 +515,23 @@ fn gated_and_plain_preview_2_outgoing_http_match() {
     let plain_server = support::HttpServer::start(b"differential-p2");
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
-        .provide(wasm_junction::wasi::http::provider())
         .build()
         .unwrap();
-    app.configure_wasi("gated-http-p2", WasiSettings::new().network(true))
-        .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load(
                 "gated-http-p2",
                 JunctionComponent::from_bytes(P2_HTTP_COMPONENT).unwrap(),
             )
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider())
             .into_future(),
         )
         .unwrap();
+    app.configure_wasi("gated-http-p2", WasiSettings::new().network(true))
+        .unwrap();
     let gated = runtime
-        .block_on(app.call(
-            "gated-http-p2",
+        .block_on(component.call(
             P2_HTTP_EXPORT,
             "request",
             vec![
@@ -563,24 +559,23 @@ fn gated_and_plain_outgoing_http_match() {
     let plain_server = support::HttpServer::start(b"differential");
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
-        .provide(wasm_junction::wasi::http::provider())
         .build()
         .unwrap();
-    app.configure_wasi("gated-http", WasiSettings::new().network(true))
-        .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load(
                 "gated-http",
                 JunctionComponent::from_bytes(HTTP_COMPONENT).unwrap(),
             )
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider())
             .into_future(),
         )
         .unwrap();
+    app.configure_wasi("gated-http", WasiSettings::new().network(true))
+        .unwrap();
     let gated = runtime
-        .block_on(app.call(
-            "gated-http",
+        .block_on(component.call(
             HTTP_EXPORT,
             "request",
             vec![

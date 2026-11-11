@@ -20,6 +20,8 @@ use std::{collections::BTreeSet, path::Path, process::Command};
 use tokio::sync::Notify;
 use wasm_junction::LifecycleError;
 #[cfg(feature = "wasi-p3")]
+use wasm_junction::Loaded;
+#[cfg(feature = "wasi-p3")]
 use wasm_junction::{
     Access, Call, CallError, CallErrorKind, ChannelDirection, Event, InputStream, Middleware, Next,
     OutputStream, OutputStreamWriter, Resource, StreamHandle, Val, Vals,
@@ -55,15 +57,17 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
 fn p3_imports_are_missing_when_the_feature_is_disabled() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
     let component = Component::from_bytes(COMPONENT).unwrap();
     let mut expected = component.imports().to_vec();
     expected.sort();
 
-    let LifecycleError::MissingImports(missing) = block_on(app.load("p3", component)).unwrap_err()
-    else {
+    let LifecycleError::MissingImports(missing) = block_on(
+        app.load("p3", component)
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap_err() else {
         panic!("expected missing p3 imports");
     };
     assert_eq!(missing, expected);
@@ -93,13 +97,17 @@ impl Middleware for WaitBehavior {
 }
 
 #[cfg(feature = "wasi-p3")]
-fn p3_app(middleware: impl Middleware + 'static) -> App {
+fn p3_app(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(middleware)
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("p3", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
     app.configure_wasi(
         "p3",
         wasm_junction::WasiSettings::new()
@@ -107,8 +115,7 @@ fn p3_app(middleware: impl Middleware + 'static) -> App {
             .arg("alpha"),
     )
     .unwrap();
-    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-    app
+    component
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -143,34 +150,40 @@ impl Middleware for Pass {
 }
 
 #[cfg(feature = "wasi-p3")]
-fn filesystem_app(middleware: impl Middleware + 'static, directory: &TestDirectory) -> App {
+fn filesystem_app(middleware: impl Middleware + 'static, directory: &TestDirectory) -> Loaded {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(middleware)
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("p3", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
     app.configure_wasi(
         "p3",
         wasm_junction::WasiSettings::new().preopen(&directory.0, "/data", Access::ReadWrite),
     )
     .unwrap();
-    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-    app
+    component
 }
 
 #[cfg(feature = "wasi-p3")]
-fn sockets_app(middleware: impl Middleware + 'static) -> App {
+fn sockets_app(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(middleware)
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("p3", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
     app.configure_wasi("p3", wasm_junction::WasiSettings::new().sockets(true))
         .unwrap();
-    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-    app
+    component
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -250,7 +263,7 @@ fn tcp_accept_stream_echoes_two_complete_requests() {
     });
     let app = sockets_app(AnnounceListener(Mutex::new(Some(sender))));
 
-    let result = block_on(app.call("p3", EXPORT, "tcp-echo", vec![Val::U8(2)])).unwrap();
+    let result = block_on(app.call(EXPORT, "tcp-echo", vec![Val::U8(2)])).unwrap();
     assert_eq!(
         result,
         [Val::Result(Ok(Some(Box::new(Val::List(vec![
@@ -397,7 +410,7 @@ fn middleware_can_drop_an_accepted_socket() {
         dropped: dropped.clone(),
     });
 
-    let result = block_on(app.call("p3", EXPORT, "tcp-echo", vec![Val::U8(2)])).unwrap();
+    let result = block_on(app.call(EXPORT, "tcp-echo", vec![Val::U8(2)])).unwrap();
     assert_eq!(
         result,
         [Val::Result(Ok(Some(Box::new(Val::List(vec![
@@ -500,14 +513,14 @@ fn foreign_socket_in_an_accept_stream_is_refused() {
         dropped: dropped.clone(),
     });
 
-    let first = block_on(app.call("p3", EXPORT, "tcp-echo", vec![Val::U8(1)])).unwrap();
+    let first = block_on(app.call(EXPORT, "tcp-echo", vec![Val::U8(1)])).unwrap();
     assert_eq!(
         first,
         [Val::Result(Ok(Some(Box::new(Val::List(vec![Val::from(
             "first"
         )])))))]
     );
-    let error = block_on(app.call("p3", EXPORT, "tcp-accept-batch", vec![Val::U8(3)])).unwrap_err();
+    let error = block_on(app.call(EXPORT, "tcp-accept-batch", vec![Val::U8(3)])).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(
         error
@@ -517,7 +530,7 @@ fn foreign_socket_in_an_accept_stream_is_refused() {
     assert_eq!(clients.join().unwrap(), (b"first".to_vec(), vec![true; 2]));
     assert_eq!(dropped.load(Ordering::Relaxed), 2);
     assert!(saved.lock().unwrap().is_some());
-    let next = block_on(app.call("p3", EXPORT, "lookup-localhost", Vec::new())).unwrap();
+    let next = block_on(app.call(EXPORT, "lookup-localhost", Vec::new())).unwrap();
     let [Val::Result(Ok(Some(addresses)))] = next.as_slice() else {
         panic!("lookup returned the wrong shape")
     };
@@ -529,7 +542,7 @@ fn foreign_socket_in_an_accept_stream_is_refused() {
 fn tcp_stream_failures_reach_the_guest() {
     let app = sockets_app(Pass);
 
-    let result = block_on(app.call("p3", EXPORT, "tcp-stream-failures", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "tcp-stream-failures", Vec::new())).unwrap();
     assert_eq!(
         result,
         [Val::List(vec![
@@ -563,9 +576,9 @@ fn dropping_accept_stream_stops_its_pump_and_preserves_the_next_call() {
         events: events.clone(),
     });
 
-    let dropped = block_on(app.call("p3", EXPORT, "drop-accept-stream", Vec::new())).unwrap();
+    let dropped = block_on(app.call(EXPORT, "drop-accept-stream", Vec::new())).unwrap();
     assert!(dropped.is_empty());
-    let next = block_on(app.call("p3", EXPORT, "lookup-localhost", Vec::new())).unwrap();
+    let next = block_on(app.call(EXPORT, "lookup-localhost", Vec::new())).unwrap();
     let [Val::Result(Ok(Some(addresses)))] = next.as_slice() else {
         panic!("lookup returned the wrong shape")
     };
@@ -632,13 +645,13 @@ fn udp_and_lookup_cross_middleware_with_socket_context() {
         calls: calls.clone(),
     });
 
-    let result = block_on(app.call("p3", EXPORT, "udp-receive", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "udp-receive", Vec::new())).unwrap();
     assert_eq!(
         result,
         [Val::Result(Ok(Some(Box::new(Val::from("datagram")))))]
     );
     assert_eq!(peer.join().unwrap(), b"datagram");
-    let lookup = block_on(app.call("p3", EXPORT, "lookup-localhost", Vec::new())).unwrap();
+    let lookup = block_on(app.call(EXPORT, "lookup-localhost", Vec::new())).unwrap();
     assert!(matches!(
         lookup.as_slice(),
         [Val::Result(Ok(Some(value)))] if matches!(value.as_ref(), Val::U32(count) if *count > 0)
@@ -669,7 +682,7 @@ fn filesystem_streams_write_append_read_and_list() {
     std::fs::write(directory.0.join("second.txt"), b"second").unwrap();
     let app = filesystem_app(Pass, &directory);
 
-    let result = block_on(app.call("p3", EXPORT, "filesystem", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "filesystem", Vec::new())).unwrap();
     let [Val::String(result)] = result.as_slice() else {
         panic!("filesystem probe returned the wrong shape")
     };
@@ -718,7 +731,7 @@ fn derived_p3_descriptors_carry_their_lexical_guest_paths() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let app = filesystem_app(ObserveFilesystemPaths(seen.clone()), &directory);
 
-    block_on(app.call("p3", EXPORT, "descriptor-paths", Vec::new())).unwrap();
+    block_on(app.call(EXPORT, "descriptor-paths", Vec::new())).unwrap();
 
     let seen = seen.lock().unwrap();
     let open_context = |path: &str| {
@@ -790,7 +803,7 @@ fn middleware_filters_directory_entries_before_the_guest_reads_them() {
     std::fs::write(directory.0.join("hidden.txt"), b"hidden").unwrap();
     let app = filesystem_app(HideEntry, &directory);
 
-    let result = block_on(app.call("p3", EXPORT, "list-directory", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "list-directory", Vec::new())).unwrap();
     assert_eq!(
         result,
         [Val::Result(Ok(Some(Box::new(Val::List(vec![Val::from(
@@ -822,14 +835,14 @@ fn refused_directory_read_returns_access_and_the_next_call_works() {
     std::fs::write(directory.0.join("visible.txt"), b"visible").unwrap();
     let app = filesystem_app(RefuseDirectoryOnce(AtomicBool::new(false)), &directory);
 
-    let refused = block_on(app.call("p3", EXPORT, "list-directory", Vec::new())).unwrap();
+    let refused = block_on(app.call(EXPORT, "list-directory", Vec::new())).unwrap();
     assert_eq!(
         refused,
         [Val::Result(Err(Some(Box::new(Val::from(
             "ErrorCode::Access"
         )))))]
     );
-    let allowed = block_on(app.call("p3", EXPORT, "list-directory", Vec::new())).unwrap();
+    let allowed = block_on(app.call(EXPORT, "list-directory", Vec::new())).unwrap();
     assert_eq!(
         allowed,
         [Val::Result(Ok(Some(Box::new(Val::List(vec![Val::from(
@@ -848,7 +861,7 @@ fn directory_stream_failure_reaches_the_guest() {
     std::fs::write(directory.0.join(invalid), b"invalid name").unwrap();
     let app = filesystem_app(Pass, &directory);
 
-    let result = block_on(app.call("p3", EXPORT, "list-directory", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "list-directory", Vec::new())).unwrap();
     assert_eq!(
         result,
         [Val::Result(Err(Some(Box::new(Val::from(
@@ -879,7 +892,7 @@ fn dropping_directory_listing_stops_its_pump_and_preserves_the_next_call() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = filesystem_app(DirectoryEvents(events.clone()), &directory);
 
-    let result = block_on(app.call("p3", EXPORT, "drop-directory-listing", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "drop-directory-listing", Vec::new())).unwrap();
     assert_eq!(result, [Val::List(vec![Val::from("visible.txt")])]);
     let events = events.lock().unwrap();
     assert_eq!(events.iter().filter(|event| event.0).count(), 4);
@@ -891,9 +904,19 @@ fn dropping_directory_listing_stops_its_pump_and_preserves_the_next_call() {
 fn preview_3_environment_and_arguments_match_preview_2() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
+    let provider = wasm_junction::wasi::provider();
+    let p2 = block_on(
+        app.load("p2", Component::from_bytes(P2_COMPONENT).unwrap())
+            .link(provider.clone()),
+    )
+    .unwrap();
+    let p3 = block_on(
+        app.load("p3", Component::from_bytes(COMPONENT).unwrap())
+            .link(provider),
+    )
+    .unwrap();
     for component in ["p2", "p3"] {
         app.configure_wasi(
             component,
@@ -903,18 +926,14 @@ fn preview_3_environment_and_arguments_match_preview_2() {
         )
         .unwrap();
     }
-    block_on(app.load("p2", Component::from_bytes(P2_COMPONENT).unwrap())).unwrap();
-    block_on(app.load("p3", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-
-    let environment =
-        block_on(app.call("p2", P2_EXPORT, "read", vec![Val::from("GREETING")])).unwrap();
+    let environment = block_on(p2.call(P2_EXPORT, "read", vec![Val::from("GREETING")])).unwrap();
     let [Val::Option(Some(environment))] = environment.as_slice() else {
         panic!("Preview 2 environment returned the wrong shape")
     };
     let Val::String(environment) = environment.as_ref() else {
         panic!("Preview 2 environment value was not a string")
     };
-    let arguments = block_on(app.call("p2", P2_EXPORT, "arguments", Vec::new())).unwrap();
+    let arguments = block_on(p2.call(P2_EXPORT, "arguments", Vec::new())).unwrap();
     let [Val::List(arguments)] = arguments.as_slice() else {
         panic!("Preview 2 arguments returned the wrong shape")
     };
@@ -926,7 +945,7 @@ fn preview_3_environment_and_arguments_match_preview_2() {
         })
         .collect();
 
-    let result = block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap();
+    let result = block_on(p3.call(EXPORT, "cli", Vec::new())).unwrap();
     let [Val::String(result)] = result.as_slice() else {
         panic!("Preview 3 CLI probe returned the wrong shape")
     };
@@ -1031,7 +1050,7 @@ fn output_bytes_and_completion_cross_middleware() {
         calls: calls.clone(),
         events: events.clone(),
     });
-    let result = block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "cli", Vec::new())).unwrap();
     let [Val::String(result)] = result.as_slice() else {
         panic!("CLI probe returned the wrong shape")
     };
@@ -1064,7 +1083,7 @@ fn output_refusal_resolves_to_the_cli_error() {
         calls: Arc::new(Mutex::new(Vec::new())),
         events: Arc::new(Mutex::new(Vec::new())),
     });
-    let result = block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "cli", Vec::new())).unwrap();
     let [Val::String(result)] = result.as_slice() else {
         panic!("CLI probe returned the wrong shape")
     };
@@ -1102,7 +1121,7 @@ fn stdin_refusal_returns_a_closed_stream_and_io_completion() {
         invocation: invocation.clone(),
         events: events.clone(),
     });
-    let result = block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "cli", Vec::new())).unwrap();
     let [Val::String(result)] = result.as_slice() else {
         panic!("CLI probe returned the wrong shape")
     };
@@ -1177,10 +1196,10 @@ impl Middleware for BlockOutputNext {
 }
 
 #[cfg(feature = "wasi-p3")]
-async fn assert_store_usable(app: &App) {
+async fn assert_store_usable(app: &Loaded) {
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        app.call("p3", EXPORT, "cli", Vec::new()),
+        app.call(EXPORT, "cli", Vec::new()),
     )
     .await
     .unwrap()
@@ -1199,7 +1218,7 @@ fn dropping_output_completion_finishes_cleanly() {
     });
     block_on(async {
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            let mut call = Box::pin(app.call("p3", EXPORT, "drop-output-completion", Vec::new()));
+            let mut call = Box::pin(app.call(EXPORT, "drop-output-completion", Vec::new()));
             let ready = async {
                 tokio::join!(state.entered.notified(), state.progressed.notified());
             };
@@ -1234,7 +1253,7 @@ fn canceling_invocation_inside_output_next_closes_the_channel() {
     });
     block_on(async {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            let mut call = Box::pin(app.call("p3", EXPORT, "drop-output-completion", Vec::new()));
+            let mut call = Box::pin(app.call(EXPORT, "drop-output-completion", Vec::new()));
             let ready = async {
                 tokio::join!(state.entered.notified(), state.waiting.notified());
             };
@@ -1284,7 +1303,7 @@ impl Middleware for RefuseExit {
 fn refused_exit_is_observed_and_ends_the_invocation() {
     let seen = Arc::new(Mutex::new(None));
     let app = p3_app(RefuseExit(seen.clone()));
-    let error = block_on(app.call("p3", EXPORT, "exit-code", Vec::new())).unwrap_err();
+    let error = block_on(app.call(EXPORT, "exit-code", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "Preview 3 exit denied");
     assert_eq!(
@@ -1354,7 +1373,7 @@ impl Middleware for RewriteTerminalInput {
 #[cfg(feature = "wasi-p3")]
 fn assert_invalid_terminal_handle(middleware: RewriteTerminalInput, expected: &str) {
     let app = p3_app(middleware);
-    let error = block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap_err();
+    let error = block_on(app.call(EXPORT, "cli", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(error.to_string().contains(expected));
 }
@@ -1363,8 +1382,8 @@ fn assert_invalid_terminal_handle(middleware: RewriteTerminalInput, expected: &s
 #[cfg(feature = "wasi-p3")]
 fn foreign_terminal_handle_is_refused() {
     let app = p3_app(RewriteTerminalInput::Foreign(Mutex::new(None)));
-    block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap();
-    let error = block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap_err();
+    block_on(app.call(EXPORT, "cli", Vec::new())).unwrap();
+    let error = block_on(app.call(EXPORT, "cli", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(
         error
@@ -1429,7 +1448,7 @@ impl Middleware for RecordTerminalDrops {
 fn every_terminal_resource_drop_crosses_middleware() {
     let drops = Arc::new(Mutex::new(Vec::new()));
     let app = p3_app(RecordTerminalDrops(drops.clone()));
-    let result = block_on(app.call("p3", EXPORT, "cli", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "cli", Vec::new())).unwrap();
     let [Val::String(result)] = result.as_slice() else {
         panic!("CLI probe returned the wrong shape")
     };
@@ -1454,7 +1473,7 @@ fn p3_clock_waits_can_await_middleware_and_be_rewritten() {
         refuse: false,
         calls: calls.clone(),
     });
-    let values = block_on(app.call("p3", EXPORT, "coverage", Vec::new())).unwrap();
+    let values = block_on(app.call(EXPORT, "coverage", Vec::new())).unwrap();
     assert_eq!(values, [Val::from("true|true|4|5|true|true")]);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
@@ -1466,7 +1485,7 @@ fn refusal_of_a_p3_function_without_an_error_result_traps() {
         refuse: true,
         calls: Arc::new(AtomicUsize::new(0)),
     });
-    let error = block_on(app.call("p3", EXPORT, "coverage", Vec::new())).unwrap_err();
+    let error = block_on(app.call(EXPORT, "coverage", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "p3 wait denied");
 }
@@ -1492,14 +1511,14 @@ impl Middleware for RecordGates {
 fn every_function_in_each_gated_p3_interface_has_a_gate() {
     let seen = Arc::new(Mutex::new(BTreeSet::new()));
     let app = p3_app(RecordGates(seen.clone()));
-    block_on(app.call("p3", EXPORT, "coverage", Vec::new())).unwrap();
-    block_on(app.call("p3", EXPORT, "exit-success", Vec::new())).unwrap_err();
-    block_on(app.call("p3", EXPORT, "exit-code", Vec::new())).unwrap_err();
+    block_on(app.call(EXPORT, "coverage", Vec::new())).unwrap();
+    block_on(app.call(EXPORT, "exit-success", Vec::new())).unwrap_err();
+    block_on(app.call(EXPORT, "exit-code", Vec::new())).unwrap_err();
     let directory = TestDirectory::new("coverage");
     let filesystem = filesystem_app(RecordGates(seen.clone()), &directory);
-    block_on(filesystem.call("p3", EXPORT, "filesystem-coverage", Vec::new())).unwrap();
+    block_on(filesystem.call(EXPORT, "filesystem-coverage", Vec::new())).unwrap();
     let sockets = sockets_app(RecordGates(seen.clone()));
-    block_on(sockets.call("p3", EXPORT, "sockets-coverage", Vec::new())).unwrap();
+    block_on(sockets.call(EXPORT, "sockets-coverage", Vec::new())).unwrap();
 
     let mut expected = p3_wit_functions();
     expected.insert((
@@ -1563,15 +1582,16 @@ fn p3_wit_functions() -> BTreeSet<(String, String)> {
 fn ungated_p3_interfaces_remain_missing() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
 
     let name = "wasi:http/types@0.3.0";
     let component = Component::from_bytes(component_importing("http", "types")).unwrap();
-    let LifecycleError::MissingImports(missing) =
-        block_on(app.load("http", component)).unwrap_err()
-    else {
+    let LifecycleError::MissingImports(missing) = block_on(
+        app.load("http", component)
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap_err() else {
         panic!("expected {name} to remain missing");
     };
     assert_eq!(missing, [name]);

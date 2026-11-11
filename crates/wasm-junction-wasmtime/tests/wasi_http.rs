@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
-    App, Call, CallError, Component, LifecycleError, Middleware, Next, Resource, Val, Vals,
+    App, Call, CallError, Component, LifecycleError, Loaded, Middleware, Next, Resource, Val, Vals,
     WasiSettings,
 };
 use wasm_junction_wasmtime::WASI_HTTP_INTERFACES;
@@ -42,22 +42,25 @@ async fn connection_closes(server: &HttpServer) -> bool {
     .is_ok()
 }
 
-fn load(middleware: impl Middleware + 'static, network: bool) -> App {
+fn load(middleware: impl Middleware + 'static, network: bool) -> Loaded {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
-        .provide(wasm_junction::wasi::http::provider())
         .middleware(middleware)
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("http", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
     app.configure_wasi("http", WasiSettings::new().network(network))
         .unwrap();
-    block_on(app.load("http", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-    app
+    component
 }
 
 fn request_with_options(
-    app: &App,
+    app: &Loaded,
     authority: String,
     secure: bool,
     timeout: Duration,
@@ -66,7 +69,6 @@ fn request_with_options(
         tokio::time::timeout(
             Duration::from_secs(5),
             app.call(
-                "http",
                 EXPORT,
                 "request-with-options",
                 vec![
@@ -85,7 +87,7 @@ fn request_with_options(
 }
 
 fn empty_request(
-    app: &App,
+    app: &Loaded,
     authority: String,
     timeout: Option<Duration>,
 ) -> Result<Vals, tokio::time::error::Elapsed> {
@@ -93,7 +95,6 @@ fn empty_request(
         tokio::time::timeout(
             Duration::from_secs(5),
             app.call(
-                "http",
                 EXPORT,
                 "empty-request",
                 vec![
@@ -138,7 +139,6 @@ fn send_exposes_policy_context_and_applies_header_rewrites() {
     let app = load(RewriteHeader(seen.clone()), true);
 
     let result = block_on(app.call(
-        "http",
         EXPORT,
         "request",
         vec![Val::from(authority.clone()), Val::from("/notes?id=7")],
@@ -205,7 +205,6 @@ fn early_response_does_not_silently_truncate_request_body() {
     let app = load(SendPolicy { deny: false }, true);
 
     let result = block_on(app.call(
-        "http",
         EXPORT,
         "large-request",
         vec![Val::from(server.authority()), Val::from("/large")],
@@ -228,7 +227,6 @@ fn dropping_response_closes_its_connection() {
 
     let result = runtime
         .block_on(app.call(
-            "http",
             EXPORT,
             "drop-response",
             vec![Val::from(server.authority()), Val::from("/drop")],
@@ -248,7 +246,6 @@ fn dropping_store_closes_an_in_flight_response() {
 
     let result = runtime
         .block_on(app.call(
-            "http",
             EXPORT,
             "leak-response",
             vec![Val::from(server.authority()), Val::from("/leak")],
@@ -267,9 +264,7 @@ fn cancelling_call_closes_its_connection() {
 
     let runtime = runtime();
     runtime.block_on(async {
-        let mut call = Box::pin(app.call(
-            "http",
-            EXPORT,
+        let mut call = Box::pin(app.call(EXPORT,
             "hold-response",
             vec![Val::from(server.authority()), Val::from("/hold")],
         ));
@@ -302,7 +297,6 @@ fn cancelling_call_during_tls_closes_its_connection() {
 
     runtime.block_on(async {
         let mut call = Box::pin(app.call(
-            "http",
             EXPORT,
             "request-with-options",
             vec![
@@ -385,9 +379,8 @@ impl Middleware for SendPolicy {
     }
 }
 
-fn request(app: &App) -> Vals {
+fn request(app: &Loaded) -> Vals {
     block_on(app.call(
-        "http",
         EXPORT,
         "request",
         vec![Val::from("127.0.0.1:9"), Val::from("/denied")],
@@ -494,7 +487,6 @@ fn trailer_future_cannot_be_reused_after_its_invocation() {
     assert_eq!(request(&app), [Val::from("denied")]);
 
     let error = block_on(app.call(
-        "http",
         EXPORT,
         "request",
         vec![Val::from("127.0.0.1:9"), Val::from("/stale")],
@@ -512,10 +504,13 @@ fn trailer_future_cannot_be_reused_after_its_invocation() {
 fn http_imports_are_missing_without_the_http_provider() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .build()
         .unwrap();
-    let error = block_on(app.load("http", Component::from_bytes(COMPONENT).unwrap())).unwrap_err();
+    let error = block_on(
+        app.load("http", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap_err();
     let LifecycleError::MissingImports(missing) = error else {
         panic!("expected missing HTTP imports")
     };
@@ -525,7 +520,7 @@ fn http_imports_are_missing_without_the_http_provider() {
 #[test]
 fn every_http_type_shape_completes() {
     let app = load(SendPolicy { deny: false }, false);
-    let result = block_on(app.call("http", EXPORT, "coverage", Vec::new())).unwrap();
+    let result = block_on(app.call(EXPORT, "coverage", Vec::new())).unwrap();
     assert_eq!(result, [Val::from("ok")]);
 }
 
@@ -547,10 +542,9 @@ impl Middleware for RecordHttp {
 fn every_function_in_the_resolved_http_wit_has_a_gate() {
     let seen = Arc::new(Mutex::new(BTreeSet::new()));
     let app = load(RecordHttp(seen.clone()), true);
-    block_on(app.call("http", EXPORT, "coverage", Vec::new())).unwrap();
+    block_on(app.call(EXPORT, "coverage", Vec::new())).unwrap();
     let server = HttpServer::start(b"coverage");
     block_on(app.call(
-        "http",
         EXPORT,
         "request",
         vec![Val::from(server.authority()), Val::from("/coverage")],

@@ -9,8 +9,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use wasm_junction::{
-    Access, App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Middleware, Next,
-    Resource, Val, Vals, WasiSettings,
+    Access, App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Loaded,
+    Middleware, Next, Resource, Val, Vals, WasiSettings,
 };
 use wasm_junction_wasmtime::{GATED_WASI_INTERFACES, WASI_INTERFACES};
 
@@ -433,10 +433,9 @@ impl Middleware for RewritePollable {
     }
 }
 
-fn checked_app(middleware: impl Middleware + 'static) -> (App, tokio::runtime::Runtime) {
+fn checked_app(middleware: impl Middleware + 'static) -> (Loaded, tokio::runtime::Runtime) {
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(middleware)
         .build()
         .unwrap();
@@ -444,13 +443,14 @@ fn checked_app(middleware: impl Middleware + 'static) -> (App, tokio::runtime::R
         .enable_time()
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load("checked", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
-    (app, runtime)
+    (component, runtime)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -610,7 +610,7 @@ fn gated_wasi_set_changes_only_deliberately() {
 fn random_bytes_can_be_rewritten() {
     let (app, runtime) = checked_app(RewriteRandom);
     let values = runtime
-        .block_on(app.call("checked", EXPORT, "random-bytes", Vec::new()))
+        .block_on(app.call(EXPORT, "random-bytes", Vec::new()))
         .unwrap();
     assert_eq!(values, [Val::Bytes(vec![3, 1, 4, 1])]);
 }
@@ -619,7 +619,7 @@ fn random_bytes_can_be_rewritten() {
 fn random_refusal_traps_with_its_kind() {
     let (app, runtime) = checked_app(RefuseRandom);
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "random-bytes", Vec::new()))
+        .block_on(app.call(EXPORT, "random-bytes", Vec::new()))
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "random denied by policy");
@@ -630,7 +630,7 @@ fn refused_exit_is_observed_and_ends_the_invocation() {
     let seen = Arc::new(Mutex::new(None));
     let (app, runtime) = checked_app(RefuseExit(seen.clone()));
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "exit-code", Vec::new()))
+        .block_on(app.call(EXPORT, "exit-code", Vec::new()))
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "exit denied by policy");
@@ -643,7 +643,7 @@ fn refused_exit_is_observed_and_ends_the_invocation() {
 fn assert_invalid_terminal_handle(middleware: RewriteTerminalInput, expected: &str) {
     let (app, runtime) = checked_app(middleware);
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "terminal-handles", Vec::new()))
+        .block_on(app.call(EXPORT, "terminal-handles", Vec::new()))
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(error.to_string().contains(expected));
@@ -653,10 +653,10 @@ fn assert_invalid_terminal_handle(middleware: RewriteTerminalInput, expected: &s
 fn foreign_terminal_handle_is_refused() {
     let (app, runtime) = checked_app(RewriteTerminalInput::Foreign(Mutex::new(None)));
     runtime
-        .block_on(app.call("checked", EXPORT, "terminal-handles", Vec::new()))
+        .block_on(app.call(EXPORT, "terminal-handles", Vec::new()))
         .unwrap();
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "terminal-handles", Vec::new()))
+        .block_on(app.call(EXPORT, "terminal-handles", Vec::new()))
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(
@@ -695,7 +695,7 @@ fn refused_stream_drop_does_not_emit_channel_close() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (app, runtime) = checked_app(RefuseOutputDrop(events.clone()));
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "stdout-channel", Vec::new()))
+        .block_on(app.call(EXPORT, "stdout-channel", Vec::new()))
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(*events.lock().unwrap(), ["open", "drop"]);
@@ -711,7 +711,6 @@ fn wasi_resources_carry_their_invocation() {
     let seen = Arc::new(Mutex::new(None));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(RecordResourceScope(seen.clone()))
         .build()
         .unwrap();
@@ -719,14 +718,15 @@ fn wasi_resources_carry_their_invocation() {
         .enable_time()
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load("scope", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
     runtime
-        .block_on(app.call("scope", EXPORT, "start-timer", Vec::new()))
+        .block_on(component.call(EXPORT, "start-timer", Vec::new()))
         .unwrap();
 
     let (call, resource) = seen.lock().unwrap().unwrap();
@@ -737,10 +737,10 @@ fn wasi_resources_carry_their_invocation() {
 fn foreign_pollable_is_refused() {
     let (app, runtime) = checked_app(RewritePollable::Foreign(Mutex::new(None)));
     runtime
-        .block_on(app.call("checked", EXPORT, "coverage", Vec::new()))
+        .block_on(app.call(EXPORT, "coverage", Vec::new()))
         .unwrap();
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "coverage", Vec::new()))
+        .block_on(app.call(EXPORT, "coverage", Vec::new()))
         .unwrap_err();
     assert!(
         error
@@ -753,7 +753,7 @@ fn foreign_pollable_is_refused() {
 fn mistyped_pollable_is_refused() {
     let (app, runtime) = checked_app(RewritePollable::Mistyped);
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "coverage", Vec::new()))
+        .block_on(app.call(EXPORT, "coverage", Vec::new()))
         .unwrap_err();
     assert!(
         error
@@ -766,7 +766,7 @@ fn mistyped_pollable_is_refused() {
 fn unscoped_pollable_is_refused() {
     let (app, runtime) = checked_app(RewritePollable::Unscoped);
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "coverage", Vec::new()))
+        .block_on(app.call(EXPORT, "coverage", Vec::new()))
         .unwrap_err();
     assert!(
         error
@@ -779,7 +779,7 @@ fn unscoped_pollable_is_refused() {
 fn refused_write_is_a_guest_stream_error() {
     let (app, runtime) = checked_app(RefuseWrite);
     let values = runtime
-        .block_on(app.call("checked", EXPORT, "refused-write", Vec::new()))
+        .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap();
     let [Val::String(message)] = values.as_slice() else {
         panic!("refused write returned the wrong shape");
@@ -792,7 +792,6 @@ fn rewritten_write_bytes_reach_wasmtime_wasi() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(RewriteOversizedWrite)
         .middleware(RecordWriteBytes(seen.clone()))
         .build()
@@ -801,14 +800,15 @@ fn rewritten_write_bytes_reach_wasmtime_wasi() {
         .enable_time()
         .build()
         .unwrap();
-    runtime
+    let app = runtime
         .block_on(
             app.load("rewrite", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
     let values = runtime
-        .block_on(app.call("rewrite", EXPORT, "rewritten-write", Vec::new()))
+        .block_on(app.call(EXPORT, "rewritten-write", Vec::new()))
         .unwrap();
     assert_eq!(values, [Val::Bool(true)]);
     assert_eq!(*seen.lock().unwrap(), [b"rewritten".to_vec()]);
@@ -818,10 +818,10 @@ fn rewritten_write_bytes_reach_wasmtime_wasi() {
 fn foreign_output_stream_is_refused() {
     let (app, runtime) = checked_app(RewriteOutputStream::Foreign(Mutex::new(None)));
     runtime
-        .block_on(app.call("checked", EXPORT, "refused-write", Vec::new()))
+        .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap();
     let values = runtime
-        .block_on(app.call("checked", EXPORT, "refused-write", Vec::new()))
+        .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap();
     let [Val::String(message)] = values.as_slice() else {
         panic!("foreign stream returned the wrong shape");
@@ -833,7 +833,7 @@ fn foreign_output_stream_is_refused() {
 fn mistyped_output_stream_is_refused() {
     let (app, runtime) = checked_app(RewriteOutputStream::Mistyped);
     let values = runtime
-        .block_on(app.call("checked", EXPORT, "refused-write", Vec::new()))
+        .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap();
     let [Val::String(message)] = values.as_slice() else {
         panic!("mistyped stream returned the wrong shape");
@@ -845,7 +845,7 @@ fn mistyped_output_stream_is_refused() {
 fn unscoped_output_stream_is_refused() {
     let (app, runtime) = checked_app(RewriteOutputStream::Unscoped);
     let values = runtime
-        .block_on(app.call("checked", EXPORT, "refused-write", Vec::new()))
+        .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap();
     let [Val::String(message)] = values.as_slice() else {
         panic!("unscoped stream returned the wrong shape");
@@ -857,7 +857,7 @@ fn unscoped_output_stream_is_refused() {
 fn unscoped_input_stream_is_refused() {
     let (app, runtime) = checked_app(UnscopeInputStream);
     let values = runtime
-        .block_on(app.call("checked", EXPORT, "input-read", Vec::new()))
+        .block_on(app.call(EXPORT, "input-read", Vec::new()))
         .unwrap();
     let [Val::String(message)] = values.as_slice() else {
         panic!("unscoped input stream returned the wrong shape");
@@ -869,7 +869,7 @@ fn unscoped_input_stream_is_refused() {
 fn mistyped_error_handle_is_refused() {
     let (app, runtime) = checked_app(RewriteError::Mistyped);
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "refused-write", Vec::new()))
+        .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap_err();
     assert!(
         error
@@ -882,7 +882,7 @@ fn mistyped_error_handle_is_refused() {
 fn unscoped_error_handle_is_refused() {
     let (app, runtime) = checked_app(RewriteError::Unscoped);
     let error = runtime
-        .block_on(app.call("checked", EXPORT, "refused-write", Vec::new()))
+        .block_on(app.call(EXPORT, "refused-write", Vec::new()))
         .unwrap_err();
     assert!(
         error
@@ -896,7 +896,6 @@ fn pollable_drop_is_a_call_and_an_event() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(RecordPollableDrop(seen.clone()))
         .build()
         .unwrap();
@@ -904,14 +903,15 @@ fn pollable_drop_is_a_call_and_an_event() {
         .enable_time()
         .build()
         .unwrap();
-    runtime
+    let app = runtime
         .block_on(
             app.load("drop", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
     runtime
-        .block_on(app.call("drop", EXPORT, "start-timer", Vec::new()))
+        .block_on(app.call(EXPORT, "start-timer", Vec::new()))
         .unwrap();
 
     let drops = seen.lock().unwrap();
@@ -927,7 +927,6 @@ fn stdout_getter_opens_one_channel_and_drop_closes_it() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(RecordChannels {
             calls: calls.clone(),
             events: events.clone(),
@@ -938,14 +937,15 @@ fn stdout_getter_opens_one_channel_and_drop_closes_it() {
         .enable_time()
         .build()
         .unwrap();
-    runtime
+    let app = runtime
         .block_on(
             app.load("channels", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
     runtime
-        .block_on(app.call("channels", EXPORT, "stdout-channel", Vec::new()))
+        .block_on(app.call(EXPORT, "stdout-channel", Vec::new()))
         .unwrap();
 
     let calls = calls.lock().unwrap();
@@ -965,7 +965,6 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     let seen = Arc::new(Mutex::new(BTreeSet::new()));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(RecordGates(seen.clone()))
         .build()
         .unwrap();
@@ -979,6 +978,13 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     ));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("note.txt"), b"note").unwrap();
+    let component = runtime
+        .block_on(
+            app.load("coverage", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
+                .into_future(),
+        )
+        .unwrap();
     app.configure_wasi(
         "coverage",
         WasiSettings::new()
@@ -987,16 +993,10 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     )
     .unwrap();
     runtime
-        .block_on(
-            app.load("coverage", Component::from_bytes(COMPONENT).unwrap())
-                .into_future(),
-        )
+        .block_on(component.call(EXPORT, "coverage", Vec::new()))
         .unwrap();
     runtime
-        .block_on(app.call("coverage", EXPORT, "coverage", Vec::new()))
-        .unwrap();
-    runtime
-        .block_on(app.call("coverage", EXPORT, "filesystem-coverage", Vec::new()))
+        .block_on(component.call(EXPORT, "filesystem-coverage", Vec::new()))
         .unwrap();
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let tcp_port = tcp.local_addr().unwrap().port();
@@ -1008,8 +1008,7 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
         let _ = udp.recv_from(&mut bytes).unwrap();
     });
     runtime
-        .block_on(app.call(
-            "coverage",
+        .block_on(component.call(
             EXPORT,
             "socket-coverage",
             vec![Val::U16(tcp_port), Val::U16(udp_port)],
@@ -1018,10 +1017,10 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     tcp_peer.join().unwrap();
     udp_peer.join().unwrap();
     runtime
-        .block_on(app.call("coverage", EXPORT, "exit-success", Vec::new()))
+        .block_on(component.call(EXPORT, "exit-success", Vec::new()))
         .unwrap_err();
     let exit = runtime
-        .block_on(app.call("coverage", EXPORT, "exit-code", Vec::new()))
+        .block_on(component.call(EXPORT, "exit-code", Vec::new()))
         .unwrap_err();
     assert_eq!(exit.kind(), CallErrorKind::Trap);
     assert!(exit.to_string().contains('7'));

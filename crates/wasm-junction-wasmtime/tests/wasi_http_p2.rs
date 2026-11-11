@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
-    App, Call, CallError, ChannelDirection, Component, Event, Middleware, Next, Resource, Val,
-    Vals, WasiSettings,
+    App, Call, CallError, ChannelDirection, Component, Event, Loaded, Middleware, Next, Resource,
+    Val, Vals, WasiSettings,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -31,23 +31,25 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
         .block_on(future.into_future())
 }
 
-fn load(middleware: impl Middleware + 'static, network: bool) -> App {
+fn load(middleware: impl Middleware + 'static, network: bool) -> Loaded {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
-        .provide(wasm_junction::wasi::http::provider())
         .middleware(middleware)
         .build()
         .unwrap();
+    let component = block_on(
+        app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
     app.configure_wasi("http-p2", WasiSettings::new().network(network))
         .unwrap();
-    block_on(app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-    app
+    component
 }
 
-fn request(app: &App, authority: String, path: &str) -> Vals {
+fn request(app: &Loaded, authority: String, path: &str) -> Vals {
     block_on(app.call(
-        "http-p2",
         EXPORT,
         "request",
         vec![Val::from(authority), Val::from(path)],
@@ -56,7 +58,7 @@ fn request(app: &App, authority: String, path: &str) -> Vals {
 }
 
 fn request_with_options(
-    app: &App,
+    app: &Loaded,
     authority: String,
     secure: bool,
     timeout: Duration,
@@ -65,7 +67,6 @@ fn request_with_options(
         tokio::time::timeout(
             Duration::from_secs(5),
             app.call(
-                "http-p2",
                 EXPORT,
                 "request-with-options",
                 vec![
@@ -170,7 +171,6 @@ fn early_response_does_not_silently_truncate_request_body() {
     );
 
     let result = block_on(app.call(
-        "http-p2",
         EXPORT,
         "large-request",
         vec![Val::from(server.authority()), Val::from("/large")],
@@ -195,7 +195,6 @@ fn dropping_response_closes_its_connection() {
     );
 
     let result = block_on(app.call(
-        "http-p2",
         EXPORT,
         "drop-response",
         vec![Val::from(server.authority()), Val::from("/drop")],
@@ -440,25 +439,33 @@ fn one_middleware_refuses_both_http_versions() {
     let seen = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
-        .provide(wasm_junction::wasi::http::provider())
         .middleware(RefuseHttpVersions(seen.clone()))
         .build()
         .unwrap();
+    let wasi = wasm_junction::wasi::provider();
+    let http = wasm_junction::wasi::http::provider();
+    let p2 = block_on(
+        app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasi.clone())
+            .link(http.clone()),
+    )
+    .unwrap();
+    let p3 = block_on(
+        app.load("http-p3", Component::from_bytes(P3_COMPONENT).unwrap())
+            .link(wasi)
+            .link(http),
+    )
+    .unwrap();
     for name in ["http-p2", "http-p3"] {
         app.configure_wasi(name, WasiSettings::new().network(true))
             .unwrap();
     }
-    block_on(app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())).unwrap();
-    block_on(app.load("http-p3", Component::from_bytes(P3_COMPONENT).unwrap())).unwrap();
-
     assert_eq!(
-        request(&app, "example.invalid".into(), "/p2"),
+        request(&p2, "example.invalid".into(), "/p2"),
         [Val::from("denied")]
     );
     assert_eq!(
-        block_on(app.call(
-            "http-p3",
+        block_on(p3.call(
             P3_EXPORT,
             "request",
             vec![Val::from("example.invalid"), Val::from("/p3")],

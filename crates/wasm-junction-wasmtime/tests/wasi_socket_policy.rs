@@ -66,28 +66,28 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(SocketPolicy {
             blocked_port: 1,
             calls: calls.clone(),
         })
         .build()
         .unwrap();
-    app.configure_wasi("socket-policy", WasiSettings::new().sockets(true))
-        .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load("socket-policy", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
+    app.configure_wasi("socket-policy", WasiSettings::new().sockets(true))
+        .unwrap();
 
     let denied = runtime
-        .block_on(app.call("socket-policy", EXPORT, "tcp-echo", vec![Val::U16(1)]))
+        .block_on(component.call(EXPORT, "tcp-echo", vec![Val::U16(1)]))
         .unwrap();
     assert_eq!(
         denied,
@@ -96,17 +96,12 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
         )))))]
     );
     let allowed = runtime
-        .block_on(app.call("socket-policy", EXPORT, "tcp-echo", vec![Val::U16(port)]))
+        .block_on(component.call(EXPORT, "tcp-echo", vec![Val::U16(port)]))
         .unwrap();
     assert_eq!(allowed, [Val::Result(Ok(Some(Box::new(Val::from("tcp")))))]);
     peer.join().unwrap();
     let dns = runtime
-        .block_on(app.call(
-            "socket-policy",
-            EXPORT,
-            "dns-probe",
-            vec![Val::from("localhost")],
-        ))
+        .block_on(component.call(EXPORT, "dns-probe", vec![Val::from("localhost")]))
         .unwrap();
     assert_eq!(dns, [Val::from("started")]);
 

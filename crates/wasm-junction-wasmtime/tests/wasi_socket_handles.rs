@@ -73,7 +73,6 @@ impl Middleware for RewriteHandle {
 fn assert_invalid_handle(export: &str, target: &'static str, replacement: InvalidHandle) {
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
-        .provide(wasm_junction::wasi::provider())
         .middleware(RewriteHandle {
             target,
             replacement,
@@ -81,25 +80,26 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
         })
         .build()
         .unwrap();
-    app.configure_wasi("handles", WasiSettings::new().sockets(true))
-        .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    runtime
+    let component = runtime
         .block_on(
             app.load("handles", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasm_junction::wasi::provider())
                 .into_future(),
         )
         .unwrap();
+    app.configure_wasi("handles", WasiSettings::new().sockets(true))
+        .unwrap();
     if matches!(replacement, InvalidHandle::Foreign) {
         runtime
-            .block_on(app.call("handles", EXPORT, export, Vec::new()))
+            .block_on(component.call(EXPORT, export, Vec::new()))
             .unwrap_or_else(|error| panic!("{export} setup failed: {error}"));
     }
     let result = runtime
-        .block_on(app.call("handles", EXPORT, export, Vec::new()))
+        .block_on(component.call(EXPORT, export, Vec::new()))
         .unwrap_or_else(|error| panic!("{export} replacement failed: {error}"));
     assert_eq!(result, [Val::Bool(true)]);
 }
