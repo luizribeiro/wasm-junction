@@ -246,7 +246,18 @@ mod tests {
     }
 
     fn call(name: &str) -> Call {
-        Call::new(Caller::Host, "notebook", NOTES, "read", vec![name.into()])
+        Call::new(
+            Caller::Host,
+            "notebook",
+            Arc::new(crate::Signature::new(
+                NOTES,
+                "read",
+                false,
+                [(Arc::from("name"), crate::ValType::String)],
+                Some(crate::ValType::String),
+            )),
+            vec![name.into()],
+        )
     }
 
     fn run(middleware: Vec<Arc<dyn ErasedMiddleware>>, call: Call) -> Result<Vals, CallError> {

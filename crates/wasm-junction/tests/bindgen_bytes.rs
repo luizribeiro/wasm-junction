@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::sync::Arc;
+
 use wasm_junction::{Call, Caller, TypeError, TypedCall, Val};
 
 wasm_junction::bindgen!({ path: "tests/fixtures/bytes/wit" });
@@ -26,8 +28,7 @@ fn byte_lists_reject_the_element_value_shape() {
     let call = Call::new(
         Caller::Host,
         "codec",
-        codec::INTERFACE,
-        "echo",
+        Arc::new(codec::Echo::signature()),
         vec![Val::List(vec![Val::U8(1)])],
     );
     let Err(error) = call.view::<codec::Echo>() else {

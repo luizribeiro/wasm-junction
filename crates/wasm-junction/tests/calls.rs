@@ -14,6 +14,8 @@ fn clone_preserves_call_metadata_and_arguments() {
     assert_eq!(clone.interface, call.interface);
     assert_eq!(clone.function, call.function);
     assert_eq!(clone.args, call.args);
+    assert!(std::ptr::eq(clone.signature(), call.signature()));
+    assert_eq!(call.signature().function(), "read");
     assert_eq!(
         call.to_string(),
         "summarizer → notebook example:journal/notes@0.1.0.read"
@@ -55,7 +57,18 @@ fn typed_views_decode_only_their_function() {
     );
     assert_eq!(call.view::<Delete>().unwrap(), None);
 
-    let malformed = Call::new(Caller::Host, "notebook", NOTES, "read", Vec::new());
+    let malformed = Call::new(
+        Caller::Host,
+        "notebook",
+        std::sync::Arc::new(wasm_junction::Signature::new(
+            NOTES,
+            "read",
+            false,
+            [(std::sync::Arc::from("name"), wasm_junction::ValType::String)],
+            Some(wasm_junction::ValType::String),
+        )),
+        Vec::new(),
+    );
     assert!(malformed.view::<Read>().is_err());
 }
 

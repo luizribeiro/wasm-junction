@@ -414,7 +414,7 @@ impl App {
     ) -> Result<Vals, CallError> {
         self.check_call_depth(&context)?;
         let context = context.with_invocation_id(self.next_invocation_id()?);
-        let (compiled, component_name, interface) = {
+        let (compiled, component_name, signature) = {
             let components = self.lock_components();
             let loaded = components
                 .get(component)
@@ -429,22 +429,23 @@ impl App {
                     "component `{component}` does not export `{interface}`"
                 ))
             })?;
+            let signature = loaded
+                .generation
+                .compiled
+                .export_signature(&resolved, &function)
+                .ok_or_else(|| {
+                    CallError::refused(format!("unknown component export `{resolved}.{function}`"))
+                })?;
             (
                 loaded.generation.compiled.clone(),
                 loaded.name.clone(),
-                resolved,
+                signature,
             )
         };
         let context = context.with_wasi(Self::wasi_for(self, &component_name));
         let call = call_for_invocation(
             &context,
-            Call::new(
-                Caller::Host,
-                component_name.clone(),
-                interface,
-                function,
-                args,
-            ),
+            Call::new(Caller::Host, component_name.clone(), signature, args),
         );
         let invocation = context.invocation_id();
         self.dispatch(
@@ -477,14 +478,21 @@ impl App {
         args: Vals,
     ) -> Result<Vals, CallError> {
         let context = self.ensure_invocation_id(context)?;
-        let (destination, resolved_interface, target, invocation): (_, _, Arc<dyn CallTarget>, _) =
+        let requested_interface = interface.clone();
+        let (destination, signature, target, invocation): (_, _, Arc<dyn CallTarget>, _) =
             match self.resolve_import(&caller, &interface) {
                 Ok(ResolvedImport::Host {
                     interface,
                     provider,
+                    signatures,
                 }) => (
                     Arc::from("host"),
-                    interface,
+                    signatures
+                        .iter()
+                        .find(|signature| signature.function() == function.as_ref())
+                        .cloned()
+                        .or_else(|| self.import_signature(&caller, &requested_interface, &function))
+                        .ok_or_else(|| missing_signature(&interface, &function))?,
                     Arc::new(HostTarget {
                         provider,
                         context: context.clone(),
@@ -504,7 +512,12 @@ impl App {
                     let invocation = context.invocation_id();
                     (
                         name.clone(),
-                        interface,
+                        compiled
+                            .export_signature(&interface, &function)
+                            .or_else(|| {
+                                self.import_signature(&caller, &requested_interface, &function)
+                            })
+                            .ok_or_else(|| missing_signature(&interface, &function))?,
                         Arc::new(ComponentTarget {
                             compiled,
                             imports: Arc::new(self.clone()),
@@ -519,13 +532,7 @@ impl App {
             };
         let call = call_for_invocation(
             &context,
-            Call::new(
-                Caller::Component(caller),
-                destination,
-                resolved_interface,
-                function,
-                args,
-            ),
+            Call::new(Caller::Component(caller), destination, signature, args),
         );
         self.dispatch(target, call, invocation).await
     }
@@ -556,9 +563,12 @@ impl App {
             )));
         }
         let context = self.ensure_invocation_id(context)?;
+        let signature = self
+            .import_signature(&caller, &interface, &function)
+            .ok_or_else(|| missing_signature(&interface, &function))?;
         let call = call_for_invocation(
             &context,
-            Call::new(Caller::Component(caller), "host", interface, function, args),
+            Call::new(Caller::Component(caller), "host", signature, args),
         );
         self.dispatch(Arc::new(EngineTarget { target, context }), call, None)
             .await
@@ -602,22 +612,36 @@ impl App {
         call: Call,
         invocation: Option<InvocationId>,
     ) -> Result<Vals, CallError> {
+        let component = call.callee.clone();
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationStart {
                 invocation,
-                component: call.callee.clone(),
+                component: component.clone(),
             });
         }
         let result = crate::Next::new(self.0.middleware.clone(), target)
-            .run(call.clone())
+            .run(call)
             .await;
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationEnd {
                 invocation,
-                component: call.callee,
+                component,
             });
         }
         result
+    }
+
+    fn import_signature(
+        &self,
+        caller: &str,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<Signature>> {
+        self.lock_components()
+            .get(caller)?
+            .generation
+            .compiled
+            .import_signature(interface, function)
     }
 
     fn check_call_depth(&self, context: &InvocationContext) -> Result<(), CallError> {
@@ -685,9 +709,13 @@ impl App {
             return Err(ResolveError::Missing);
         };
         match provider {
-            LinkedProvider::Host { provider, .. } => Ok(ResolvedImport::Host {
+            LinkedProvider::Host {
+                provider,
+                signatures,
+            } => Ok(ResolvedImport::Host {
                 interface: Arc::from(linked_interface),
                 provider: provider.clone(),
+                signatures: signatures.clone(),
             }),
             LinkedProvider::Component(target) => {
                 let component = components
@@ -739,6 +767,7 @@ enum ResolvedImport {
     Host {
         interface: Arc<str>,
         provider: Arc<dyn Provider>,
+        signatures: Arc<[Arc<Signature>]>,
     },
     Component {
         name: Arc<str>,
@@ -760,6 +789,12 @@ fn resolution_call_error(interface: &str, error: ResolveError) -> CallError {
             CallError::unavailable(format!("component `{component}` was unloaded"))
         }
     }
+}
+
+fn missing_signature(interface: &str, function: &str) -> CallError {
+    CallError::unavailable(format!(
+        "missing function signature `{interface}.{function}`"
+    ))
 }
 
 impl ImportDispatcher for App {
@@ -2175,6 +2210,18 @@ mod tests {
     struct StreamGeneration;
 
     impl CompiledComponent for StreamGeneration {
+        fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+            (interface == "system:settings/config@1.0.0" && function == "read").then(|| {
+                Arc::new(Signature::new(
+                    interface,
+                    function,
+                    false,
+                    [(Arc::from("value"), crate::ValType::String)],
+                    Some(crate::ValType::String),
+                ))
+            })
+        }
+
         fn call(
             &self,
             _imports: Arc<dyn ImportDispatcher>,
@@ -2554,8 +2601,16 @@ mod tests {
         let call = Call::new(
             Caller::Component(Arc::from("source")),
             "destination",
-            "example:streams/probe@0.1.0",
-            "accept",
+            Arc::new(Signature::new(
+                "example:streams/probe@0.1.0",
+                "accept",
+                false,
+                [(
+                    Arc::from("stream"),
+                    crate::ValType::Stream(Some(Box::new(crate::ValType::U8))),
+                )],
+                None,
+            )),
             vec![crate::Val::from(crate::OutputStream::from_bytes(b"routed"))],
         );
 

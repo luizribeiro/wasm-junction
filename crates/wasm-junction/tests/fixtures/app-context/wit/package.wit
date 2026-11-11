@@ -1,7 +1,8 @@
 package example:context@1.0.0;
 
 interface target {
-  attach: func() -> u32;
+  attach: func() -> tuple<u32, u32>;
+  read: func() -> tuple<u32, u32>;
 }
 
 world target-component {

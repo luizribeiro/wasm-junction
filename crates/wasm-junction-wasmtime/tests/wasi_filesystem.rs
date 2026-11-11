@@ -63,6 +63,12 @@ struct ObserveFilesystem {
 
 impl Middleware for ObserveFilesystem {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.function.as_ref() == "[method]descriptor.open-at" {
+            assert_eq!(call.signature().interface(), "wasi:filesystem/types@0.2.12");
+            assert!(call.signature().params().iter().any(|(name, ty)| {
+                name.as_ref() == "path" && *ty == wasm_junction::ValType::String
+            }));
+        }
         if call.interface.as_ref() == "wasi:filesystem/types@0.2.12"
             && matches!(
                 call.function.as_ref(),

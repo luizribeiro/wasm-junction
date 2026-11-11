@@ -5,6 +5,7 @@
     reason = "each integration test uses a different subset of the shared bindings"
 )]
 
+use std::collections::BTreeMap;
 use std::future::IntoFuture;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, Weak};
@@ -12,11 +13,13 @@ use std::task::{Context, Poll, Waker};
 
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    BoxFuture, Call, CallContext, CallError, Caller, EngineError, InputStream, Resource, TypeError,
-    TypedCall, Val, Vals,
+    BoxFuture, Call, CallContext, CallError, Caller, EngineError, InputStream, Resource,
+    ResourceOwnership, Signature, TypeError, TypedCall, Val, ValType, Vals,
 };
-use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
-use wit_parser::{ManglingAndAbi, Resolve};
+use wit_component::{
+    ComponentEncoder, DecodedWasm, StringEncoding, decode, dummy_module, embed_component_metadata,
+};
+use wit_parser::{Handle, ManglingAndAbi, Resolve, Type, TypeDefKind, TypeOwner, WorldItem};
 
 pub mod journal_bindings {
     wasm_junction::bindgen!({ path: "tests/fixtures/app-journal/wit" });
@@ -95,6 +98,201 @@ pub fn component_bytes_from(packages: &[(&str, &str)], world_name: &str) -> Vec<
         .unwrap()
 }
 
+struct SignedComponent {
+    inner: Arc<dyn CompiledComponent>,
+    imports: SignatureMap,
+    exports: SignatureMap,
+}
+
+type SignatureMap = BTreeMap<String, BTreeMap<String, Arc<Signature>>>;
+
+impl CompiledComponent for SignedComponent {
+    fn import_signatures(&self) -> Vec<Arc<Signature>> {
+        self.imports
+            .values()
+            .flat_map(BTreeMap::values)
+            .cloned()
+            .collect()
+    }
+
+    fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+        self.imports.get(interface)?.get(function).cloned()
+    }
+
+    fn export_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+        self.exports.get(interface)?.get(function).cloned()
+    }
+
+    fn call(
+        &self,
+        imports: Arc<dyn ImportDispatcher>,
+        context: InvocationContext,
+        component: Arc<str>,
+        interface: Arc<str>,
+        function: Arc<str>,
+        args: Vals,
+    ) -> BoxFuture<'_, Result<Vals, CallError>> {
+        self.inner
+            .call(imports, context, component, interface, function, args)
+    }
+}
+
+/// Adds decoded component signatures to a handwritten test component.
+pub fn signed_component(
+    bytes: &[u8],
+    inner: Arc<dyn CompiledComponent>,
+) -> Arc<dyn CompiledComponent> {
+    let DecodedWasm::Component(resolve, world) = decode(bytes).unwrap() else {
+        panic!("fixture is not a component");
+    };
+    Arc::new(SignedComponent {
+        imports: collect_signatures(&resolve, resolve.worlds[world].imports.iter()),
+        exports: collect_signatures(&resolve, resolve.worlds[world].exports.iter()),
+        inner,
+    })
+}
+
+fn collect_signatures<'a>(
+    resolve: &Resolve,
+    items: impl Iterator<Item = (&'a wit_parser::WorldKey, &'a WorldItem)>,
+) -> SignatureMap {
+    let mut signatures = SignatureMap::new();
+    for (key, item) in items {
+        let WorldItem::Interface { id, .. } = item else {
+            continue;
+        };
+        let interface = resolve.name_world_key(key);
+        for (name, function) in &resolve.interfaces[*id].functions {
+            let params = function
+                .params
+                .iter()
+                .map(|param| {
+                    (
+                        Arc::from(param.name.as_str()),
+                        fixture_type(resolve, param.ty),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let result = function.result.map(|ty| fixture_type(resolve, ty));
+            signatures.entry(interface.clone()).or_default().insert(
+                name.clone(),
+                Arc::new(Signature::new(
+                    interface.as_str(),
+                    name.as_str(),
+                    function.kind.is_async(),
+                    params,
+                    result,
+                )),
+            );
+        }
+    }
+    signatures
+}
+
+fn fixture_type(resolve: &Resolve, ty: Type) -> ValType {
+    match ty {
+        Type::Bool => ValType::Bool,
+        Type::S8 => ValType::S8,
+        Type::U8 => ValType::U8,
+        Type::S16 => ValType::S16,
+        Type::U16 => ValType::U16,
+        Type::S32 => ValType::S32,
+        Type::U32 => ValType::U32,
+        Type::S64 => ValType::S64,
+        Type::U64 => ValType::U64,
+        Type::F32 => ValType::F32,
+        Type::F64 => ValType::F64,
+        Type::Char => ValType::Char,
+        Type::String => ValType::String,
+        Type::ErrorContext => panic!("unsupported error-context fixture"),
+        Type::Id(id) => fixture_type_kind(resolve, &resolve.types[id].kind),
+    }
+}
+
+fn fixture_type_kind(resolve: &Resolve, kind: &TypeDefKind) -> ValType {
+    match kind {
+        TypeDefKind::Type(ty) => fixture_type(resolve, *ty),
+        TypeDefKind::List(ty) => ValType::List(Box::new(fixture_type(resolve, *ty))),
+        TypeDefKind::Tuple(tuple) => ValType::Tuple(
+            tuple
+                .types
+                .iter()
+                .map(|ty| fixture_type(resolve, *ty))
+                .collect(),
+        ),
+        TypeDefKind::Record(record) => ValType::Record(
+            record
+                .fields
+                .iter()
+                .map(|field| {
+                    (
+                        Arc::from(field.name.as_str()),
+                        fixture_type(resolve, field.ty),
+                    )
+                })
+                .collect(),
+        ),
+        TypeDefKind::Variant(variant) => ValType::Variant(
+            variant
+                .cases
+                .iter()
+                .map(|case| {
+                    (
+                        Arc::from(case.name.as_str()),
+                        case.ty.map(|ty| fixture_type(resolve, ty)),
+                    )
+                })
+                .collect(),
+        ),
+        TypeDefKind::Enum(enum_) => ValType::Enum(
+            enum_
+                .cases
+                .iter()
+                .map(|case| Arc::from(case.name.as_str()))
+                .collect(),
+        ),
+        TypeDefKind::Flags(flags) => ValType::Flags(
+            flags
+                .flags
+                .iter()
+                .map(|flag| Arc::from(flag.name.as_str()))
+                .collect(),
+        ),
+        TypeDefKind::Option(ty) => ValType::Option(Box::new(fixture_type(resolve, *ty))),
+        TypeDefKind::Result(result) => ValType::Result {
+            ok: result.ok.map(|ty| Box::new(fixture_type(resolve, ty))),
+            err: result.err.map(|ty| Box::new(fixture_type(resolve, ty))),
+        },
+        TypeDefKind::Handle(handle) => fixture_resource(resolve, *handle),
+        TypeDefKind::Stream(item) => {
+            ValType::Stream(item.map(|ty| Box::new(fixture_type(resolve, ty))))
+        }
+        TypeDefKind::Future(item) => {
+            ValType::Future(item.map(|ty| Box::new(fixture_type(resolve, ty))))
+        }
+        other => panic!("unsupported {} fixture", other.as_str()),
+    }
+}
+
+fn fixture_resource(resolve: &Resolve, handle: Handle) -> ValType {
+    let (mut id, ownership) = match handle {
+        Handle::Own(id) => (id, ResourceOwnership::Own),
+        Handle::Borrow(id) => (id, ResourceOwnership::Borrow),
+    };
+    while let TypeDefKind::Type(Type::Id(alias)) = &resolve.types[id].kind {
+        id = *alias;
+    }
+    let definition = &resolve.types[id];
+    let TypeOwner::Interface(owner) = definition.owner else {
+        panic!("fixture resource has no interface");
+    };
+    ValType::Resource {
+        interface: Arc::from(resolve.id_of(owner).unwrap()),
+        name: Arc::from(definition.name.as_deref().unwrap()),
+        ownership,
+    }
+}
+
 /// Drives a fixture future that does not depend on an executor.
 pub fn block_on<F: IntoFuture>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future.into_future());
@@ -112,9 +310,14 @@ pub struct FakeEngine;
 impl Engine for FakeEngine {
     fn compile(
         &self,
-        _bytes: Arc<[u8]>,
+        bytes: Arc<[u8]>,
     ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
-        Box::pin(async { Ok(Arc::new(UnusedComponent) as Arc<dyn CompiledComponent>) })
+        Box::pin(async move {
+            Ok(signed_component(
+                &bytes,
+                Arc::new(UnusedComponent) as Arc<dyn CompiledComponent>,
+            ))
+        })
     }
 }
 
@@ -197,7 +400,7 @@ pub struct GenerationEngine(pub Arc<GenerationState>);
 impl Engine for GenerationEngine {
     fn compile(
         &self,
-        _bytes: Arc<[u8]>,
+        bytes: Arc<[u8]>,
     ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
         let version = self.0.compilations.fetch_add(1, Ordering::SeqCst);
         let component = Arc::new(GenerationComponent {
@@ -209,7 +412,12 @@ impl Engine for GenerationEngine {
             .lock()
             .unwrap()
             .push(Arc::downgrade(&component));
-        Box::pin(async move { Ok(component as Arc<dyn CompiledComponent>) })
+        Box::pin(async move {
+            Ok(signed_component(
+                &bytes,
+                component as Arc<dyn CompiledComponent>,
+            ))
+        })
     }
 }
 
@@ -225,7 +433,12 @@ impl Engine for RoutingGenerationEngine {
             .windows(b"example:writer/article".len())
             .any(|window| window == b"example:writer/article")
         {
-            return Box::pin(async { Ok(Arc::new(WriterComponent) as Arc<dyn CompiledComponent>) });
+            return Box::pin(async move {
+                Ok(signed_component(
+                    &bytes,
+                    Arc::new(WriterComponent) as Arc<dyn CompiledComponent>,
+                ))
+            });
         }
         let version = self.0.compilations.fetch_add(1, Ordering::SeqCst);
         let component = Arc::new(GenerationComponent {
@@ -237,7 +450,12 @@ impl Engine for RoutingGenerationEngine {
             .lock()
             .unwrap()
             .push(Arc::downgrade(&component));
-        Box::pin(async move { Ok(component as Arc<dyn CompiledComponent>) })
+        Box::pin(async move {
+            Ok(signed_component(
+                &bytes,
+                component as Arc<dyn CompiledComponent>,
+            ))
+        })
     }
 }
 
@@ -266,7 +484,7 @@ pub struct GatedCompileEngine(pub Arc<CompileState>);
 impl Engine for GatedCompileEngine {
     fn compile(
         &self,
-        _bytes: Arc<[u8]>,
+        bytes: Arc<[u8]>,
     ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
         let replacement = self.0.compilations.fetch_add(1, Ordering::SeqCst) > 0;
         let gate = self.0.gate.clone();
@@ -274,10 +492,13 @@ impl Engine for GatedCompileEngine {
             if replacement {
                 gate.enter();
             }
-            Ok(Arc::new(GenerationComponent {
-                value: if replacement { "new" } else { "old" },
-                gate: None,
-            }) as Arc<dyn CompiledComponent>)
+            Ok(signed_component(
+                &bytes,
+                Arc::new(GenerationComponent {
+                    value: if replacement { "new" } else { "old" },
+                    gate: None,
+                }) as Arc<dyn CompiledComponent>,
+            ))
         })
     }
 }
@@ -300,14 +521,17 @@ impl Default for ConcurrentCompileEngine {
 impl Engine for ConcurrentCompileEngine {
     fn compile(
         &self,
-        _bytes: Arc<[u8]>,
+        bytes: Arc<[u8]>,
     ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
         let replacement = self.compilations.fetch_add(1, Ordering::SeqCst) > 0;
         Box::pin(async move {
             if replacement {
                 self.replacements.wait();
             }
-            Ok(Arc::new(UnusedComponent) as Arc<dyn CompiledComponent>)
+            Ok(signed_component(
+                &bytes,
+                Arc::new(UnusedComponent) as Arc<dyn CompiledComponent>,
+            ))
         })
     }
 }
@@ -515,7 +739,7 @@ fn context_values(context: &InvocationContext) -> Result<Vals, CallError> {
         .extensions()
         .get::<MiddlewareMarker>()
         .map_or(0, |marker| marker.0);
-    Ok(vec![Val::U32(marker.0), Val::U32(added)])
+    Ok(vec![Val::Tuple(vec![Val::U32(marker.0), Val::U32(added)])])
 }
 
 async fn settings_route(
@@ -757,8 +981,13 @@ pub fn read_call(name: &str) -> Call {
     Call::new(
         Caller::Component(Arc::from("summarizer")),
         "notebook",
-        NOTES,
-        "read",
+        Arc::new(wasm_junction::Signature::new(
+            NOTES,
+            "read",
+            false,
+            [(Arc::from("name"), wasm_junction::ValType::String)],
+            Some(wasm_junction::ValType::String),
+        )),
         vec![name.into()],
     )
 }

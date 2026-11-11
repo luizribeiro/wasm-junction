@@ -10,7 +10,7 @@ use std::time::Duration;
 use support::{
     CompileState, ConcurrentCompileEngine, FailingEngine, FakeEngine, GatedCompileEngine,
     GenerationEngine, GenerationState, RoutingGenerationEngine, block_on, component_bytes,
-    component_bytes_from,
+    component_bytes_from, signed_component,
 };
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
@@ -38,14 +38,24 @@ impl Engine for RelinkDuringCallEngine {
             .windows(b"example:writer/article".len())
             .any(|window| window == b"example:writer/article")
         {
-            return Box::pin(async { Ok(Arc::new(DoubleWriter) as Arc<dyn CompiledComponent>) });
+            return Box::pin(async move {
+                Ok(signed_component(
+                    &bytes,
+                    Arc::new(DoubleWriter) as Arc<dyn CompiledComponent>,
+                ))
+            });
         }
         let value = if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
             "old"
         } else {
             "new"
         };
-        Box::pin(async move { Ok(Arc::new(FixedTranslator(value)) as Arc<dyn CompiledComponent>) })
+        Box::pin(async move {
+            Ok(signed_component(
+                &bytes,
+                Arc::new(FixedTranslator(value)) as Arc<dyn CompiledComponent>,
+            ))
+        })
     }
 }
 
@@ -80,7 +90,10 @@ impl CompiledComponent for DoubleWriter {
                     args,
                 )
                 .await?;
-            Ok(vec![Val::Tuple(vec![first[0].clone(), second[0].clone()])])
+            let (Val::String(first), Val::String(second)) = (&first[0], &second[0]) else {
+                return Err(CallError::trap("translator returned a non-string value"));
+            };
+            Ok(vec![Val::from(format!("{first},{second}"))])
         })
     }
 }
@@ -351,10 +364,7 @@ fn later_import_in_an_in_flight_call_observes_component_relink() {
     writer.relink_component(&google).unwrap();
     release.release();
 
-    assert_eq!(
-        in_flight.join().unwrap(),
-        [Val::Tuple(vec![Val::from("old"), Val::from("new")])]
-    );
+    assert_eq!(in_flight.join().unwrap(), [Val::from("old,new")]);
 }
 
 #[test]

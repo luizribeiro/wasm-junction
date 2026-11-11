@@ -1,7 +1,7 @@
 use std::fmt::{self, Display};
 use std::sync::Arc;
 
-use crate::{Extensions, InvocationId, TypeError, Val, Vals};
+use crate::{Extensions, InvocationId, Signature, TypeError, Val, Vals};
 
 /// The origin of an invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +37,7 @@ pub struct Call {
     pub interface: Arc<str>,
     /// The WIT function name.
     pub function: Arc<str>,
+    signature: Arc<Signature>,
     /// The function arguments in declaration order.
     #[cfg_attr(
         feature = "wasi",
@@ -60,19 +61,27 @@ impl Call {
     pub fn new(
         caller: Caller,
         callee: impl Into<Arc<str>>,
-        interface: impl Into<Arc<str>>,
-        function: impl Into<Arc<str>>,
+        signature: Arc<Signature>,
         args: Vals,
     ) -> Self {
+        let interface = signature.shared_interface();
+        let function = signature.shared_function();
         Self {
             invocation: InvocationId::__UNASSIGNED,
             caller,
             callee: callee.into(),
-            interface: interface.into(),
-            function: function.into(),
+            interface,
+            function,
+            signature,
             args,
             extensions: Extensions::default(),
         }
+    }
+
+    /// Returns this function's shared WIT signature.
+    #[must_use]
+    pub fn signature(&self) -> &Signature {
+        &self.signature
     }
 
     /// Returns the invocation this call is made from or creates.

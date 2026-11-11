@@ -18,10 +18,17 @@ struct Journal;
 const SUMMARIES: &str = "example:journal/summaries@0.1.0";
 const PLUGIN_WIT: &str = r"
     package example:journal@0.1.0;
-    interface notes { read: func(name: string) -> string; }
+    interface notes {
+      record note { title: string, body: option<string> }
+      enum access-error { missing, denied }
+      read: func(name: string) -> result<note, access-error>;
+      search: async func(query: string, limit: u32) -> list<note>;
+      clear: func();
+    }
     interface summaries {
-      summarize: func(note: string) -> string;
-      search: async func(query: string, limit: u32) -> list<string>;
+      use notes.{note, access-error};
+      summarize: func(name: string) -> result<note, access-error>;
+      search: async func(query: string, limit: u32) -> list<note>;
       clear: func();
     }
     world plugin { import notes; export summaries; }
@@ -92,8 +99,7 @@ fn typed_views_round_trip_arguments_and_results() {
     let call = Call::new(
         Caller::Host,
         "journal",
-        notes::INTERFACE,
-        "search",
+        Arc::new(notes::Search::signature()),
         notes::Search {
             query: "rust".into(),
             limit: 2,
@@ -211,7 +217,10 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
 
     let error = support::block_on(component.call(SUMMARIES, "unknown", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
-    assert!(error.to_string().contains("unknown function `unknown`"));
+    assert_eq!(
+        error.to_string(),
+        "unknown component export `example:journal/summaries@0.1.0.unknown`"
+    );
 }
 
 #[cfg(target_arch = "wasm32")]

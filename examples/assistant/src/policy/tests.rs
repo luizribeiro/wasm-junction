@@ -1,16 +1,35 @@
 use std::fs;
 use std::io::Cursor;
+use std::sync::Arc;
 use tokio::sync::mpsc;
-use wasm_junction::{Call, CallErrorKind, Caller, Val};
+use wasm_junction::{Call, CallErrorKind, Caller, Signature, Val, ValType};
 
 use super::event::value_text;
 use super::{Event, Policy, PolicyMiddleware, Verdict, Why};
 use crate::console::Console;
 use crate::test_support::SharedOutput;
 
+fn test_call(
+    origin: Caller,
+    destination: impl Into<Arc<str>>,
+    interface: &str,
+    function: &str,
+    args: Vec<Val>,
+) -> Call {
+    let params = (0..args.len())
+        .map(|index| (Arc::from(format!("arg-{index}")), ValType::String))
+        .collect::<Vec<_>>();
+    Call::new(
+        origin,
+        destination,
+        Arc::new(Signature::new(interface, function, false, params, None)),
+        args,
+    )
+}
+
 #[test]
 fn builds_generic_events_with_fixed_structured_text() {
-    let call = Call::new(
+    let call = test_call(
         Caller::Component("agent".into()),
         "notes-tools",
         "example:assistant/notes-tools@0.1.0",
@@ -40,7 +59,7 @@ fn builds_filesystem_events_with_resolved_paths() {
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(base.join("notes/private")).unwrap();
     fs::write(base.join("notes/private/diary.md"), "private").unwrap();
-    let call = Call::new(
+    let call = test_call(
         Caller::Component("notes-tools".into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
@@ -450,7 +469,7 @@ async fn traces_a_denied_unknown_call_by_name() {
     let console = Console::new(Cursor::new(Vec::<u8>::new()), output.clone());
     let middleware =
         PolicyMiddleware::new(load_policy(&[]), console, "model.example".into(), false);
-    let call = Call::new(
+    let call = test_call(
         Caller::Component("agent".into()),
         "unknown",
         "example:unknown/interface@1.0.0",
@@ -915,7 +934,7 @@ fn environment_call(caller: &str) -> Event {
 }
 
 fn environment_call_for(caller: &str) -> Call {
-    Call::new(
+    test_call(
         Caller::Component(caller.into()),
         "wasi:cli/environment@0.3.0",
         "wasi:cli/environment@0.3.0",
@@ -1030,7 +1049,7 @@ fn filesystem_event(caller: &str, function: &str, arguments: Vec<Val>) -> Event 
 }
 
 fn filesystem_call_for(caller: &str, function: &str, arguments: Vec<Val>) -> Call {
-    Call::new(
+    test_call(
         Caller::Component(caller.into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
@@ -1176,7 +1195,7 @@ fn filesystem_call_with_directory(
     open_flags: &[&str],
     descriptor_flags: &[&str],
 ) -> Call {
-    Call::new(
+    test_call(
         Caller::Component(caller.into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
@@ -1202,7 +1221,7 @@ fn http_call(caller: &str, host: &str) -> Call {
 }
 
 fn http_call_to(caller: &str, host: &str, path: &str) -> Call {
-    Call::new(
+    test_call(
         Caller::Component(caller.into()),
         "wasi:http/client@0.3.0",
         "wasi:http/client@0.3.0",

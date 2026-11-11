@@ -185,10 +185,15 @@ struct UndeclaredEngineImport;
 impl Engine for UndeclaredEngineImport {
     fn compile(
         &self,
-        _bytes: Arc<[u8]>,
+        bytes: Arc<[u8]>,
     ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
     {
-        Box::pin(async { Ok(Arc::new(ImportsWithoutDeclaring) as Arc<dyn CompiledComponent>) })
+        Box::pin(async move {
+            Ok(support::signed_component(
+                &bytes,
+                Arc::new(ImportsWithoutDeclaring) as Arc<dyn CompiledComponent>,
+            ))
+        })
     }
 }
 
@@ -268,9 +273,13 @@ impl Middleware for AttachInvocationData {
 struct ContextProvider;
 
 impl context_bindings::target::Host for ContextProvider {
-    fn attach(&self, cx: &CallContext) -> Result<u32, CallError> {
+    fn attach(&self, cx: &CallContext) -> Result<(u32, u32), CallError> {
         let marker = cx.extensions().get::<MiddlewareMarker>().unwrap();
-        Ok(marker.0)
+        Ok((marker.0, marker.0))
+    }
+
+    fn read(&self, _cx: &CallContext) -> Result<(u32, u32), CallError> {
+        Ok((0, 0))
     }
 }
 
@@ -924,7 +933,7 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
         Vec::new(),
     ))
     .unwrap();
-    assert_eq!(attached, [Val::U32(42), Val::U32(7)]);
+    assert_eq!(attached, [Val::Tuple(vec![Val::U32(42), Val::U32(7)])]);
 
     let sibling = block_on(ImportDispatcher::call(
         &app,
@@ -935,7 +944,7 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
         Vec::new(),
     ))
     .unwrap();
-    assert_eq!(sibling, [Val::U32(42), Val::U32(0)]);
+    assert_eq!(sibling, [Val::Tuple(vec![Val::U32(42), Val::U32(0)])]);
     assert!(context.extensions().get::<MiddlewareMarker>().is_none());
 }
 
@@ -964,7 +973,7 @@ fn middleware_data_reaches_provider_context() {
         Vec::new(),
     ))
     .unwrap();
-    assert_eq!(values, [Val::U32(7)]);
+    assert_eq!(values, [Val::Tuple(vec![Val::U32(7), Val::U32(7)])]);
 }
 
 #[test]
