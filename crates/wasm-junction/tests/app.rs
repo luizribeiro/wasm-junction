@@ -15,10 +15,10 @@ use support::{
 use wasm_junction::__engine::{
     CompiledComponent, Engine, ImportDispatcher, ImportTarget, InvocationContext,
 };
+use wasm_junction::__private::provided;
 use wasm_junction::{
-    App, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component, Event,
-    InterfaceHandle, IssueKind, LifecycleError, Loaded, LookupError, Middleware, Next,
-    OutputStream, Resource, Val, Vals,
+    App, Call, CallContext, CallError, CallErrorKind, Caller, Component, Event, InterfaceHandle,
+    LifecycleError, Loaded, LookupError, Middleware, Next, OutputStream, Resource, Val, Vals,
 };
 
 const CLOCK: &str = "example:journal/clock@0.1.0";
@@ -53,19 +53,6 @@ const WRITER_WIT: &str = r"
         export article;
     }
 ";
-const CYCLE_WIT: &str = r"
-    package example:cycle@1.0.0;
-    interface first-api { ping: func(); }
-    world first-component {
-        import second-api;
-        export first-api;
-    }
-    interface second-api { ping: func(); }
-    world second-component {
-        import first-api;
-        export second-api;
-    }
-";
 const CONTEXT_WIT: &str = include_str!("fixtures/app-context/wit/package.wit");
 const RESOURCE_EXPORT_WIT: &str = r"
     package example:resources@1.0.0;
@@ -85,6 +72,15 @@ const NOTES_PROVIDER_WIT: &str = r"
     interface notes { read: func(name: string) -> string; }
     world provider { export notes; }
 ";
+const CYCLE_WIT: &str = r"
+    package example:cycle@1.0.0;
+    interface first-api { run: func(); }
+    interface second-api { run: func(); }
+    world first { import second-api; export first-api; }
+    world second { import first-api; export second-api; }
+";
+const FIRST_API: &str = "example:cycle/first-api@1.0.0";
+const SECOND_API: &str = "example:cycle/second-api@1.0.0";
 
 fn component(_name: &str) -> Component {
     Component::from_bytes(component_bytes(PLUGIN_WIT, "plugin")).unwrap()
@@ -103,10 +99,6 @@ fn writer_component(_name: &str) -> Component {
         "example:writer/writer@1.0.0",
     ))
     .unwrap()
-}
-
-fn cyclic_component(world: &str, _name: &str) -> Component {
-    Component::from_bytes(component_bytes(CYCLE_WIT, world)).unwrap()
 }
 
 #[derive(Clone)]
@@ -134,6 +126,18 @@ impl Summaries {
 struct Trace(Arc<Mutex<Vec<Call>>>);
 
 struct EventTrace(Arc<Mutex<Vec<Event>>>);
+
+struct TemporaryCycleHost;
+
+impl wasm_junction::__private::Provider for TemporaryCycleHost {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        _call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
 
 struct PauseLinkedCall {
     first: Arc<AtomicBool>,
@@ -589,7 +593,11 @@ fn relink_component_refuses_a_target_without_matching_exports() {
         wit_component(TRANSLATOR_WIT, "service", "translator"),
     ))
     .unwrap();
-    let writer = block_on(app.load("writer", writer_component("writer"))).unwrap();
+    let writer = block_on(
+        app.load("writer", writer_component("writer"))
+            .link_component(&translator),
+    )
+    .unwrap();
     let notes = block_on(app.load(
         "notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
@@ -778,6 +786,37 @@ fn loaded_component_exports_satisfy_compatible_imports() {
 }
 
 #[test]
+fn relinking_closes_a_component_cycle_with_depth_and_caller_tracking() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(Trace(calls.clone()))
+        .max_call_depth(3)
+        .build()
+        .unwrap();
+    let first = block_on(
+        app.load("first", wit_component(CYCLE_WIT, "first", "first"))
+            .link(provided(SECOND_API, TemporaryCycleHost)),
+    )
+    .unwrap();
+    let second = block_on(
+        app.load("second", wit_component(CYCLE_WIT, "second", "second"))
+            .link_component(&first),
+    )
+    .unwrap();
+    first.relink_component(&second).unwrap();
+
+    let error = block_on(first.call(FIRST_API, "run", Vec::new())).unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Refused);
+    assert_eq!(error.to_string(), "maximum call depth of 3 exceeded");
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls[0].caller, Caller::Host);
+    assert_eq!(calls[1].caller, Caller::Component(Arc::from("first")));
+    assert_eq!(calls[2].caller, Caller::Component(Arc::from("second")));
+}
+
+#[test]
 fn component_imports_route_through_middleware() {
     let trace = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
@@ -930,12 +969,16 @@ fn explicit_link_selects_one_component_provider() {
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
-    block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
-    block_on(app.load("writer", writer_component("writer"))).unwrap();
+    let deepl =
+        block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
+    block_on(
+        app.load("writer", writer_component("writer"))
+            .link_component(&deepl),
+    )
+    .unwrap();
     app.link("writer", "example:translate/translator@0.1.0", "deepl")
         .unwrap();
     block_on(app.load("google", wit_component(TRANSLATOR_WIT, "service", "google"))).unwrap();
-    assert!(app.check().is_empty());
     block_on(app.call(
         "writer",
         "example:writer/article@1.0.0",
@@ -944,58 +987,6 @@ fn explicit_link_selects_one_component_provider() {
     ))
     .unwrap();
     assert_eq!(trace.lock().unwrap()[1].callee.as_ref(), "deepl");
-}
-
-#[test]
-fn load_refuses_to_make_an_existing_import_ambiguous() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
-    block_on(app.load("writer", writer_component("writer"))).unwrap();
-
-    let error = block_on(app.load("google", wit_component(TRANSLATOR_WIT, "service", "google")))
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "operation would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
-    );
-    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
-        panic!("expected ambiguous load refusal");
-    };
-    assert_eq!(issues.len(), 1);
-    assert_eq!(issues[0].component, "writer");
-    assert_eq!(issues[0].interface, "example:translate/translator@0.1.0");
-    assert_eq!(
-        issues[0].to_string(),
-        "component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
-    );
-}
-
-#[test]
-fn cyclic_components_load_in_any_order_and_stop_at_the_depth_limit() {
-    let trace = Arc::new(Mutex::new(Vec::new()));
-    let app = App::builder()
-        .engine(FakeEngine)
-        .middleware(Trace(trace.clone()))
-        .max_call_depth(3)
-        .build()
-        .unwrap();
-    let first = cyclic_component("first-component", "first");
-    let second = cyclic_component("second-component", "second");
-    block_on(app.load_all([("second", second), ("first", first)])).unwrap();
-    assert!(app.check().is_empty());
-    let error = block_on(app.call("first", "example:cycle/first-api@1.0.0", "ping", Vec::new()))
-        .unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Refused);
-    assert_eq!(error.to_string(), "maximum call depth of 3 exceeded");
-    let calls = trace.lock().unwrap();
-    assert_eq!(calls.len(), 4);
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|call| matches!(call.caller, Caller::Component(_)))
-            .count(),
-        3
-    );
 }
 
 #[test]
@@ -1014,54 +1005,6 @@ fn load_all_inserts_nothing_when_validation_fails() {
     ))
     .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Unavailable);
-}
-
-#[test]
-fn load_all_refuses_batch_providers_that_ambiguate_an_existing_import() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
-    block_on(app.load("writer", writer_component("writer"))).unwrap();
-
-    let google = wit_component(TRANSLATOR_WIT, "service", "google");
-    let local = wit_component(TRANSLATOR_WIT, "service", "local");
-    let error = block_on(app.load_all([("google", google), ("local", local)])).unwrap_err();
-    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
-        panic!("expected ambiguous load refusal");
-    };
-    let IssueKind::Ambiguous { candidates } = &issues[0].kind else {
-        panic!("expected candidate list");
-    };
-    assert_eq!(issues[0].component, "writer");
-    assert_eq!(
-        candidates,
-        &[
-            Candidate::Component("deepl".into()),
-            Candidate::Component("google".into()),
-            Candidate::Component("local".into()),
-        ]
-    );
-}
-
-#[test]
-fn load_all_refuses_batch_providers_that_ambiguate_a_batch_import() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    let deepl = wit_component(TRANSLATOR_WIT, "service", "deepl");
-    let google = wit_component(TRANSLATOR_WIT, "service", "google");
-
-    let error = block_on(app.load_all([
-        ("deepl", deepl),
-        ("google", google),
-        ("writer", writer_component("writer")),
-    ]))
-    .unwrap_err();
-    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
-        panic!("expected ambiguous load refusal");
-    };
-    let IssueKind::Ambiguous { candidates } = &issues[0].kind else {
-        panic!("expected candidate list");
-    };
-    assert_eq!(issues[0].component, "writer");
-    assert_eq!(candidates.len(), 2);
 }
 
 #[test]
@@ -1286,25 +1229,6 @@ fn component_link_calls_run_middleware() {
                 Arc::from("host")
             ),
         ]
-    );
-}
-
-#[test]
-fn component_link_precedes_an_implicit_guest_provider() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    let guest = wit_component(NOTES_PROVIDER_WIT, "provider", "guest-notes");
-    block_on(app.load("guest-notes", guest)).unwrap();
-    block_on(
-        app.load("tools", component("tools"))
-            .link(journal_bindings::notes::provider(Notebook::new("linked")))
-            .link(journal_bindings::clock::provider(UnusedHost)),
-    )
-    .unwrap();
-
-    let tools = app.get::<Summaries>("tools").unwrap();
-    assert_eq!(
-        block_on(tools.summarize("today")).unwrap(),
-        [Val::from("linked:today:1")]
     );
 }
 

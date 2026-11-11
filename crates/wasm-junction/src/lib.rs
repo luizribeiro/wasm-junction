@@ -17,6 +17,28 @@
 //! ```compile_fail,E0599
 //! let _ = wasm_junction::BuildError::UnsupportedEngineProvider;
 //! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! app.check();
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use wasm_junction::Candidate;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use wasm_junction::IssueKind;
+//! ```
+//!
+//! ```compile_fail,E0432
+//! use wasm_junction::ResolutionIssue;
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let _ = wasm_junction::LifecycleError::WouldMakeAmbiguous;
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -109,8 +131,8 @@ pub mod __engine {
 pub mod wasi;
 
 pub use app::{
-    App, AppBuilder, BuildError, Candidate, InterfaceHandle, IssueKind, LifecycleError, Load,
-    Loaded, LookupError, Reload, ResolutionIssue, Unload,
+    App, AppBuilder, BuildError, InterfaceHandle, LifecycleError, Load, Loaded, LookupError,
+    Reload, Unload,
 };
 pub use call::{Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};

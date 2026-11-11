@@ -90,17 +90,11 @@ struct PendingComponent {
 }
 
 #[derive(Clone)]
-struct ProspectiveComponent {
+struct LinkedImports {
     imports: Vec<String>,
-    exports: Vec<String>,
     links: HashMap<String, String>,
     component_links: HashMap<String, ComponentLink>,
     provider_links: LinkTable,
-}
-
-struct ResolutionProblems {
-    missing: Vec<String>,
-    ambiguous: Vec<ResolutionIssue>,
 }
 
 struct LinksMut<'a> {
@@ -154,18 +148,6 @@ impl LoadedComponent {
 
     fn exports_interface(&self, interface: &str) -> bool {
         self.export_name(interface).is_some()
-    }
-}
-
-impl PendingComponent {
-    fn prospective(&self) -> ProspectiveComponent {
-        ProspectiveComponent {
-            imports: self.imports.clone(),
-            exports: self.exports.clone(),
-            links: HashMap::new(),
-            component_links: HashMap::new(),
-            provider_links: LinkTable::default(),
-        }
     }
 }
 
@@ -266,8 +248,6 @@ impl App {
     /// - [`LifecycleError::LinkConflict`] when multiple links serve one import.
     /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
     /// - [`LifecycleError::UnsupportedLink`] when the selected engine cannot serve a link.
-    /// - [`LifecycleError::WouldMakeAmbiguous`] when the component adds a second provider for an
-    ///   existing import.
     /// - [`LifecycleError::Compile`] when the engine cannot compile the component.
     pub fn load(&self, name: impl Into<String>, component: Component) -> Load<'_> {
         Load {
@@ -307,7 +287,6 @@ impl App {
         self.check_load(
             &name,
             &imports,
-            &exports,
             &provider_links,
             &targets,
             &self.lock_components(),
@@ -319,14 +298,8 @@ impl App {
             .await
             .map_err(LifecycleError::Compile)?;
         let mut components = self.lock_components();
-        let component_links = self.check_load(
-            &name,
-            &imports,
-            &exports,
-            &provider_links,
-            &targets,
-            &components,
-        )?;
+        let component_links =
+            self.check_load(&name, &imports, &provider_links, &targets, &components)?;
         lock_or_recover(&self.0.unloaded).remove(&name);
         let event = Event::Load {
             component: Arc::from(name.clone()),
@@ -359,18 +332,14 @@ impl App {
     }
 
     /// Compiles and loads a set of components as one atomic operation.
-    /// Imports may resolve to any component in the set, regardless of iteration order.
     ///
     /// # Errors
     ///
     /// No component is loaded when this method returns an error.
     ///
     /// - [`LifecycleError::DuplicateName`] when a name is repeated in the batch or already loaded.
-    /// - [`LifecycleError::MissingImports`] when an import has no provider after considering the
-    ///   complete batch.
+    /// - [`LifecycleError::MissingImports`] when a component has an import.
     /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
-    /// - [`LifecycleError::WouldMakeAmbiguous`] when the batch adds multiple providers for an
-    ///   import.
     /// - [`LifecycleError::Compile`] when the engine cannot compile a component.
     pub async fn load_all<N>(
         &self,
@@ -451,21 +420,17 @@ impl App {
                 return Err(LifecycleError::DuplicateName(component.name.clone()));
             }
         }
-        let mut prospective = prospective_components(loaded);
-        let mut required = HashSet::new();
-        for component in pending {
-            required.insert(component.name.clone());
-            prospective.insert(component.name.clone(), component.prospective());
-        }
-        let problems = Self::resolve_prospective(&prospective, &required);
-        load_resolution_result(problems.missing, problems.ambiguous)
+        let missing = pending
+            .iter()
+            .flat_map(|component| component.imports.iter().cloned())
+            .collect();
+        missing_imports_result(missing)
     }
 
     fn check_load(
         &self,
         name: &str,
         imports: &[String],
-        exports: &[String],
         provider_links: &LinkTable,
         targets: &[Loaded],
         components: &BTreeMap<String, LoadedComponent>,
@@ -486,20 +451,7 @@ impl App {
             targets,
             components,
         )?;
-        let mut prospective = prospective_components(components);
-        prospective.insert(
-            name.to_owned(),
-            ProspectiveComponent {
-                imports: imports.to_vec(),
-                exports: exports.to_vec(),
-                links: HashMap::new(),
-                component_links: component_links.clone(),
-                provider_links: provider_links.clone(),
-            },
-        );
-        let required = HashSet::from([name.to_owned()]);
-        let problems = Self::resolve_prospective(&prospective, &required);
-        load_resolution_result(problems.missing, problems.ambiguous)?;
+        validate_linked_imports(imports, &HashMap::new(), &component_links, provider_links)?;
         Ok(component_links)
     }
 
@@ -546,46 +498,6 @@ impl App {
             }
         }
         Ok(claimed.additions)
-    }
-
-    fn resolve_prospective(
-        components: &BTreeMap<String, ProspectiveComponent>,
-        required: &HashSet<String>,
-    ) -> ResolutionProblems {
-        let mut missing = Vec::new();
-        let mut ambiguous = Vec::new();
-        for (consumer, component) in components {
-            for import in &component.imports {
-                let linked = component.provider_links.serves(import).is_some();
-                let component_link = component
-                    .component_links
-                    .iter()
-                    .find(|(linked, _)| interfaces_compatible(import, linked));
-                let candidates = if linked {
-                    vec![Candidate::Host]
-                } else if let Some((_, target)) = component_link {
-                    vec![Candidate::Component(target.name.to_string())]
-                } else {
-                    prospective_candidates(components, consumer, import)
-                };
-                match candidates.len() {
-                    0 if required.contains(consumer) => missing.push(import.clone()),
-                    0 | 1 => {}
-                    _ => ambiguous.push(ResolutionIssue::ambiguous(
-                        consumer.clone(),
-                        import.clone(),
-                        candidates,
-                    )),
-                }
-            }
-        }
-        missing.sort();
-        missing.dedup();
-        ambiguous.sort_by(|left, right| {
-            (&left.component, &left.interface).cmp(&(&right.component, &right.interface))
-        });
-        ambiguous.dedup();
-        ResolutionProblems { missing, ambiguous }
     }
 
     /// Returns a generated handle for one component interface.
@@ -688,8 +600,7 @@ impl App {
             .collect::<Vec<_>>();
         let replacement = linked_providers(vec![provided], &*self.0.engine, &imports)?;
         let interfaces = sorted_link_interfaces(replacement.providers.keys().copied());
-        let mut prospective = prospective_components(&components);
-        let next = prospective.get_mut(name).ok_or(LifecycleError::Unloaded)?;
+        let mut next = linked_imports_from(component);
         apply_replacement(
             links_mut(
                 &mut next.links,
@@ -698,8 +609,12 @@ impl App {
             ),
             LinkReplacement::Provider(&replacement),
         );
-        let problems = Self::resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
-        load_resolution_result(problems.missing, problems.ambiguous)?;
+        validate_linked_imports(
+            &next.imports,
+            &next.links,
+            &next.component_links,
+            &next.provider_links,
+        )?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         apply_replacement(
             links_mut(
@@ -753,8 +668,7 @@ impl App {
             });
         }
         let interfaces = sorted_link_interfaces(replacement.keys().map(String::as_str));
-        let mut prospective = prospective_components(&components);
-        let next = prospective.get_mut(name).ok_or(LifecycleError::Unloaded)?;
+        let mut next = linked_imports_from(component);
         apply_replacement(
             links_mut(
                 &mut next.links,
@@ -763,8 +677,12 @@ impl App {
             ),
             LinkReplacement::Component(&replacement),
         );
-        let problems = Self::resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
-        load_resolution_result(problems.missing, problems.ambiguous)?;
+        validate_linked_imports(
+            &next.imports,
+            &next.links,
+            &next.component_links,
+            &next.provider_links,
+        )?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         apply_replacement(
             links_mut(
@@ -780,51 +698,6 @@ impl App {
             interfaces,
         });
         Ok(())
-    }
-
-    /// Returns every loaded component import with missing or ambiguous providers.
-    #[must_use]
-    pub fn check(&self) -> Vec<ResolutionIssue> {
-        let imports = self
-            .lock_components()
-            .iter()
-            .flat_map(|(name, component)| {
-                component
-                    .generation
-                    .imports
-                    .iter()
-                    .map(|interface| (name.clone(), interface.clone()))
-            })
-            .collect::<Vec<_>>();
-        let mut issues = imports
-            .into_iter()
-            .filter_map(|(component, interface)| {
-                #[cfg(feature = "wasi")]
-                let linked = self.engine_link_provides(&component, &interface);
-                #[cfg(not(feature = "wasi"))]
-                let linked = false;
-                if linked {
-                    return None;
-                }
-                match self.resolve_import(&component, &interface) {
-                    Ok(_) => None,
-                    Err(ResolveError::Missing) => {
-                        Some(ResolutionIssue::missing(component, interface.to_string()))
-                    }
-                    Err(ResolveError::Ambiguous { candidates }) => Some(
-                        ResolutionIssue::ambiguous(component, interface.to_string(), candidates),
-                    ),
-                    Err(
-                        ResolveError::MissingLinkedExport { .. }
-                        | ResolveError::ComponentUnloaded(_),
-                    ) => Some(ResolutionIssue::missing(component, interface.to_string())),
-                }
-            })
-            .collect::<Vec<_>>();
-        issues.sort_by(|left, right| {
-            (&left.component, &left.interface).cmp(&(&right.component, &right.interface))
-        });
-        issues
     }
 
     /// Calls an exported function through the application dispatcher.
@@ -1174,41 +1047,7 @@ impl App {
                 compiled: component.generation.compiled.clone(),
             });
         }
-        let component_candidates = components
-            .values()
-            .filter(|component| component.name.as_ref() != caller)
-            .filter_map(|component| {
-                Some(ResolvedImport::Component {
-                    name: component.name.clone(),
-                    interface: component.export_name(requested)?,
-                    compiled: component.generation.compiled.clone(),
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut matches = component_candidates;
-        match matches.len() {
-            0 => {
-                let unloaded = lock_or_recover(&self.0.unloaded);
-                let mut exporters = unloaded.iter().filter(|(name, exports)| {
-                    name.as_str() != caller
-                        && exports
-                            .iter()
-                            .any(|export| interfaces_compatible(requested, export))
-                });
-                let Some((name, _)) = exporters.next() else {
-                    return Err(ResolveError::Missing);
-                };
-                if exporters.next().is_some() {
-                    Err(ResolveError::Missing)
-                } else {
-                    Err(ResolveError::ComponentUnloaded(name.clone()))
-                }
-            }
-            1 => Ok(matches.remove(0)),
-            _ => Err(ResolveError::Ambiguous {
-                candidates: matches.iter().map(ResolvedImport::candidate).collect(),
-            }),
-        }
+        Err(ResolveError::Missing)
     }
 
     fn lock_components(&self) -> MutexGuard<'_, BTreeMap<String, LoadedComponent>> {
@@ -1229,9 +1068,6 @@ impl App {
 
 enum ResolveError {
     Missing,
-    Ambiguous {
-        candidates: Vec<Candidate>,
-    },
     MissingLinkedExport {
         component: String,
         interface: String,
@@ -1254,10 +1090,6 @@ enum ResolvedImport {
 fn resolution_call_error(interface: &str, error: ResolveError) -> CallError {
     match error {
         ResolveError::Missing => CallError::unavailable(format!("no provider for `{interface}`")),
-        ResolveError::Ambiguous { candidates } => CallError::refused(format!(
-            "more than one provider for `{interface}`: {}",
-            display_candidates(&candidates)
-        )),
         ResolveError::MissingLinkedExport {
             component,
             interface,
@@ -1266,15 +1098,6 @@ fn resolution_call_error(interface: &str, error: ResolveError) -> CallError {
         )),
         ResolveError::ComponentUnloaded(component) => {
             CallError::unavailable(format!("component `{component}` was unloaded"))
-        }
-    }
-}
-
-impl ResolvedImport {
-    fn candidate(&self) -> Candidate {
-        match self {
-            Self::Host { .. } => Candidate::Host,
-            Self::Component { name, .. } => Candidate::Component(name.to_string()),
         }
     }
 }
@@ -1617,10 +1440,7 @@ pub struct Load<'a> {
 }
 
 impl Load<'_> {
-    /// Links a provider to this component.
-    ///
-    /// A linked host provider currently takes precedence over an implicit guest provider for the
-    /// same interface.
+    /// Links a host provider to compatible imports of this component.
     pub fn link(mut self, provided: impl Into<Provided>) -> Self {
         self.links.push(provided.into());
         self
@@ -1941,11 +1761,6 @@ pub enum LifecycleError {
         /// The stable name of the provider the engine cannot serve.
         provider: &'static str,
     },
-    /// The operation would leave one or more component imports ambiguous.
-    WouldMakeAmbiguous {
-        /// Imports whose resolution would be ambiguous.
-        issues: Vec<ResolutionIssue>,
-    },
     /// A reload or unload would remove exports used by components or live handles.
     InUse {
         /// The component that could not be removed.
@@ -1993,15 +1808,6 @@ impl Display for LifecycleError {
                     "selected engine cannot serve linked provider `{provider}`"
                 )
             }
-            Self::WouldMakeAmbiguous { issues } => write!(
-                formatter,
-                "operation would make imports ambiguous: {}",
-                issues
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
             Self::InUse {
                 component,
                 dependents,
@@ -2030,7 +1836,6 @@ impl Error for LifecycleError {
             | Self::MissingImports(_)
             | Self::LinkConflict { .. }
             | Self::UnsupportedLink { .. }
-            | Self::WouldMakeAmbiguous { .. }
             | Self::InUse { .. } => None,
         }
     }
@@ -2087,90 +1892,6 @@ impl Display for LookupError {
 }
 
 impl Error for LookupError {}
-
-/// A provider considered while resolving a component import.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Candidate {
-    /// A provider registered by the host application.
-    Host,
-    /// A loaded component with the given application name.
-    Component(String),
-}
-
-/// The reason a component import cannot resolve uniquely.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum IssueKind {
-    /// No provider exports a compatible interface.
-    Missing,
-    /// More than one provider exports a compatible interface.
-    Ambiguous {
-        /// Providers that could receive the import.
-        candidates: Vec<Candidate>,
-    },
-}
-
-/// One component import that cannot resolve uniquely.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolutionIssue {
-    /// The component containing the import.
-    pub component: String,
-    /// The imported interface.
-    pub interface: String,
-    /// The import's resolution failure.
-    pub kind: IssueKind,
-}
-
-impl ResolutionIssue {
-    fn missing(component: String, interface: String) -> Self {
-        Self {
-            component,
-            interface,
-            kind: IssueKind::Missing,
-        }
-    }
-
-    fn ambiguous(component: String, interface: String, mut candidates: Vec<Candidate>) -> Self {
-        candidates.sort();
-        Self {
-            component,
-            interface,
-            kind: IssueKind::Ambiguous { candidates },
-        }
-    }
-}
-
-impl Display for ResolutionIssue {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.kind {
-            IssueKind::Missing => write!(
-                formatter,
-                "component `{}` has no provider for `{}`",
-                self.component, self.interface
-            ),
-            IssueKind::Ambiguous { candidates } => write!(
-                formatter,
-                "component `{}` import `{}` is ambiguous: {}",
-                self.component,
-                self.interface,
-                display_candidates(candidates)
-            ),
-        }
-    }
-}
-
-fn display_candidates(candidates: &[Candidate]) -> String {
-    candidates
-        .iter()
-        .map(|candidate| match candidate {
-            Candidate::Host => String::from("`host`"),
-            Candidate::Component(name) => format!("`{name}`"),
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
 
 /// Incrementally configures an [`App`].
 #[derive(Default)]
@@ -2351,47 +2072,57 @@ fn interfaces_compatible(requested: &str, provided: &str) -> bool {
         }
 }
 
-fn resolution_candidates_excluding(
+fn linked_imports(
     components: &BTreeMap<String, LoadedComponent>,
-    requested: &str,
-    excluded: Option<&str>,
-) -> Vec<Candidate> {
+) -> BTreeMap<String, LinkedImports> {
     components
-        .values()
-        .filter(|component| excluded.is_none_or(|name| component.name.as_ref() != name))
-        .filter(|component| component.exports_interface(requested))
-        .map(|component| Candidate::Component(component.name.to_string()))
+        .iter()
+        .map(|(name, component)| (name.clone(), linked_imports_from(component)))
         .collect()
 }
 
-fn prospective_components(
-    components: &BTreeMap<String, LoadedComponent>,
-) -> BTreeMap<String, ProspectiveComponent> {
-    components
+fn linked_imports_from(component: &LoadedComponent) -> LinkedImports {
+    LinkedImports {
+        imports: component
+            .generation
+            .imports
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        links: component.links.clone(),
+        component_links: component.component_links.clone(),
+        provider_links: component.provider_links.clone(),
+    }
+}
+
+fn validate_linked_imports(
+    imports: &[String],
+    links: &HashMap<String, String>,
+    component_links: &HashMap<String, ComponentLink>,
+    provider_links: &LinkTable,
+) -> Result<(), LifecycleError> {
+    let missing = imports
         .iter()
-        .map(|(name, component)| {
-            (
-                name.clone(),
-                ProspectiveComponent {
-                    imports: component
-                        .generation
-                        .imports
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect(),
-                    exports: component
-                        .generation
-                        .exports
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect(),
-                    links: component.links.clone(),
-                    component_links: component.component_links.clone(),
-                    provider_links: component.provider_links.clone(),
-                },
-            )
+        .filter(|import| {
+            provider_links.serves(import).is_none()
+                && !links
+                    .keys()
+                    .any(|linked| interfaces_compatible(import, linked))
+                && !component_links_serve(component_links, import)
         })
-        .collect()
+        .cloned()
+        .collect();
+    missing_imports_result(missing)
+}
+
+fn missing_imports_result(mut missing: Vec<String>) -> Result<(), LifecycleError> {
+    missing.sort();
+    missing.dedup();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(LifecycleError::MissingImports(missing))
+    }
 }
 
 fn component_links_serve(links: &HashMap<String, ComponentLink>, requested: &str) -> bool {
@@ -2433,53 +2164,6 @@ fn sorted_link_interfaces<'a>(interfaces: impl Iterator<Item = &'a str>) -> Vec<
     interfaces.sort();
     interfaces
 }
-fn prospective_candidates(
-    components: &BTreeMap<String, ProspectiveComponent>,
-    consumer: &str,
-    requested: &str,
-) -> Vec<Candidate> {
-    if components
-        .get(consumer)
-        .is_some_and(|component| component.provider_links.serves(requested).is_some())
-    {
-        return vec![Candidate::Host];
-    }
-    if let Some(target) = components.get(consumer).and_then(|component| {
-        component
-            .component_links
-            .iter()
-            .find(|(linked, _)| interfaces_compatible(requested, linked))
-            .map(|(_, target)| target)
-    }) {
-        return vec![Candidate::Component(target.name.to_string())];
-    }
-    if let Some(provider) = components
-        .get(consumer)
-        .and_then(|component| component.links.get(requested))
-    {
-        return components
-            .get(provider)
-            .filter(|component| {
-                component
-                    .exports
-                    .iter()
-                    .any(|export| interfaces_compatible(requested, export))
-            })
-            .map_or_else(Vec::new, |_| vec![Candidate::Component(provider.clone())]);
-    }
-    components
-        .iter()
-        .filter(|(name, _)| name.as_str() != consumer)
-        .filter(|(_, component)| {
-            component
-                .exports
-                .iter()
-                .any(|export| interfaces_compatible(requested, export))
-        })
-        .map(|(name, _)| Candidate::Component(name.clone()))
-        .collect()
-}
-
 #[derive(Clone)]
 enum LinkedProvider {
     Host(Arc<dyn Provider>),
@@ -2594,24 +2278,6 @@ fn register_link(
     Ok(())
 }
 
-fn load_resolution_result(
-    mut missing: Vec<String>,
-    mut issues: Vec<ResolutionIssue>,
-) -> Result<(), LifecycleError> {
-    missing.sort();
-    missing.dedup();
-    issues.sort_by(|left, right| {
-        (&left.component, &left.interface).cmp(&(&right.component, &right.interface))
-    });
-    issues.dedup();
-    if !missing.is_empty() {
-        Err(LifecycleError::MissingImports(missing))
-    } else if !issues.is_empty() {
-        Err(LifecycleError::WouldMakeAmbiguous { issues })
-    } else {
-        Ok(())
-    }
-}
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -2728,37 +2394,6 @@ mod tests {
         let app = App::builder().engine(ExplicitEngine).build().unwrap();
         let handle = Handle::new(app, Arc::from("greeter"), "example:greet/greeter@1.0.0");
         assert!(format!("{handle:?}").contains("greeter"));
-    }
-
-    #[test]
-    #[cfg(feature = "wasi")]
-    fn engine_provider_link_satisfies_resolution_check() {
-        const INTERFACE: &str = "system:settings/config@1.0.0";
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
-        lock_or_recover(&app.0.components).insert(
-            "guest".into(),
-            LoadedComponent {
-                name: Arc::from("guest"),
-                identity: Arc::new(()),
-                generation: Arc::new(Generation {
-                    imports: vec![Arc::from(INTERFACE)],
-                    exports: Vec::new(),
-                    compiled: Arc::new(StreamGeneration),
-                }),
-                links: HashMap::new(),
-                component_links: HashMap::new(),
-                provider_links: LinkTable {
-                    providers: HashMap::from([(
-                        INTERFACE,
-                        LinkedProvider::Engine {
-                            provider: "settings",
-                        },
-                    )]),
-                },
-            },
-        );
-
-        assert!(app.check().is_empty());
     }
 
     #[test]
@@ -2973,53 +2608,6 @@ mod tests {
             assert!(!interfaces_compatible(left, right));
             assert!(!interfaces_compatible(right, left));
         }
-    }
-
-    #[test]
-    fn resolution_issue_display_names_candidates() {
-        let issue = ResolutionIssue {
-            component: "writer".into(),
-            interface: "example:translate/translator@0.1.0".into(),
-            kind: IssueKind::Ambiguous {
-                candidates: vec![
-                    Candidate::Component("deepl".into()),
-                    Candidate::Component("google".into()),
-                ],
-            },
-        };
-        assert_eq!(
-            issue.to_string(),
-            "component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
-        );
-    }
-
-    #[test]
-    fn ambiguous_load_display_separates_resolution_issues() {
-        let issue = |component: &str| ResolutionIssue {
-            component: component.into(),
-            interface: "example:translate/translator@0.1.0".into(),
-            kind: IssueKind::Ambiguous {
-                candidates: vec![
-                    Candidate::Component("deepl".into()),
-                    Candidate::Component("google".into()),
-                ],
-            },
-        };
-        let writer = issue("writer");
-        assert_eq!(
-            LifecycleError::WouldMakeAmbiguous {
-                issues: vec![writer.clone()]
-            }
-            .to_string(),
-            "operation would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
-        );
-        assert_eq!(
-            LifecycleError::WouldMakeAmbiguous {
-                issues: vec![writer, issue("reviewer")]
-            }
-            .to_string(),
-            "operation would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`; component `reviewer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
-        );
     }
 
     #[test]

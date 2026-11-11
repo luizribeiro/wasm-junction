@@ -204,14 +204,6 @@ const MARKER_WIT: &str = r"
     interface marker { mark: func(); }
     world service { export marker; }
 ";
-const CYCLE_WIT: &str = r"
-    package example:cycle@1.0.0;
-    interface first-api { ping: func(); }
-    world first-component { import second-api; export first-api; }
-    interface second-api { ping: func(); }
-    world second-component { import first-api; export second-api; }
-";
-
 fn component() -> Component {
     Component::from_bytes(component_bytes(TRANSLATOR_WIT, "service")).unwrap()
 }
@@ -225,28 +217,6 @@ fn writer() -> Component {
         "example:writer/writer@1.0.0",
     ))
     .unwrap()
-}
-
-struct Translator(wasm_junction::__private::Handle);
-
-impl InterfaceHandle for Translator {
-    const INTERFACE: &'static str = "example:translate/translator@0.1.0";
-
-    fn from_app(app: App, component: Arc<str>) -> Self {
-        Self(wasm_junction::__private::Handle::new(
-            app,
-            component,
-            Self::INTERFACE,
-        ))
-    }
-}
-
-impl Translator {
-    async fn translate(&self, text: &str) -> Result<Vals, CallError> {
-        self.0
-            .call(Self::INTERFACE, "translate", vec![Val::from(text)])
-            .await
-    }
 }
 
 #[test]
@@ -479,52 +449,6 @@ fn reload_builder_links_an_import_added_by_the_replacement() {
 }
 
 #[test]
-fn compatible_reload_updates_linked_implicit_and_host_callers() {
-    let state = Arc::new(GenerationState::default());
-    let app = App::builder()
-        .engine(RoutingGenerationEngine(state))
-        .build()
-        .unwrap();
-    block_on(app.load(
-        "translator",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
-    ))
-    .unwrap();
-    block_on(app.load("linked-writer", writer())).unwrap();
-    block_on(app.load("implicit-writer", writer())).unwrap();
-    app.link(
-        "linked-writer",
-        "example:translate/translator@0.1.0",
-        "translator",
-    )
-    .unwrap();
-    let handle = app.get::<Translator>("translator").unwrap();
-
-    block_on(app.reload(
-        "translator",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_REPLACEMENT_WIT, "service")).unwrap(),
-    ))
-    .unwrap();
-
-    for writer in ["linked-writer", "implicit-writer"] {
-        assert_eq!(
-            block_on(app.call(
-                writer,
-                "example:writer/article@1.0.0",
-                "write",
-                vec![Val::from("hello")],
-            ))
-            .unwrap(),
-            [Val::from("new")]
-        );
-    }
-    assert_eq!(
-        block_on(handle.translate("hello")).unwrap(),
-        [Val::from("new")]
-    );
-}
-
-#[test]
 fn reload_refuses_unsatisfied_replacement_imports() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let service = block_on(app.load(
@@ -563,80 +487,6 @@ fn reload_checks_imports_and_preserves_compatible_links() {
         .unwrap(),
         [Val::from("translated: hello")]
     );
-}
-
-#[test]
-fn reload_refuses_to_make_an_existing_import_ambiguous() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(
-        "translator",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
-    ))
-    .unwrap();
-    block_on(app.load("writer", writer())).unwrap();
-    block_on(app.load(
-        "candidate",
-        Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-    ))
-    .unwrap();
-
-    let error = block_on(app.reload(
-        "candidate",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
-    ))
-    .unwrap_err();
-    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
-        panic!("expected an ambiguity");
-    };
-    assert_eq!(issues[0].component, "writer");
-}
-
-#[test]
-fn breaking_reload_names_component_dependents_and_force_is_clear() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(
-        "translator",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
-    ))
-    .unwrap();
-    block_on(app.load("linked-writer", writer())).unwrap();
-    block_on(app.load("resolved-writer", writer())).unwrap();
-    app.link(
-        "linked-writer",
-        "example:translate/translator@0.1.0",
-        "translator",
-    )
-    .unwrap();
-
-    let replacement = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
-    let error = block_on(app.reload("translator", replacement())).unwrap_err();
-    let unload_error = block_on(app.unload("translator")).unwrap_err();
-    assert_eq!(error, unload_error);
-    assert_eq!(
-        error.to_string(),
-        "component `translator` is in use; dependents: linked-writer links `example:translate/translator@0.1.0`, resolved-writer imports `example:translate/translator@0.1.0`"
-    );
-    let LifecycleError::InUse { dependents, .. } = &error else {
-        panic!("expected a breaking reload");
-    };
-    assert!(dependents.iter().any(|item| item.contains("linked-writer")));
-    assert!(
-        dependents
-            .iter()
-            .any(|item| item.contains("resolved-writer"))
-    );
-
-    block_on(app.reload_force("translator", replacement())).unwrap();
-    let error = block_on(app.call(
-        "linked-writer",
-        "example:writer/article@1.0.0",
-        "write",
-        vec![Val::from("hello")],
-    ))
-    .unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Unavailable);
-    assert!(error.to_string().contains("translator"));
-    assert!(error.to_string().contains("no longer exports"));
 }
 
 #[test]
@@ -740,85 +590,6 @@ fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
 }
 
 #[test]
-fn forced_unload_names_the_provider_for_linked_and_implicit_imports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(
-        "translator",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
-    ))
-    .unwrap();
-    block_on(app.load("linked-writer", writer())).unwrap();
-    block_on(app.load("implicit-writer", writer())).unwrap();
-    app.link(
-        "linked-writer",
-        "example:translate/translator@0.1.0",
-        "translator",
-    )
-    .unwrap();
-
-    let error = block_on(app.unload("translator")).unwrap_err();
-    assert!(error.to_string().contains("linked-writer"));
-    assert!(error.to_string().contains("implicit-writer"));
-    block_on(app.unload_force("translator")).unwrap();
-    let issues = app.check();
-    assert_eq!(issues.len(), 2);
-    assert_eq!(issues[0].component, "implicit-writer");
-    assert_eq!(
-        issues[0].to_string(),
-        "component `implicit-writer` has no provider for `example:translate/translator@0.1.0`"
-    );
-    for writer in ["linked-writer", "implicit-writer"] {
-        let error = block_on(app.call(
-            writer,
-            "example:writer/article@1.0.0",
-            "write",
-            vec![Val::from("hello")],
-        ))
-        .unwrap_err();
-        assert_eq!(error.kind(), CallErrorKind::Unavailable);
-        assert!(error.to_string().contains("translator"));
-        assert!(error.to_string().contains("was unloaded"));
-    }
-}
-
-#[test]
-fn reload_all_swaps_interdependent_components_or_changes_nothing() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    for name in ["first", "second"] {
-        block_on(app.load(
-            name,
-            Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-        ))
-        .unwrap();
-    }
-    let cyclic = |world| Component::from_bytes(component_bytes(CYCLE_WIT, world)).unwrap();
-    block_on(app.reload_all([
-        ("first", cyclic("first-component")),
-        ("second", cyclic("second-component")),
-    ]))
-    .unwrap();
-    assert!(app.check().is_empty());
-
-    let error = block_on(app.reload_all([
-        (
-            "missing",
-            Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-        ),
-        (
-            "first",
-            Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
-        ),
-    ]))
-    .unwrap_err();
-    assert_eq!(
-        error,
-        LifecycleError::UnknownComponent("missing".to_owned())
-    );
-    assert_eq!(error.to_string(), "component `missing` is not loaded");
-    assert!(app.check().is_empty());
-}
-
-#[test]
 fn reload_all_rejects_duplicate_targets() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     block_on(app.load("greeter", component())).unwrap();
@@ -872,21 +643,6 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
         assert!(app.has::<BatchExport<false>>(name));
         assert!(!app.has::<BatchExport<true>>(name));
     }
-}
-
-#[test]
-fn reload_all_allows_a_consumer_and_provider_to_drop_their_dependency() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(
-        "translator",
-        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
-    ))
-    .unwrap();
-    block_on(app.load("writer", writer())).unwrap();
-    let marker = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
-
-    block_on(app.reload_all([("translator", marker()), ("writer", marker())])).unwrap();
-    assert!(app.check().is_empty());
 }
 
 #[test]

@@ -2,10 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    App, Candidate, ClaimedLinks, ComponentLink, Generation, LifecycleError, LinkTable,
-    LoadedComponent, ProspectiveComponent, interfaces_compatible, linked_providers,
-    lock_or_recover, prospective_components, resolution_candidates_excluding,
-    sorted_resource_exports,
+    App, ClaimedLinks, ComponentLink, Generation, LifecycleError, LinkTable, LinkedImports,
+    LoadedComponent, interfaces_compatible, linked_imports, linked_providers, lock_or_recover,
+    sorted_resource_exports, validate_linked_imports,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -77,8 +76,8 @@ impl App {
         }
         if !force {
             let handles = lock_or_recover(&self.0.handle_counts);
-            let prospective = prospective_components(&components);
-            let dependents = breaking_dependents(&components, &prospective, &handles, name, &[]);
+            let links = linked_imports(&components);
+            let dependents = breaking_dependents(&components, &links, &handles, name, &[]);
             if !dependents.is_empty() {
                 return Err(LifecycleError::InUse {
                     component: name.to_owned(),
@@ -110,7 +109,6 @@ impl App {
     /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
     /// - [`LifecycleError::MissingImports`] when a replacement import has no provider.
     /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
-    /// - [`LifecycleError::WouldMakeAmbiguous`] when the replacement makes an import ambiguous.
     /// - [`LifecycleError::InUse`] when another component or live handle still uses an export the
     ///   replacement would remove.
     /// - [`LifecycleError::Compile`] when the engine cannot compile the replacement.
@@ -133,7 +131,6 @@ impl App {
     /// - [`LifecycleError::MissingImports`] when a replacement import has no provider after
     ///   considering the complete batch.
     /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
-    /// - [`LifecycleError::WouldMakeAmbiguous`] when the replacements make an import ambiguous.
     /// - [`LifecycleError::InUse`] when another component or live handle still uses an export a
     ///   replacement would remove.
     /// - [`LifecycleError::Compile`] when the engine cannot compile a replacement.
@@ -163,7 +160,6 @@ impl App {
     /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
     /// - [`LifecycleError::MissingImports`] when a replacement import has no provider.
     /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
-    /// - [`LifecycleError::WouldMakeAmbiguous`] when the replacement makes an import ambiguous.
     /// - [`LifecycleError::Compile`] when the engine cannot compile the replacement.
     pub async fn reload_force(
         &self,
@@ -268,7 +264,7 @@ impl App {
         components: &std::collections::BTreeMap<String, LoadedComponent>,
     ) -> Result<(), LifecycleError> {
         let handles = lock_or_recover(&self.0.handle_counts);
-        let mut prospective = prospective_components(components);
+        let mut links_by_component = linked_imports(components);
         for replacement in pending {
             let loaded = components.get(&replacement.name).ok_or_else(|| {
                 replacement.identity.as_ref().map_or_else(
@@ -283,7 +279,7 @@ impl App {
             {
                 return Err(LifecycleError::Unloaded);
             }
-            let next = prospective
+            let next = links_by_component
                 .get_mut(&replacement.name)
                 .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
             let links = self.reload_links(replacement, loaded, components)?;
@@ -291,13 +287,12 @@ impl App {
             next.provider_links = links.providers;
             next.component_links = links.components;
             next.imports.clone_from(&replacement.imports);
-            next.exports.clone_from(&replacement.exports);
         }
         if !force {
             for replacement in pending {
                 let dependents = breaking_dependents(
                     components,
-                    &prospective,
+                    &links_by_component,
                     &handles,
                     &replacement.name,
                     &replacement.exports,
@@ -310,18 +305,16 @@ impl App {
                 }
             }
         }
-        let required = pending
-            .iter()
-            .map(|replacement| replacement.name.clone())
-            .collect();
-        let problems = Self::resolve_prospective(&prospective, &required);
-        if !problems.missing.is_empty() {
-            return Err(LifecycleError::MissingImports(problems.missing));
-        }
-        if !problems.ambiguous.is_empty() {
-            return Err(LifecycleError::WouldMakeAmbiguous {
-                issues: problems.ambiguous,
-            });
+        for replacement in pending {
+            let links = links_by_component
+                .get(&replacement.name)
+                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+            validate_linked_imports(
+                &links.imports,
+                &links.links,
+                &links.component_links,
+                &links.provider_links,
+            )?;
         }
         Ok(())
     }
@@ -386,7 +379,7 @@ fn pending_reload(name: String, component: Component) -> Result<PendingReload, L
 
 fn breaking_dependents(
     components: &std::collections::BTreeMap<String, LoadedComponent>,
-    consumers: &std::collections::BTreeMap<String, ProspectiveComponent>,
+    consumers: &std::collections::BTreeMap<String, LinkedImports>,
     handles: &HashMap<(String, &'static str), usize>,
     name: &str,
     exports: &[String],
@@ -415,24 +408,6 @@ fn breaking_dependents(
                     .any(|export| interfaces_compatible(interface, export))
             {
                 dependents.push(consumer.clone());
-            }
-        }
-        for interface in &component.imports {
-            if component.links.contains_key(interface)
-                || component
-                    .component_links
-                    .keys()
-                    .any(|linked| interfaces_compatible(interface, linked))
-            {
-                continue;
-            }
-            let candidates = resolution_candidates_excluding(components, interface, Some(consumer));
-            if candidates == [Candidate::Component(name.to_owned())]
-                && !exports
-                    .iter()
-                    .any(|export| interfaces_compatible(interface, export))
-            {
-                dependents.push(format!("{consumer} imports `{interface}`"));
             }
         }
     }
