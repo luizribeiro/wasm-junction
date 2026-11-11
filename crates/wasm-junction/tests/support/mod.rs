@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 
+use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    BoxFuture, Call, CallContext, CallError, Caller, CompiledComponent, Engine, EngineError,
-    ImportDispatcher, InputStream, InvocationContext, Provider, Resource, TypeError, TypedCall,
-    Val, Vals,
+    BoxFuture, Call, CallContext, CallError, Caller, EngineError, InputStream, Provider, Resource,
+    TypeError, TypedCall, Val, Vals,
 };
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
 use wit_parser::{ManglingAndAbi, Resolve};

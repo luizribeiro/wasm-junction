@@ -9,10 +9,11 @@ use support::{
     CONTEXT_TARGET, ContextMarker, FailingEngine, FakeEngine, MiddlewareMarker, NOTES, Read,
     UnusedProvider, block_on, component_bytes, component_bytes_from,
 };
+use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component,
-    GetError, ImportDispatcher, InterfaceHandle, InvocationContext, IssueKind, LoadError,
-    Middleware, Next, OutputStream, Provided, Provider, Resource, TypedCall, Val, Vals,
+    GetError, InterfaceHandle, IssueKind, LoadError, Middleware, Next, OutputStream, Provided,
+    Provider, Resource, TypedCall, Val, Vals,
 };
 
 const CLOCK: &str = "example:journal/clock@0.1.0";

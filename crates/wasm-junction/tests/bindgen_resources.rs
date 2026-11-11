@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
+use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, Call, CallContext, CallError, CallErrorKind, Component, ImportDispatcher, InputStream,
-    InvocationContext, Middleware, Next, OutputStream, Provided, Resource, TypedCall, Val, Vals,
+    App, Call, CallContext, CallError, CallErrorKind, Component, InputStream, Middleware, Next,
+    OutputStream, Provided, Resource, TypedCall, Val, Vals,
 };
 
 wasm_junction::bindgen!({ path: "tests/fixtures/resources/wit" });

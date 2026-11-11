@@ -7,9 +7,10 @@ use std::sync::Arc;
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
 use support::component_bytes_from;
 use support::{NOTES, block_on};
+use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CompiledComponent, Component, ConfigureError,
-    Engine, EngineError, ImportDispatcher, LoadError, Provided, Provider, Vals, WasiSettings,
+    App, BoxFuture, Call, CallContext, CallError, Component, ConfigureError, EngineError,
+    LoadError, Provided, Provider, Vals, WasiSettings,
 };
 
 struct UnusedProvider;
