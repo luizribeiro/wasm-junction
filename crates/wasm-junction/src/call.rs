@@ -108,6 +108,16 @@ impl Call {
         self.signature.function()
     }
 
+    /// Reroutes this call to the function described by `signature`.
+    ///
+    /// The caller, callee, and arguments are preserved. Replace the arguments separately when the
+    /// target function has a different parameter shape.
+    pub fn reroute(&mut self, signature: Arc<Signature>) {
+        self.interface = signature.interface_arc();
+        self.function = signature.function_arc();
+        self.signature = signature;
+    }
+
     pub(crate) fn shared_signature(&self) -> Arc<Signature> {
         self.signature.clone()
     }

@@ -37,6 +37,25 @@ fn routing_accessors_use_the_shared_signature() {
 }
 
 #[test]
+fn rerouting_replaces_the_function_signature() {
+    let mut call = read_call("daily");
+    let signature = std::sync::Arc::new(wasm_junction::Signature::new(
+        NOTES,
+        "delete",
+        false,
+        [(std::sync::Arc::from("name"), wasm_junction::ValType::String)],
+        None,
+    ));
+
+    call.reroute(signature.clone());
+
+    assert_eq!(call.function(), "delete");
+    assert!(std::ptr::eq(call.signature(), signature.as_ref()));
+    assert_eq!(call.callee(), "notebook");
+    assert_eq!(call.args, [Val::from("daily")]);
+}
+
+#[test]
 fn type_errors_become_boundary_traps() {
     let trap = CallError::from(TypeError::new("wrong argument shape"));
     assert_eq!(trap.kind(), CallErrorKind::Trap);

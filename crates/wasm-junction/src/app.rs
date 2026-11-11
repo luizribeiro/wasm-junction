@@ -2336,20 +2336,15 @@ mod tests {
     }
 
     impl Middleware for RerouteCall {
-        async fn call(&self, call: Call, next: crate::Next) -> Result<Vals, CallError> {
-            next.run(Call::new(
-                call.caller,
-                call.callee,
-                Arc::new(Signature::new(
-                    "example:routing/target@1.0.0",
-                    "rerouted",
-                    false,
-                    [],
-                    Some(crate::ValType::U32),
-                )),
-                call.args,
-            ))
-            .await
+        async fn call(&self, mut call: Call, next: crate::Next) -> Result<Vals, CallError> {
+            call.reroute(Arc::new(Signature::new(
+                "example:routing/target@1.0.0",
+                "rerouted",
+                false,
+                [],
+                Some(crate::ValType::U32),
+            )));
+            next.run(call).await
         }
     }
 
