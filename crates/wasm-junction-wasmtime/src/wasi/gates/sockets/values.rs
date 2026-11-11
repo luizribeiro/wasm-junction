@@ -161,29 +161,31 @@ impl TryFrom<WasiVal> for IpAddress {
     }
 }
 
-impl ToVal for Ipv4SocketAddress {
-    fn to_val(self) -> Val {
+impl From<Ipv4SocketAddress> for WasiVal {
+    fn from(socket: Ipv4SocketAddress) -> Self {
         let address = Val::Tuple(
             [
-                self.address.0,
-                self.address.1,
-                self.address.2,
-                self.address.3,
+                socket.address.0,
+                socket.address.1,
+                socket.address.2,
+                socket.address.3,
             ]
             .into_iter()
             .map(Val::U8)
             .collect(),
         );
-        Val::Record(vec![
-            ("port".to_owned(), self.port.to_val()),
+        Self(Val::Record(vec![
+            ("port".to_owned(), socket.port.to_val()),
             ("address".to_owned(), address),
-        ])
+        ]))
     }
 }
 
-impl FromVal for Ipv4SocketAddress {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for Ipv4SocketAddress {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("ipv4-socket-address"));
         };
         let [(_, port), (_, address)] =
@@ -202,35 +204,37 @@ impl FromVal for Ipv4SocketAddress {
     }
 }
 
-impl ToVal for Ipv6SocketAddress {
-    fn to_val(self) -> Val {
+impl From<Ipv6SocketAddress> for WasiVal {
+    fn from(socket: Ipv6SocketAddress) -> Self {
         let address = Val::Tuple(
             [
-                self.address.0,
-                self.address.1,
-                self.address.2,
-                self.address.3,
-                self.address.4,
-                self.address.5,
-                self.address.6,
-                self.address.7,
+                socket.address.0,
+                socket.address.1,
+                socket.address.2,
+                socket.address.3,
+                socket.address.4,
+                socket.address.5,
+                socket.address.6,
+                socket.address.7,
             ]
             .into_iter()
             .map(Val::U16)
             .collect(),
         );
-        Val::Record(vec![
-            ("port".to_owned(), self.port.to_val()),
-            ("flow-info".to_owned(), self.flow_info.to_val()),
+        Self(Val::Record(vec![
+            ("port".to_owned(), socket.port.to_val()),
+            ("flow-info".to_owned(), socket.flow_info.to_val()),
             ("address".to_owned(), address),
-            ("scope-id".to_owned(), self.scope_id.to_val()),
-        ])
+            ("scope-id".to_owned(), socket.scope_id.to_val()),
+        ]))
     }
 }
 
-impl FromVal for Ipv6SocketAddress {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for Ipv6SocketAddress {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("ipv6-socket-address"));
         };
         let [(_, port), (_, flow_info), (_, address), (_, scope_id)] =
@@ -251,22 +255,24 @@ impl FromVal for Ipv6SocketAddress {
     }
 }
 
-impl ToVal for IpSocketAddress {
-    fn to_val(self) -> Val {
-        let (case, value) = match self {
-            Self::Ipv4(value) => ("ipv4", value.to_val()),
-            Self::Ipv6(value) => ("ipv6", value.to_val()),
+impl From<IpSocketAddress> for WasiVal {
+    fn from(address: IpSocketAddress) -> Self {
+        let (case, value) = match address {
+            IpSocketAddress::Ipv4(value) => ("ipv4", value.to_val()),
+            IpSocketAddress::Ipv6(value) => ("ipv6", value.to_val()),
         };
-        Val::Variant {
+        Self(Val::Variant {
             case: case.to_owned(),
             value: Some(Box::new(value)),
-        }
+        })
     }
 }
 
-impl FromVal for IpSocketAddress {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for IpSocketAddress {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Variant {
                 case,
                 value: Some(value),
