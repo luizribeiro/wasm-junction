@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::fmt;
 use std::future::{Future, poll_fn};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,6 +56,15 @@ extern "C" {
 #[derive(Clone, Default)]
 pub struct JcoEngine {
     instantiations: Rc<Cell<u64>>,
+}
+
+impl fmt::Debug for JcoEngine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("JcoEngine")
+            .field("instantiations", &self.instantiations())
+            .finish_non_exhaustive()
+    }
 }
 
 impl JcoEngine {
@@ -722,6 +732,12 @@ mod tests {
     use crate::types::{FunctionType, ValueType};
 
     const HOST: &str = "example:test/host@1.0.0";
+
+    #[test]
+    fn debug_reports_instantiations() {
+        let engine = JcoEngine::new();
+        assert!(format!("{engine:?}").contains("instantiations: 0"));
+    }
 
     #[derive(Default)]
     struct CountingDispatcher(Cell<usize>);
