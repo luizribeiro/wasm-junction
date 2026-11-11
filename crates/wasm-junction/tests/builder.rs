@@ -201,12 +201,33 @@ fn wasi_provider_conflicts_with_an_app_provider() {
     feature = "wasmtime",
     not(target_family = "wasm")
 ))]
+fn http_client_component() -> Component {
+    let bytes = component_bytes_from(
+        &[
+            ("http.wit", "package wasi:http@0.2.12; interface types {}"),
+            (
+                "fixture.wit",
+                "package test:client@1.0.0; world plugin { import wasi:http/types@0.2.12; }",
+            ),
+        ],
+        "test:client/plugin@1.0.0",
+    );
+    Component::from_bytes(bytes).unwrap()
+}
+
+#[cfg(all(
+    feature = "wasi-http",
+    feature = "wasmtime",
+    not(target_family = "wasm")
+))]
 #[test]
 fn outgoing_http_provider_is_supported_by_wasmtime() {
-    App::builder()
-        .provide(wasm_junction::wasi::http::provider())
-        .build()
-        .unwrap();
+    let app = App::builder().build().unwrap();
+    block_on(
+        app.load("http-client", http_client_component())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
 }
 
 #[cfg(all(
@@ -216,10 +237,12 @@ fn outgoing_http_provider_is_supported_by_wasmtime() {
 ))]
 #[test]
 fn outgoing_http_provider_accepts_wasi_settings() {
-    let app = App::builder()
-        .provide(wasm_junction::wasi::http::provider())
-        .build()
-        .unwrap();
+    let app = App::builder().build().unwrap();
+    block_on(
+        app.load("http-client", http_client_component())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
 
     app.configure_wasi("http-client", WasiSettings::new().network(true))
         .unwrap();
@@ -241,12 +264,13 @@ fn wasi_preview_three_import_is_missing_with_the_provider() {
         ],
         "test:client/plugin@1.0.0",
     );
-    let app = App::builder()
-        .provide(wasm_junction::wasi::provider())
-        .build()
-        .unwrap();
+    let app = App::builder().build().unwrap();
 
-    let error = block_on(app.load("client", Component::from_bytes(bytes).unwrap())).unwrap_err();
+    let error = block_on(
+        app.load("client", Component::from_bytes(bytes).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap_err();
     let LifecycleError::MissingImports(missing) = error else {
         panic!("expected missing imports")
     };
@@ -286,13 +310,19 @@ fn filesystem_and_sockets_load_with_the_wasi_provider() {
         ],
         "test:client/plugin@1.0.0",
     );
-    let app = App::builder()
-        .provide(wasm_junction::wasi::provider())
-        .build()
-        .unwrap();
+    let app = App::builder().build().unwrap();
+    let provider = wasm_junction::wasi::provider();
 
-    block_on(app.load("filesystem", Component::from_bytes(filesystem).unwrap())).unwrap();
-    block_on(app.load("client", Component::from_bytes(bytes).unwrap())).unwrap();
+    block_on(
+        app.load("filesystem", Component::from_bytes(filesystem).unwrap())
+            .link(provider.clone()),
+    )
+    .unwrap();
+    block_on(
+        app.load("client", Component::from_bytes(bytes).unwrap())
+            .link(provider),
+    )
+    .unwrap();
 }
 
 fn _engine_contract_is_object_safe(
