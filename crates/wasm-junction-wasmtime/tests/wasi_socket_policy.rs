@@ -32,19 +32,19 @@ struct SocketPolicy {
 
 impl Middleware for SocketPolicy {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        let relevant = call.interface.as_ref() == "wasi:sockets/tcp@0.2.12"
-            && call.function.as_ref() == "[method]tcp-socket.start-connect"
-            || call.interface.as_ref() == "wasi:sockets/ip-name-lookup@0.2.12"
-                && call.function.as_ref() == "resolve-addresses"
-            || call.interface.as_ref() == "wasi:io/streams@0.2.12";
+        let relevant = call.interface() == "wasi:sockets/tcp@0.2.12"
+            && call.function() == "[method]tcp-socket.start-connect"
+            || call.interface() == "wasi:sockets/ip-name-lookup@0.2.12"
+                && call.function() == "resolve-addresses"
+            || call.interface() == "wasi:io/streams@0.2.12";
         if relevant {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((call.function.to_string(), call.args.clone()));
+            self.calls.lock().unwrap().push((
+                call.function().to_owned(),
+                call.args().values().cloned().collect(),
+            ));
         }
-        if call.function.as_ref() == "[method]tcp-socket.start-connect"
-            && call.args.get(2) == Some(&address(self.blocked_port))
+        if call.function() == "[method]tcp-socket.start-connect"
+            && call.args().get("remote-address")? == &address(self.blocked_port)
         {
             Err(CallError::refused("destination denied"))
         } else {
