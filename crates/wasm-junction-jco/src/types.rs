@@ -611,8 +611,18 @@ pub(crate) fn js_name(name: &str) -> String {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::task::{Context, Poll, Wake, Waker};
+    use wasm_junction::__engine::Engine as _;
     use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
     use wit_parser::ManglingAndAbi;
+
+    mod bindings {
+        wasm_junction::bindgen!({
+            path: "test-fixtures/signatures/wit",
+            interfaces: ["test:signatures/probe@1.0.0"]
+        });
+    }
 
     fn component_bytes(wit: &str, world_name: &str) -> Vec<u8> {
         let mut resolve = Resolve::default();
@@ -626,6 +636,26 @@ mod tests {
             .validate(true)
             .encode()
             .unwrap()
+    }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        struct ThreadWaker(std::thread::Thread);
+
+        impl Wake for ThreadWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+
+        let mut future = std::pin::pin!(future);
+        let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
+        let mut context = Context::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(output) => return output,
+                Poll::Pending => std::thread::park(),
+            }
+        }
     }
 
     #[test]
@@ -729,6 +759,50 @@ mod tests {
             fields[1].1,
             ValType::Future(Some(Box::new(ValType::String)))
         );
+    }
+
+    #[test]
+    fn engines_and_bindgen_extract_the_same_signature() {
+        let wit = include_str!("../test-fixtures/signatures/wit/world.wit");
+        let bytes = component_bytes(wit, "fixture");
+        let interface = "test:signatures/probe@1.0.0";
+
+        let jco = Signatures::from_component(&bytes)
+            .unwrap()
+            .export_signature(interface, "inspect")
+            .unwrap();
+        let engine = wasm_junction_wasmtime::WasmtimeEngine::new().unwrap();
+        let compiled = block_on(engine.compile(Arc::from(bytes))).unwrap();
+        let wasmtime = compiled.export_signature(interface, "inspect").unwrap();
+        let generated = bindings::probe::Inspect::signature();
+
+        assert!(jco.matches(&wasmtime, str::eq));
+        assert!(jco.matches(&generated, str::eq));
+        let ValType::Resource { name, .. } = &jco.params()[0].1 else {
+            panic!("inspect did not accept a resource")
+        };
+        assert_eq!(name.as_ref(), "session");
+        let Some(ValType::Result { ok: Some(ok), .. }) = jco.result() else {
+            panic!("inspect did not return a result")
+        };
+        let ValType::Record(fields) = ok.as_ref() else {
+            panic!("the result payload was not a record")
+        };
+        assert!(matches!(fields[1].1, ValType::List(_)));
+        assert!(matches!(fields[2].1, ValType::Flags(_)));
+        let future_interface = "test:signatures/future-probe@1.0.0";
+        let jco_future = Signatures::from_component(&component_bytes(wit, "fixture"))
+            .unwrap()
+            .export_signature(future_interface, "inspect-future")
+            .unwrap();
+        let wasmtime_future = compiled
+            .export_signature(future_interface, "inspect-future")
+            .unwrap();
+        assert!(jco_future.matches(&wasmtime_future, str::eq));
+        let ValType::Record(fields) = &jco_future.params()[0].1 else {
+            panic!("inspect-future did not accept a record")
+        };
+        assert!(matches!(fields[1].1, ValType::Future(Some(_))));
     }
 
     #[test]

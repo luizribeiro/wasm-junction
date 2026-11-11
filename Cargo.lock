@@ -2083,6 +2083,7 @@ dependencies = [
  "wasm-junction",
  "wasm-junction-conformance",
  "wasm-junction-core",
+ "wasm-junction-wasmtime",
  "wit-component 0.259.0",
  "wit-parser 0.259.0",
 ]

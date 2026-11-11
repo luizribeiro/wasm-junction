@@ -1,0 +1,37 @@
+package test:signatures@1.0.0;
+
+interface probe {
+  resource session;
+
+  flags permissions {
+    read,
+    write,
+  }
+
+  enum access-error {
+    missing,
+    denied,
+  }
+
+  record note {
+    title: string,
+    tags: list<string>,
+    permissions: permissions,
+  }
+
+  inspect: func(session: borrow<session>) -> result<note, access-error>;
+}
+
+interface future-probe {
+  record pending-note {
+    title: string,
+    pending: future<string>,
+  }
+
+  inspect-future: func(note: pending-note);
+}
+
+world fixture {
+  export probe;
+  export future-probe;
+}
