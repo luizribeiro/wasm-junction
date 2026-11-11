@@ -27,7 +27,7 @@ impl Trace {
 impl Middleware for Trace {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         let label = call.to_string();
-        (self.output)(format!("call {label}({})", vals(&call.args)));
+        (self.output)(format!("call {label}({})", call_vals(&call)));
         let result = next.run(call).await;
         match &result {
             Ok(values) => (self.output)(format!("return {label}({})", vals(values))),
@@ -72,8 +72,17 @@ impl Trace {
     }
 }
 
-fn vals(values: &[Val]) -> String {
-    values.iter().map(val).collect::<Vec<_>>().join(", ")
+fn vals<'a>(values: impl IntoIterator<Item = &'a Val>) -> String {
+    values.into_iter().map(val).collect::<Vec<_>>().join(", ")
+}
+
+fn call_vals(call: &Call) -> String {
+    call.args()
+        .iter()
+        .map(|(name, value)| format!("{name}={}", val(value)))
+        .chain(call.args().appended().iter().map(val))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn val(value: &Val) -> String {
