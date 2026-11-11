@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use support::{
     FakeEngine, SETTINGS_CALLER, SETTINGS_HOST, SETTINGS_TARGET, block_on, component_bytes,
 };
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, Component, Event, InterfaceHandle, InvocationId,
-    Middleware, Next, Provided, Provider, Val, Vals,
+    Middleware, Next, Val, Vals,
 };
 
 const SETTINGS_WIT: &str = r"
@@ -127,7 +128,7 @@ fn routed_components_use_their_own_settings() {
     let events = InvocationEvents::default();
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(SETTINGS_HOST, host.clone()))
+        .provide(provided(SETTINGS_HOST, host.clone()))
         .middleware(calls.clone())
         .middleware(events.clone())
         .build()
@@ -171,7 +172,7 @@ fn within_uses_the_reached_components_settings() {
     let calls = InvocationCalls::default();
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(SETTINGS_HOST, host.clone()))
+        .provide(provided(SETTINGS_HOST, host.clone()))
         .middleware(calls.clone())
         .build()
         .unwrap();

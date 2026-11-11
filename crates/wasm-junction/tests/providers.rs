@@ -6,9 +6,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use support::{NOTES, Read, block_on, read_call};
-use wasm_junction::{
-    BoxFuture, Call, CallContext, CallError, Caller, Provided, Provider, Resource, TypedCall, Vals,
-};
+use wasm_junction::__private::{Provider, provided};
+use wasm_junction::{BoxFuture, Call, CallContext, CallError, Caller, Resource, TypedCall, Vals};
 
 struct NotesProvider {
     notes: HashMap<String, String>,
@@ -68,9 +67,9 @@ fn provider_future_can_be_dropped_before_polling() {
 }
 
 #[test]
-fn generated_constructor_can_make_a_provided_interface() {
-    let provided = Provided::new(NOTES, provider());
-    assert!(format!("{provided:?}").contains(NOTES));
+fn provided_value_names_its_interface() {
+    let registration = provided(NOTES, provider());
+    assert!(format!("{registration:?}").contains(NOTES));
 }
 
 #[test]

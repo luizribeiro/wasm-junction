@@ -3,9 +3,8 @@
 mod support;
 
 use support::{FakeEngine, SETTINGS_HOST, SETTINGS_TARGET, block_on, component_bytes};
-use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, Component, Provided, Provider, Val, Vals,
-};
+use wasm_junction::__private::{Provider, provided};
+use wasm_junction::{App, BoxFuture, Call, CallContext, CallError, Component, Val, Vals};
 
 const SETTINGS_WIT: &str = r"
     package test:settings@1.0.0;
@@ -45,7 +44,7 @@ fn call(app: &App, name: &str) -> Vals {
 fn one_component_loaded_under_two_names_keeps_instances_separate() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(SETTINGS_HOST, SettingsHost))
+        .provide(provided(SETTINGS_HOST, SettingsHost))
         .build()
         .unwrap();
     let notes = component();
@@ -69,7 +68,7 @@ fn one_component_loaded_under_two_names_keeps_instances_separate() {
 fn reloads_keep_settings_and_unloads_clear_them() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(Provided::new(SETTINGS_HOST, SettingsHost))
+        .provide(provided(SETTINGS_HOST, SettingsHost))
         .build()
         .unwrap();
     let reusable = component();

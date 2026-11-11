@@ -4,22 +4,23 @@ mod support;
 
 use std::sync::Arc;
 
-use support::NOTES;
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
 use support::block_on;
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
 use support::component_bytes_from;
+use support::{NOTES, UnusedHost, journal_bindings};
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher};
-use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, EngineError, LookupError, Provided, Provider,
-    Vals, WasiSettings,
-};
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-use wasm_junction::{Component, LifecycleError};
+use wasm_junction::__private::{Provider, provided};
+use wasm_junction::{App, BoxFuture, EngineError, LookupError, WasiSettings};
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+use wasm_junction::{Call, CallContext, CallError, Component, LifecycleError, Vals};
 
-struct UnusedProvider;
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+struct ConflictingProvider;
 
-impl Provider for UnusedProvider {
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+impl Provider for ConflictingProvider {
     fn call<'a>(
         &'a self,
         _cx: &'a CallContext,
@@ -110,10 +111,10 @@ fn build_uses_the_native_default_engine() {
 
 #[test]
 fn duplicate_provider_error_names_both_registration_sites() {
-    let first = Provided::new(NOTES, UnusedProvider);
+    let first = journal_bindings::notes::provider(UnusedHost);
     let first_line = line!() + 1;
     let builder = App::builder().engine(FakeEngine).provide(first);
-    let second = Provided::new(NOTES, UnusedProvider);
+    let second = journal_bindings::notes::provider(UnusedHost);
     let second_line = line!() + 1;
     let error = builder.provide(second).build().err().unwrap();
     let text = error.to_string();
@@ -137,7 +138,7 @@ fn wasi_provider_conflicts_with_an_app_provider() {
     let first = wasm_junction::wasi::provider();
     let first_line = line!() + 1;
     let builder = App::builder().provide(first);
-    let second = Provided::new("wasi:cli/environment@0.2.12", UnusedProvider);
+    let second = provided("wasi:cli/environment@0.2.12", ConflictingProvider);
     let second_line = line!() + 1;
     let error = builder.provide(second).build().err().unwrap();
     let text = error.to_string();
