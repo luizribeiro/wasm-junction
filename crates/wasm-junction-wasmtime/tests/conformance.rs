@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
+use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, CompiledComponent, Component,
-    Engine, EngineError, ImportDispatcher, InvocationContext, Middleware, Next, Provided, Provider,
-    Resource, TrapCode, Val, Vals, WasiSettings,
+    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
+    Middleware, Next, Provided, Provider, Resource, TrapCode, Val, Vals, WasiSettings,
 };
 #[cfg(feature = "wasi")]
 use wasm_junction::{Caller, LoadError};

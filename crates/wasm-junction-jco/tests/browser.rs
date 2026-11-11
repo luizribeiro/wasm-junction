@@ -15,10 +15,10 @@ use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use wasm_encoder::{CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection};
 use wasm_encoder::{ImportSection, Instruction, Module, TypeSection, ValType};
+use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, CompiledComponent, Component,
-    Engine, EngineError, ImportDispatcher, InputStream, InvocationContext, Middleware, Next,
-    OutputStream, Provided, Provider, Resource, TrapCode, Val, Vals,
+    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
+    InputStream, Middleware, Next, OutputStream, Provided, Provider, Resource, TrapCode, Val, Vals,
 };
 use wasm_junction_conformance::{
     CYCLE_A, DECORATION, DISPATCH_PINGER, DISPATCH_RUNNER, Fixture, FixtureHost,
