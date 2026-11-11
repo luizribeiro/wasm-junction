@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -120,6 +121,19 @@ pub struct Next {
     target: Arc<dyn CallTarget>,
 }
 
+impl fmt::Debug for Next {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Next")
+            .field("index", &self.index)
+            .field(
+                "remaining",
+                &self.middleware.len().saturating_sub(self.index),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
 impl Next {
     pub(crate) fn new(
         middleware: Arc<[Arc<dyn ErasedMiddleware>]>,
@@ -156,6 +170,22 @@ mod tests {
     use crate::{CallErrorKind, Caller, TypeError, TypedCall, Val};
 
     const NOTES: &str = "example:journal/notes@0.1.0";
+
+    #[test]
+    fn next_debug_reports_chain_position() {
+        let next = Next::new(Arc::from([]), Arc::new(UnreachableTarget));
+        let debug = format!("{next:?}");
+        assert!(debug.contains("index: 0"));
+        assert!(debug.contains("remaining: 0"));
+    }
+
+    struct UnreachableTarget;
+
+    impl CallTarget for UnreachableTarget {
+        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+            unreachable!()
+        }
+    }
 
     #[derive(Clone)]
     struct Read(String);

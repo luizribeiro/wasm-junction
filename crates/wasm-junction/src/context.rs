@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::{Caller, Extensions, HostBound, InvocationContext, InvocationId};
 
 /// Information propagated through a call to a host provider.
+#[derive(Debug)]
 pub struct CallContext {
     caller: Caller,
     invocation: InvocationContext,
