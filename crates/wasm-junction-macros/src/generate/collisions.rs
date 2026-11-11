@@ -24,10 +24,6 @@ pub(super) fn call_ident(name: &str) -> syn::Result<proc_macro2::Ident> {
     rust_ident(&name.to_upper_camel_case())
 }
 
-pub(super) fn legacy_call_ident(interface: &str, name: &str) -> syn::Result<proc_macro2::Ident> {
-    generated_ident(&name.to_upper_camel_case(), &fixed_names(interface)?)
-}
-
 pub(super) fn method_ident(name: &str) -> syn::Result<proc_macro2::Ident> {
     generated_ident(
         &name.to_snake_case(),

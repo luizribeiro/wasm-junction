@@ -230,19 +230,6 @@ impl Generator<'_> {
             .values()
             .map(|function| call_generator.typed_call(name, function))
             .collect::<syn::Result<Vec<_>>>()?;
-        let call_reexports = self.resolve.interfaces[id]
-            .functions
-            .values()
-            .map(|function| {
-                let view = collisions::call_ident(&function.name)?;
-                let legacy = collisions::legacy_call_ident(name, &function.name)?;
-                if view == legacy {
-                    Ok(quote!(pub use call::#view;))
-                } else {
-                    Ok(quote!(pub use call::#view as #legacy;))
-                }
-            })
-            .collect::<syn::Result<Vec<_>>>()?;
         let host = self.host_trait(name, id, self.resolve.interfaces[id].functions.values())?;
         let handle = self.handle(name, self.resolve.interfaces[id].functions.values())?;
         let provider = self.provider(name, id, self.resolve.interfaces[id].functions.values())?;
@@ -258,7 +245,6 @@ impl Generator<'_> {
                     use super::*;
                     #(#calls)*
                 }
-                #(#call_reexports)*
                 #handle
                 #provider
             }
