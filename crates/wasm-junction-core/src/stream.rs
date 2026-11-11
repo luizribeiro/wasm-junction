@@ -98,6 +98,13 @@ pub struct StreamHandle {
 }
 
 impl StreamHandle {
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "browser stream state uses the engine-neutral Arc handle representation"
+        )
+    )]
     fn new(
         chunks: VecDeque<StreamChunk>,
         end: StreamEnd,
@@ -218,6 +225,13 @@ impl StreamHandle {
         self.with_chunk_transform(Arc::new(map), Some(Arc::new(flush)))
     }
 
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "browser flush callbacks share the engine-neutral Arc transform representation"
+        )
+    )]
     fn with_chunk_transform(mut self, map: ChunkMap, flush: Option<ChunkFlushFn>) -> Self {
         self.transforms.push(Transform::MapChunks {
             map,
