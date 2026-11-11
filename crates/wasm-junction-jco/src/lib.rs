@@ -258,6 +258,10 @@ mod tests {
             ("cycle-a", wasm_junction_conformance::cycle_a_component()),
             ("cycle-b", wasm_junction_conformance::cycle_b_component()),
             ("resources", wasm_junction_conformance::resource_component()),
+            (
+                "resource-forger",
+                wasm_junction_conformance::resource_forger_component(),
+            ),
             ("streams", wasm_junction_conformance::stream_component()),
             (
                 "reload-v1",

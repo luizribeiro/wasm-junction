@@ -13,11 +13,11 @@ use crate::host::summary;
 use crate::{
     ComponentSettings, EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE,
     EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
-    FixtureHost, RELOAD_GREETER, RELOAD_WRITER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter,
-    ReloadHost, ResourceHost, RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace,
-    component, reload_breaking_component, reload_v1_component, reload_v2_component,
-    reload_writer_component, resource_component, stream_component, summarizer,
-    translator_component, writer, writer_component,
+    FixtureHost, RELOAD_GREETER, RELOAD_WRITER, RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST,
+    ReloadGreeter, ReloadHost, ResourceHost, RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId,
+    StreamHost, Trace, component, reload_breaking_component, reload_v1_component,
+    reload_v2_component, reload_writer_component, resource_component, resource_forger_component,
+    stream_component, summarizer, translator_component, writer, writer_component,
 };
 
 /// A loaded conformance fixture available for additional engine assertions.
@@ -525,6 +525,35 @@ pub async fn run_host_owned_resource_lending(
     Ok(())
 }
 
+/// Checks that a guest cannot use a resource handle it was never given.
+///
+/// Wasmtime executes this assertion; jco only compile-checks the fixture.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if an unheld guest handle reaches the provider.
+pub async fn run_guest_resource_forgery(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let (app, host) = app_with_resource_host(engine)?;
+    let component =
+        Component::from_bytes(resource_forger_component()).map_err(FixtureError::source)?;
+    app.load("resource-forger", component)
+        .await
+        .map_err(FixtureError::source)?;
+    expect_engine_rejection(
+        app.call("resource-forger", RESOURCE_FORGER, "forge", Vec::new())
+            .await,
+        "guest method call with an unheld resource handle",
+    )?;
+    if host.profile_calls() != 0 || host.active_resources() != 0 {
+        return Err(FixtureError::new(format!(
+            "forged resource call reached the provider: {} profile calls, {} active resources",
+            host.profile_calls(),
+            host.active_resources()
+        )));
+    }
+    Ok(())
+}
+
 async fn shared_resource_app(
     engine: impl Engine + 'static,
 ) -> Result<(App, ResourceHost), FixtureError> {
@@ -549,6 +578,21 @@ fn app_with_resource_host(
         .build()
         .map_err(FixtureError::source)?;
     Ok((app, host))
+}
+
+fn expect_engine_rejection(
+    result: Result<Vals, CallError>,
+    what: &str,
+) -> Result<(), FixtureError> {
+    match result {
+        Ok(output) => Err(FixtureError::new(format!(
+            "engine accepted {what}: {output:?}"
+        ))),
+        Err(error) if error.kind() == CallErrorKind::Trap => Ok(()),
+        Err(error) => Err(FixtureError::new(format!(
+            "unexpected rejection for {what}: {error}"
+        ))),
+    }
 }
 
 /// Checks byte streams in both directions and their exact lifecycle trace.

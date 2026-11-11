@@ -33,8 +33,8 @@ pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
 pub use runner::{
     Fixture, FixtureError, ResourceFixture, RoutedFixture, StreamFixture, run, run_default,
-    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
-    run_streams,
+    run_guest_resource_forgery, run_host_owned_resource_lending, run_reload, run_resource_refusal,
+    run_resources, run_routed, run_streams,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
@@ -63,6 +63,8 @@ pub const CYCLE_B: &str = cycle_b::INTERFACE;
 pub const RESOURCE_HOST: &str = "example:resources/host@1.0.0";
 /// The host-resource fixture's exported interface.
 pub const RESOURCE_CLIENT: &str = "example:resources/client@1.0.0";
+/// The resource fixture that attempts a method call with an unheld handle.
+pub const RESOURCE_FORGER: &str = "example:resources/forger@1.0.0";
 /// The byte-stream fixture's imported host interface.
 pub const STREAM_HOST: &str = "example:streams/host@0.1.0";
 /// The byte-stream fixture's exported interface.
@@ -137,6 +139,12 @@ pub fn cycle_b_component() -> &'static [u8] {
 #[must_use]
 pub fn resource_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/resource-client.wasm"))
+}
+
+/// Returns a component that attempts to use an unheld guest resource handle.
+#[must_use]
+pub fn resource_forger_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/resource-forger.wasm"))
 }
 
 /// Returns the component that exchanges resource streams with its host.

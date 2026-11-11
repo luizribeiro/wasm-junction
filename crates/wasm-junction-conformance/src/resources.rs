@@ -15,6 +15,7 @@ pub struct ResourceHost(Arc<ResourceState>);
 #[derive(Debug, Default)]
 struct ResourceState {
     active: AtomicUsize,
+    profile_calls: AtomicUsize,
 }
 
 impl ResourceHost {
@@ -28,6 +29,12 @@ impl ResourceHost {
     #[must_use]
     pub fn active_resources(&self) -> usize {
         self.0.active.load(Ordering::Relaxed)
+    }
+
+    /// Returns how many session profile calls reached the host implementation.
+    #[must_use]
+    pub fn profile_calls(&self) -> usize {
+        self.0.profile_calls.load(Ordering::Relaxed)
     }
 }
 
@@ -46,6 +53,7 @@ impl host::Host for ResourceHost {
     }
 
     fn session_profile(&self, _cx: &CallContext, session: &String) -> Result<String, CallError> {
+        self.0.profile_calls.fetch_add(1, Ordering::Relaxed);
         if session == "refuse" {
             Err(CallError::refused("resource profile refused"))
         } else {

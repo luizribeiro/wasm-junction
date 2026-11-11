@@ -18,7 +18,9 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=named-value-stream-wit");
     println!("cargo::rerun-if-changed=wit");
     println!("cargo::rerun-if-changed=trap-component.wat");
-    parse_trap_component()?;
+    println!("cargo::rerun-if-changed=resource-forger.wat");
+    parse_component("trap-component.wat", "trap-component.wasm")?;
+    parse_component("resource-forger.wat", "resource-forger.wasm")?;
     build(
         "guest/Cargo.toml",
         "notes_summary_guest.wasm",
@@ -66,11 +68,10 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn parse_trap_component() -> io::Result<()> {
-    let output = PathBuf::from(var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?)
-        .join("trap-component.wasm");
+fn parse_component(source: &str, output: &str) -> io::Result<()> {
+    let output = PathBuf::from(var_os("OUT_DIR").ok_or(io::ErrorKind::NotFound)?).join(output);
     Command::new("wasm-tools")
-        .args(["parse", "trap-component.wat", "-o"])
+        .args(["parse", source, "-o"])
         .arg(output)
         .status()?
         .success()

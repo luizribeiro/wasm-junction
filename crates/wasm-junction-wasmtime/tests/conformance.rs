@@ -19,9 +19,9 @@ use wasm_junction_conformance::{
     CYCLE_A, DECORATION, Fixture, FixtureHost, RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST,
     ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE,
     WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
-    reload_v2_component, resource_component, run, run_host_owned_resource_lending, run_reload,
-    run_resource_refusal, run_resources, run_routed, sample_note, translator_component,
-    trap_component, writer_component,
+    reload_v2_component, resource_component, run, run_guest_resource_forgery,
+    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
+    sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -275,6 +275,11 @@ fn hosts_can_lend_owned_resources_to_another_component() {
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();
+}
+
+#[test]
+fn guests_cannot_use_resource_handles_they_do_not_hold() {
+    block_on(run_guest_resource_forgery(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
