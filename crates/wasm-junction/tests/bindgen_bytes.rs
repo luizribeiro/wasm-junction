@@ -16,9 +16,9 @@ fn byte_lists_use_the_canonical_bytes_value() {
     }
     .into_vals();
     assert_eq!(values, [Val::Bytes(bytes.clone())]);
-    assert_eq!(codec::Echo::from_vals(&values).unwrap().value, bytes);
+    assert_eq!(codec::call::Echo::from_vals(&values).unwrap().value, bytes);
     assert_eq!(
-        codec::Echo::decode_output(&codec::Echo::output(vec![1, 2])).unwrap(),
+        codec::call::Echo::decode_output(&codec::call::Echo::output(vec![1, 2])).unwrap(),
         [1, 2]
     );
 }
@@ -28,10 +28,10 @@ fn byte_lists_reject_the_element_value_shape() {
     let call = Call::new(
         Caller::Host,
         "codec",
-        Arc::new(codec::Echo::signature()),
+        Arc::new(codec::call::Echo::signature()),
         vec![Val::List(vec![Val::U8(1)])],
     );
-    let Err(error) = call.view::<codec::Echo>() else {
+    let Err(error) = call.view::<codec::call::Echo>() else {
         panic!("element-shaped byte list was accepted")
     };
     assert_eq!(

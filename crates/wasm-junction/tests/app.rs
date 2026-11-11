@@ -148,7 +148,7 @@ struct PauseLinkedCall {
 
 impl Middleware for PauseLinkedCall {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == NOTES && self.first.swap(false, Ordering::SeqCst) {
+        if call.interface() == NOTES && self.first.swap(false, Ordering::SeqCst) {
             self.entered
                 .send(())
                 .map_err(|_| CallError::trap("relink test stopped waiting for the call"))?;
@@ -263,7 +263,7 @@ impl Middleware for AttachInvocationData {
                 .map(|marker| marker.0),
             Some(42)
         );
-        if call.function.as_ref() == "attach" {
+        if call.function() == "attach" {
             call.extensions_mut().insert(MiddlewareMarker(7));
         }
         next.run(call).await
@@ -866,9 +866,9 @@ fn relinking_closes_a_component_cycle_with_depth_and_caller_tracking() {
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "maximum call depth of 3 exceeded");
     let calls = calls.lock().unwrap();
-    assert_eq!(calls[0].caller, Caller::Host);
-    assert_eq!(calls[1].caller, Caller::Component(Arc::from("first")));
-    assert_eq!(calls[2].caller, Caller::Component(Arc::from("second")));
+    assert_eq!(calls[0].caller(), &Caller::Host);
+    assert_eq!(calls[1].caller(), &Caller::Component(Arc::from("first")));
+    assert_eq!(calls[2].caller(), &Caller::Component(Arc::from("second")));
 }
 
 #[test]
@@ -898,8 +898,8 @@ fn component_imports_route_through_middleware() {
     .unwrap();
     assert_eq!(result, [wasm_junction::Val::from("translated: hello")]);
     let calls = trace.lock().unwrap();
-    assert_eq!(calls[1].caller, Caller::Component(Arc::from("writer")));
-    assert_eq!(calls[1].callee.as_ref(), "translator");
+    assert_eq!(calls[1].caller(), &Caller::Component(Arc::from("writer")));
+    assert_eq!(calls[1].callee(), "translator");
 }
 
 #[test]
@@ -1001,12 +1001,12 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
     );
     let calls = trace.lock().unwrap();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].caller, Caller::Host);
+    assert_eq!(calls[0].caller(), &Caller::Host);
+    assert_eq!(calls[0].interface(), "example:journal/summaries@0.1.0");
     assert_eq!(
-        calls[0].interface.as_ref(),
-        "example:journal/summaries@0.1.0"
+        calls[1].caller(),
+        &Caller::Component(Arc::from("summarizer"))
     );
-    assert_eq!(calls[1].caller, Caller::Component(Arc::from("summarizer")));
     assert_eq!(
         *callers.lock().unwrap(),
         [Caller::Component(Arc::from("summarizer"))]
@@ -1086,8 +1086,8 @@ fn component_link_calls_run_middleware() {
         .lock()
         .unwrap()
         .iter()
-        .filter(|call| call.interface.as_ref() == NOTES)
-        .map(|call| (call.caller.clone(), call.callee.clone()))
+        .filter(|call| call.interface() == NOTES)
+        .map(|call| (call.caller().clone(), Arc::<str>::from(call.callee())))
         .collect::<Vec<_>>();
     assert_eq!(
         linked_calls,

@@ -17,8 +17,8 @@ struct TransformStreams;
 
 impl Middleware for TransformStreams {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        let transforms = call.interface.as_ref() == support::STREAM_BINDGEN_HOST;
-        let function = call.function.clone();
+        let transforms = call.interface() == support::STREAM_BINDGEN_HOST;
+        let function = call.function().to_owned();
         let mut values = next.run(call).await?;
         if transforms && let Some(Val::Stream(stream)) = values.first_mut() {
             *stream = match function.as_ref() {
@@ -153,6 +153,6 @@ fn typed_call_views_keep_opaque_stream_handles() {
     let stream = StreamHandle::from(OutputStream::from_bytes(b"opaque"));
     let id = stream.id();
     let values = guest::Top { value: stream }.into_vals();
-    let decoded = guest::Top::from_vals(&values).unwrap();
+    let decoded = guest::call::Top::from_vals(&values).unwrap();
     assert_eq!(decoded.value.id(), id);
 }

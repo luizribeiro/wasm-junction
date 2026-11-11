@@ -72,8 +72,8 @@ struct CountHostCalls(Arc<AtomicUsize>);
 
 impl Middleware for CountHostCalls {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.callee.as_ref() == "plugin" {
-            assert_eq!(call.caller, Caller::Host);
+        if call.callee() == "plugin" {
+            assert_eq!(call.caller(), &Caller::Host);
             self.0.fetch_add(1, Ordering::Relaxed);
         }
         next.run(call).await
@@ -111,7 +111,7 @@ fn generated_names_do_not_clash_with_the_host_surface() {
         host: "host".into(),
         self_: "self".into(),
     };
-    let decoded = super_::Call::from_vals(&call.into_vals()).unwrap();
+    let decoded = super_::call::Call::from_vals(&call.into_vals()).unwrap();
     assert_eq!(
         super_::Host::call(
             &Names,
@@ -143,11 +143,11 @@ fn reserved_interface_names_generate_distinct_handles() {
         block_on(handle.host_handle("round trip")).unwrap(),
         "round trip"
     );
-    let call = host::HostHandle_ {
+    let call = host::call::HostHandle {
         value: "call view".to_owned(),
     };
     assert_eq!(
-        host::HostHandle_::from_vals(&call.into_vals())
+        host::call::HostHandle::from_vals(&call.into_vals())
             .unwrap()
             .value,
         "call view"

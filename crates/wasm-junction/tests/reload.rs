@@ -122,7 +122,7 @@ struct PauseFirstTranslation {
 
 impl Middleware for PauseFirstTranslation {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if matches!(&call.caller, wasm_junction::Caller::Component(name) if name.as_ref() == "writer")
+        if matches!(call.caller(), wasm_junction::Caller::Component(name) if name.as_ref() == "writer")
             && self.first.swap(false, Ordering::SeqCst)
         {
             self.entered
@@ -320,8 +320,8 @@ fn writer_relinks_between_translator_components() {
         [Val::from("new")]
     );
     assert!(calls.lock().unwrap().iter().any(|call| {
-        call.caller == wasm_junction::Caller::Component(Arc::from("writer"))
-            && call.callee.as_ref() == "google"
+        call.caller() == &wasm_junction::Caller::Component(Arc::from("writer"))
+            && call.callee() == "google"
     }));
 }
 

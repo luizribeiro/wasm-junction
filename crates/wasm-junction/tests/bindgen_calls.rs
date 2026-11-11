@@ -86,10 +86,10 @@ struct WrongResult;
 
 impl Middleware for DenySecrets {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if let Some(read) = call.view::<notes::Read>()?
+        if let Some(read) = call.view::<notes::call::Read>()?
             && read.name == "secret"
         {
-            return Ok(notes::Read::output(Err(notes::AccessError::Denied)));
+            return Ok(notes::call::Read::output(Err(notes::AccessError::Denied)));
         }
         next.run(call).await
     }
@@ -110,28 +110,28 @@ fn typed_views_round_trip_arguments_and_results() {
     let call = Call::new(
         Caller::Host,
         "journal",
-        Arc::new(notes::Search::signature()),
-        notes::Search {
+        Arc::new(notes::call::Search::signature()),
+        notes::call::Search {
             query: "rust".into(),
             limit: 2,
         }
         .into_vals(),
     );
-    let search = call.view::<notes::Search>().unwrap().unwrap();
+    let search = call.view::<notes::call::Search>().unwrap().unwrap();
     assert_eq!((search.query.as_str(), search.limit), ("rust", 2));
 
     let result = Err(notes::AccessError::Denied);
     assert_eq!(
-        notes::Read::decode_output(&notes::Read::output(result.clone())).unwrap(),
+        notes::call::Read::decode_output(&notes::call::Read::output(result.clone())).unwrap(),
         result
     );
-    assert!(notes::Search::from_vals(&[]).is_err());
-    notes::Clear::decode_output(&notes::Clear::output(())).unwrap();
+    assert!(notes::call::Search::from_vals(&[]).is_err());
+    notes::call::Clear::decode_output(&notes::call::Clear::output(())).unwrap();
 }
 
 #[test]
 fn generated_views_expose_named_signatures() {
-    let signature = notes::Read::signature();
+    let signature = notes::call::Read::signature();
     assert_eq!(signature.interface(), notes::INTERFACE);
     assert_eq!(signature.function(), "read");
     assert_eq!(signature.params()[0].0.as_ref(), "name");
@@ -141,7 +141,7 @@ fn generated_views_expose_named_signatures() {
         Some(wasm_junction::ValType::Result { .. })
     ));
     assert!(!signature.is_async());
-    assert!(notes::Search::signature().is_async());
+    assert!(notes::call::Search::signature().is_async());
 }
 
 #[test]
@@ -216,7 +216,7 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
     let invoke = |name| {
         support::block_on(component.call(SUMMARIES, "summarize", notes::Read { name }.into_vals()))
     };
-    let note = notes::Read::decode_output(&invoke("daily".into()).unwrap())
+    let note = notes::call::Read::decode_output(&invoke("daily".into()).unwrap())
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -224,7 +224,7 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
         ("daily", Some("contents"))
     );
     assert_eq!(
-        notes::Read::decode_output(&invoke("secret".into()).unwrap()).unwrap(),
+        notes::call::Read::decode_output(&invoke("secret".into()).unwrap()).unwrap(),
         Err(notes::AccessError::Denied)
     );
 

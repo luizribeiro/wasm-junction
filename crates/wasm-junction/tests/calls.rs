@@ -48,11 +48,11 @@ impl TypedCall for WasiSend {
 fn clone_preserves_call_metadata_and_arguments() {
     let call = read_call("daily");
     let clone = call.clone();
-    assert_eq!(clone.caller, call.caller);
-    assert_eq!(clone.callee, call.callee);
-    assert_eq!(clone.interface, call.interface);
-    assert_eq!(clone.function, call.function);
-    assert_eq!(clone.args, call.args);
+    assert_eq!(clone.caller(), call.caller());
+    assert_eq!(clone.callee(), call.callee());
+    assert_eq!(clone.interface(), call.interface());
+    assert_eq!(clone.function(), call.function());
+    assert!(clone.args().values().eq(call.args().values()));
     assert!(std::ptr::eq(clone.signature(), call.signature()));
     assert_eq!(call.signature().function(), "read");
     assert_eq!(
@@ -91,7 +91,7 @@ fn rerouting_replaces_the_function_signature() {
     assert_eq!(call.function(), "delete");
     assert!(std::ptr::eq(call.signature(), signature.as_ref()));
     assert_eq!(call.callee(), "notebook");
-    assert_eq!(call.args, [Val::from("daily")]);
+    assert!(call.args().values().eq([&Val::from("daily")]));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn type_errors_become_boundary_traps() {
 #[test]
 fn typed_arguments_encode_and_decode() {
     let call = read_call("daily");
-    let read = Read::from_vals(&call.args).unwrap();
+    let read = call.view::<Read>().unwrap().unwrap();
     assert_eq!(read.name, "daily");
     assert_eq!(read.into_vals(), vec![Val::from("daily")]);
 }
@@ -179,8 +179,18 @@ fn named_access_reports_a_missing_declared_value() {
 
 #[test]
 fn positional_iteration_retains_engine_added_values() {
-    let mut call = read_call("daily");
-    call.args.push(Val::from("/data"));
+    let call = Call::new(
+        Caller::Host,
+        "notebook",
+        std::sync::Arc::new(wasm_junction::Signature::new(
+            NOTES,
+            "read",
+            false,
+            [(std::sync::Arc::from("name"), wasm_junction::ValType::String)],
+            Some(wasm_junction::ValType::String),
+        )),
+        vec![Val::from("daily"), Val::from("/data")],
+    );
 
     assert_eq!(call.args().iter().count(), 1);
     assert_eq!(call.args().values().count(), 2);
@@ -253,14 +263,14 @@ fn typed_views_rewrite_arguments_only_for_their_function() {
     );
     assert_eq!(call.args().appended(), [Val::from("/data")]);
 
-    let unchanged = call.args.clone();
+    let unchanged = call.args().values().cloned().collect::<Vec<_>>();
     assert!(
         call.set_view(Delete {
             name: String::from("daily")
         })
         .is_err()
     );
-    assert_eq!(call.args, unchanged);
+    assert!(call.args().values().eq(&unchanged));
 }
 
 #[test]
