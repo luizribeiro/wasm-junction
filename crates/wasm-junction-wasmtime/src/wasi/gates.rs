@@ -689,30 +689,34 @@ impl TryFrom<WasiVal> for Vec<u8> {
     }
 }
 
-impl<T: ToVal> ToVal for Option<T> {
-    fn to_val(self) -> Val {
-        Val::Option(self.map(|value| Box::new(value.to_val())))
+impl<T: ToVal> From<Option<T>> for WasiVal {
+    fn from(value: Option<T>) -> Self {
+        Self(Val::Option(value.map(|value| Box::new(value.to_val()))))
     }
 }
 
-impl<T: FromVal> FromVal for Option<T> {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl<T: FromVal> TryFrom<WasiVal> for Option<T> {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Option(value) => value.map(|value| T::from_val(*value)).transpose(),
             _ => Err(shape("option")),
         }
     }
 }
 
-impl<A: ToVal, B: ToVal> ToVal for (A, B) {
-    fn to_val(self) -> Val {
-        Val::Tuple(vec![self.0.to_val(), self.1.to_val()])
+impl<A: ToVal, B: ToVal> From<(A, B)> for WasiVal {
+    fn from(value: (A, B)) -> Self {
+        Self(Val::Tuple(vec![value.0.to_val(), value.1.to_val()]))
     }
 }
 
-impl<A: FromVal, B: FromVal> FromVal for (A, B) {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Tuple(fields) = value else {
+impl<A: FromVal, B: FromVal> TryFrom<WasiVal> for (A, B) {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Tuple(fields) = value.0 else {
             return Err(shape("tuple"));
         };
         let [first, second] = <[Val; 2]>::try_from(fields).map_err(|_| shape("pair"))?;
@@ -720,15 +724,21 @@ impl<A: FromVal, B: FromVal> FromVal for (A, B) {
     }
 }
 
-impl<A: ToVal, B: ToVal, C: ToVal> ToVal for (A, B, C) {
-    fn to_val(self) -> Val {
-        Val::Tuple(vec![self.0.to_val(), self.1.to_val(), self.2.to_val()])
+impl<A: ToVal, B: ToVal, C: ToVal> From<(A, B, C)> for WasiVal {
+    fn from(value: (A, B, C)) -> Self {
+        Self(Val::Tuple(vec![
+            value.0.to_val(),
+            value.1.to_val(),
+            value.2.to_val(),
+        ]))
     }
 }
 
-impl<A: FromVal, B: FromVal, C: FromVal> FromVal for (A, B, C) {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Tuple(fields) = value else {
+impl<A: FromVal, B: FromVal, C: FromVal> TryFrom<WasiVal> for (A, B, C) {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Tuple(fields) = value.0 else {
             return Err(shape("tuple"));
         };
         let [first, second, third] = <[Val; 3]>::try_from(fields).map_err(|_| shape("triple"))?;
@@ -740,18 +750,20 @@ impl<A: FromVal, B: FromVal, C: FromVal> FromVal for (A, B, C) {
     }
 }
 
-impl ToVal for Datetime {
-    fn to_val(self) -> Val {
-        Val::Record(vec![
-            ("seconds".to_owned(), Val::U64(self.seconds)),
-            ("nanoseconds".to_owned(), Val::U32(self.nanoseconds)),
-        ])
+impl From<Datetime> for WasiVal {
+    fn from(value: Datetime) -> Self {
+        Self(Val::Record(vec![
+            ("seconds".to_owned(), Val::U64(value.seconds)),
+            ("nanoseconds".to_owned(), Val::U32(value.nanoseconds)),
+        ]))
     }
 }
 
-impl FromVal for Datetime {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for Datetime {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("datetime"));
         };
         match fields.as_slice() {
@@ -769,19 +781,21 @@ impl FromVal for Datetime {
 }
 
 #[cfg(feature = "wasi-p3")]
-impl ToVal for wasmtime_wasi::p3::bindings::clocks::system_clock::Instant {
-    fn to_val(self) -> Val {
-        Val::Record(vec![
-            ("seconds".to_owned(), self.seconds.to_val()),
-            ("nanoseconds".to_owned(), self.nanoseconds.to_val()),
-        ])
+impl From<wasmtime_wasi::p3::bindings::clocks::system_clock::Instant> for WasiVal {
+    fn from(value: wasmtime_wasi::p3::bindings::clocks::system_clock::Instant) -> Self {
+        Self(Val::Record(vec![
+            ("seconds".to_owned(), value.seconds.to_val()),
+            ("nanoseconds".to_owned(), value.nanoseconds.to_val()),
+        ]))
     }
 }
 
 #[cfg(feature = "wasi-p3")]
-impl FromVal for wasmtime_wasi::p3::bindings::clocks::system_clock::Instant {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        let Val::Record(fields) = value else {
+impl TryFrom<WasiVal> for wasmtime_wasi::p3::bindings::clocks::system_clock::Instant {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        let Val::Record(fields) = value.0 else {
             return Err(shape("instant"));
         };
         let [(_, seconds), (_, nanoseconds)] =
@@ -793,27 +807,31 @@ impl FromVal for wasmtime_wasi::p3::bindings::clocks::system_clock::Instant {
     }
 }
 
-impl ToVal for () {
-    fn to_val(self) -> Val {
-        Val::Tuple(Vec::new())
+impl From<()> for WasiVal {
+    fn from((): ()) -> Self {
+        Self(Val::Tuple(Vec::new()))
     }
 }
 
-impl FromVal for () {
-    fn from_val(_value: Val) -> Result<Self, CallError> {
+impl TryFrom<WasiVal> for () {
+    type Error = CallError;
+
+    fn try_from(_value: WasiVal) -> Result<Self, Self::Error> {
         Ok(())
     }
 }
 
-impl ToVal for Result<(), ()> {
-    fn to_val(self) -> Val {
-        Val::Result(self.map(|()| None).map_err(|()| None))
+impl From<Result<(), ()>> for WasiVal {
+    fn from(value: Result<(), ()>) -> Self {
+        Self(Val::Result(value.map(|()| None).map_err(|()| None)))
     }
 }
 
-impl FromVal for Result<(), ()> {
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        match value {
+impl TryFrom<WasiVal> for Result<(), ()> {
+    type Error = CallError;
+
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
+        match value.0 {
             Val::Result(Ok(None)) => Ok(Ok(())),
             Val::Result(Err(None)) => Ok(Err(())),
             _ => Err(shape("result")),
