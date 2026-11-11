@@ -4,6 +4,7 @@
 #![warn(missing_docs)]
 use std::{
     env::{var_os, vars_os},
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
@@ -39,13 +40,8 @@ fn build_target(
     cargo
         .args(["--manifest-path", manifest, "--target-dir"])
         .arg(&target_dir);
-    for (key, _) in vars_os() {
-        if key.to_string_lossy().starts_with("CARGO_")
-            || key.to_string_lossy().starts_with("CLIPPY_")
-            || key == "RUSTFLAGS"
-        {
-            cargo.env_remove(key);
-        }
+    for key in host_build_variables(vars_os()) {
+        cargo.env_remove(key);
     }
     if !cargo.status()?.success() {
         return Err(io::ErrorKind::Other.into());
@@ -65,6 +61,21 @@ fn build_target(
         .success()
         .then_some(())
         .ok_or(io::ErrorKind::Other.into())
+}
+
+fn host_build_variables(
+    variables: impl IntoIterator<Item = (OsString, OsString)>,
+) -> impl Iterator<Item = OsString> {
+    variables.into_iter().filter_map(|(key, _)| {
+        let key_string = key.to_string_lossy();
+        (key_string.starts_with("CARGO_")
+            || key_string.starts_with("CLIPPY_")
+            || matches!(
+                key_string.as_ref(),
+                "RUSTC" | "RUSTC_WORKSPACE_WRAPPER" | "RUSTC_WRAPPER" | "RUSTFLAGS"
+            ))
+        .then_some(key)
+    })
 }
 
 /// Every feature combination and check/build of a host gets its own `OUT_DIR`, but the guest
@@ -95,6 +106,35 @@ fn guest_target_dir(out_dir: &Path, manifest: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_builds_clear_host_compiler_configuration() {
+        let variables = [
+            ("PATH", "bin"),
+            ("CARGO_ENCODED_RUSTFLAGS", "host flags"),
+            ("CLIPPY_ARGS", "host lints"),
+            ("RUSTC", "host rustc"),
+            ("RUSTC_WORKSPACE_WRAPPER", "clippy-driver"),
+            ("RUSTC_WRAPPER", "cache"),
+            ("RUSTFLAGS", "more host flags"),
+        ]
+        .map(|(key, value)| (OsString::from(key), OsString::from(value)));
+
+        let removed: Vec<_> = host_build_variables(variables).collect();
+
+        assert_eq!(
+            removed,
+            [
+                "CARGO_ENCODED_RUSTFLAGS",
+                "CLIPPY_ARGS",
+                "RUSTC",
+                "RUSTC_WORKSPACE_WRAPPER",
+                "RUSTC_WRAPPER",
+                "RUSTFLAGS",
+            ]
+            .map(OsString::from)
+        );
+    }
 
     #[test]
     fn guests_share_a_directory_under_the_target_dir() {
