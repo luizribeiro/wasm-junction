@@ -77,6 +77,9 @@ impl Parse for Config {
 
 /// Generates bindings for interfaces in a local WIT package.
 ///
+/// Each interface gets a `Host` trait, a typed call handle, and a `provider(host)` constructor.
+/// Link the returned provider value on each component that may call the host interface.
+///
 /// The `interfaces` option narrows generation to fully qualified interface
 /// names, with package versions optional. The `with` option maps a WIT package
 /// to an existing bindings path, preserving one Rust type identity for the

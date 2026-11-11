@@ -63,7 +63,7 @@ impl Generator<'_> {
             }
         });
         Ok(quote! {
-            #[doc = concat!("Wraps a `", #interface, "` host for linking to a component.")]
+            #[doc = concat!("Wraps a `", #interface, "` host as an opaque link value.")]
             #[must_use]
             pub fn provider(host: impl Host) -> ::wasm_junction::Provided {
                 ::wasm_junction::__private::provided(INTERFACE, HostProvider {
