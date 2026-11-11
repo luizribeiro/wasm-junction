@@ -2,9 +2,10 @@ use std::future::poll_fn;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     BoxFuture, Call, CallContext, CallError, InputStream, OutputStream, OutputStreamWriter,
-    Provided, Provider, Vals,
+    Provided, Vals,
 };
 
 use crate::stream_bindings::host;
@@ -90,7 +91,7 @@ impl RetainHost {
     /// Wraps this host as the fixture's stream provider.
     #[must_use]
     pub fn provided(self) -> Provided {
-        Provided::new(crate::STREAM_HOST, self)
+        provided(crate::STREAM_HOST, self)
     }
 
     /// Returns the first chunk read before the guest reaches its checkpoint.
@@ -117,7 +118,7 @@ impl PoisonHost {
     /// Wraps this host as the fixture's stream provider.
     #[must_use]
     pub fn provided(self) -> Provided {
-        Provided::new(crate::STREAM_HOST, self)
+        provided(crate::STREAM_HOST, self)
     }
 
     /// Takes the guest stream retained by the refused import.
