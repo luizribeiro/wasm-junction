@@ -17,7 +17,7 @@ impl Generator<'_> {
             .collect::<syn::Result<Vec<_>>>()?;
         Ok(quote! {
             #[doc = concat!("A typed handle for a component's `", #interface, "` export.")]
-            #[derive(Clone)]
+            #[derive(Clone, Debug)]
             pub struct #handle {
                 handle: ::wasm_junction::Handle,
             }
