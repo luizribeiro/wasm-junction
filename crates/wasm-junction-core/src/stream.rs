@@ -285,6 +285,16 @@ pub struct InputStream<T = u8> {
     decoder: ItemDecoder<T>,
 }
 
+impl<T> Debug for InputStream<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("InputStream")
+            .field("handle", &self.handle)
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: TryFrom<Val, Error = TypeError> + 'static> InputStream<T> {
     /// Claims the single reader for an opaque stream handle.
     ///
@@ -445,6 +455,15 @@ impl TryFrom<Val> for InputStream<u8> {
 /// A stream produced by a host provider.
 pub struct OutputStream<T = u8>(StreamHandle, PhantomData<T>);
 
+impl<T> Debug for OutputStream<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OutputStream")
+            .field("handle", &self.0)
+            .finish_non_exhaustive()
+    }
+}
+
 impl OutputStream<u8> {
     /// Creates a stream containing one byte chunk and a clean end marker.
     #[must_use]
@@ -521,6 +540,15 @@ impl<T: HostBound + 'static> OutputStream<T> {
 
 /// A cloneable producer for an [`OutputStream`].
 pub struct OutputStreamWriter<T = u8>(StreamHandle, PhantomData<T>);
+
+impl<T> Debug for OutputStreamWriter<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OutputStreamWriter")
+            .field("handle", &self.0)
+            .finish_non_exhaustive()
+    }
+}
 
 impl<T> Clone for OutputStreamWriter<T> {
     fn clone(&self) -> Self {
@@ -758,6 +786,29 @@ mod tests {
     use std::task::{Context, Waker};
 
     use super::*;
+
+    #[test]
+    fn input_stream_debug_names_its_handle() {
+        let handle = StreamHandle::from(OutputStream::from_bytes(b"hello"));
+        let id = handle.id();
+        let input = InputStream::<u8>::from_handle(handle).unwrap();
+
+        assert!(format!("{input:?}").contains(&format!("id: {id}")));
+    }
+
+    #[test]
+    fn output_stream_debug_names_its_handle() {
+        let output = OutputStream::from_bytes(b"hello");
+
+        assert!(format!("{output:?}").contains("StreamHandle"));
+    }
+
+    #[test]
+    fn output_stream_writer_debug_names_its_handle() {
+        let (writer, _output) = OutputStream::<u8>::channel();
+
+        assert!(format!("{writer:?}").contains("StreamHandle"));
+    }
 
     #[derive(Debug, PartialEq)]
     struct Note {

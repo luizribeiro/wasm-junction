@@ -39,7 +39,7 @@ impl fmt::Debug for Extensions {
 }
 
 /// Per-invocation data carried through an engine and its imported calls.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct InvocationContext {
     id: Option<InvocationId>,
     extensions: Extensions,

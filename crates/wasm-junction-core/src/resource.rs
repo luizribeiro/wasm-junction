@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
@@ -187,6 +188,16 @@ pub struct ResourceTable<T: HostBound> {
     state: Arc<RefCell<TableState<T>>>,
     #[cfg(not(target_arch = "wasm32"))]
     state: Arc<Mutex<TableState<T>>>,
+}
+
+impl<T: HostBound> fmt::Debug for ResourceTable<T> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ResourceTable")
+            .field("interface", &self.interface)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T: HostBound> Clone for ResourceTable<T> {
@@ -382,6 +393,16 @@ mod tests {
 
     use super::{TableState, validate_resource_for_invocation, validate_resource_lowering};
     use crate::{InvocationId, Resource, ResourceOwnership, ResourceTable, Val};
+
+    #[test]
+    fn table_debug_names_its_resource() {
+        let table = ResourceTable::<String>::new("example:notes/store@1.0.0", "note");
+
+        let debug = format!("{table:?}");
+
+        assert!(debug.contains("example:notes/store@1.0.0"));
+        assert!(debug.contains("note"));
+    }
 
     #[test]
     fn resource_value_preserves_identity_and_ownership() {
