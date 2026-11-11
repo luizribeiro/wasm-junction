@@ -11,7 +11,7 @@ impl Generator<'_> {
         interface: &str,
         function: &Function,
     ) -> syn::Result<TokenStream> {
-        let call = call_ident(interface, &function.name)?;
+        let call = call_ident(&function.name)?;
         let function_name = &function.name;
         let fields = function
             .params
@@ -108,7 +108,7 @@ impl Generator<'_> {
     }
 
     fn signature(&self, interface: &str, function: &Function) -> syn::Result<TokenStream> {
-        let call = call_ident(interface, &function.name)?;
+        let call = call_ident(&function.name)?;
         let function_name = &function.name;
         let is_async = function.kind.is_async();
         let params = function

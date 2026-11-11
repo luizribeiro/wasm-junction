@@ -40,6 +40,7 @@ pub(crate) fn generate(
         errors: errors::find(resolve, &roots)?,
         selected,
         with,
+        in_call_module: false,
     };
     let modules = resolve
         .interfaces
@@ -153,11 +154,13 @@ fn select_interfaces(
         .collect()
 }
 
+#[derive(Clone)]
 struct Generator<'a> {
     resolve: &'a Resolve,
     errors: std::collections::HashSet<wit_parser::TypeId>,
     selected: std::collections::HashMap<InterfaceId, std::collections::HashSet<wit_parser::TypeId>>,
     with: std::collections::HashMap<PackageId, Path>,
+    in_call_module: bool,
 }
 
 struct ResourceBinding<'a> {
@@ -166,6 +169,12 @@ struct ResourceBinding<'a> {
 }
 
 impl Generator<'_> {
+    fn call_module(&self) -> Self {
+        let mut generator = self.clone();
+        generator.in_call_module = true;
+        generator
+    }
+
     fn resources<'a>(
         &'a self,
         interface: &str,
@@ -215,10 +224,24 @@ impl Generator<'_> {
                 }
             })
             .collect::<syn::Result<Vec<_>>>()?;
+        let call_generator = self.call_module();
         let calls = self.resolve.interfaces[id]
             .functions
             .values()
-            .map(|function| self.typed_call(name, function))
+            .map(|function| call_generator.typed_call(name, function))
+            .collect::<syn::Result<Vec<_>>>()?;
+        let call_reexports = self.resolve.interfaces[id]
+            .functions
+            .values()
+            .map(|function| {
+                let view = collisions::call_ident(&function.name)?;
+                let legacy = collisions::legacy_call_ident(name, &function.name)?;
+                if view == legacy {
+                    Ok(quote!(pub use call::#view;))
+                } else {
+                    Ok(quote!(pub use call::#view as #legacy;))
+                }
+            })
             .collect::<syn::Result<Vec<_>>>()?;
         let host = self.host_trait(name, id, self.resolve.interfaces[id].functions.values())?;
         let handle = self.handle(name, self.resolve.interfaces[id].functions.values())?;
@@ -230,7 +253,12 @@ impl Generator<'_> {
                 pub const INTERFACE: &str = #interface;
                 #(#types)*
                 #host
-                #(#calls)*
+                /// Typed views of calls to this interface.
+                pub mod call {
+                    use super::*;
+                    #(#calls)*
+                }
+                #(#call_reexports)*
                 #handle
                 #provider
             }
@@ -295,15 +323,15 @@ mod tests {
     use wit_parser::Resolve;
 
     #[test]
-    fn call_and_parameter_names_reserve_generated_bindings() {
+    fn call_views_only_reserve_parameter_context() {
         assert_eq!(
             [
-                super::collisions::call_ident("notes", "host").unwrap(),
-                super::collisions::call_ident("notes", "notes").unwrap(),
-                super::collisions::call_ident("notes", "provider").unwrap(),
+                super::collisions::call_ident("host").unwrap(),
+                super::collisions::call_ident("notes").unwrap(),
+                super::collisions::call_ident("provider").unwrap(),
             ]
             .map(|name| name.to_string()),
-            ["Host_", "Notes_", "Provider"]
+            ["Host", "Notes", "Provider"]
         );
         assert_eq!(super::collisions::parameter_ident("cx").unwrap(), "cx_");
         assert_eq!(super::collisions::parameter_ident("call").unwrap(), "call");

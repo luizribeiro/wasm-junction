@@ -1,0 +1,6 @@
+package test:colliding-functions;
+
+interface example {
+  http2: func();
+  http-2: func();
+}

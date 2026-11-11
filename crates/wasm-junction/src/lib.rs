@@ -124,6 +124,14 @@ pub use wasm_junction_core::{
 ///
 /// Typed handles use the interface's `UpperCamelCase` name. When that name is reserved by the
 /// generated surface, `Handle` is appended: `host` generates `host::HostHandle`, for example.
+/// Function views use the function's `UpperCamelCase` name under the interface's `call` module;
+/// resource functions flatten the resource and member names, such as `call::SessionProfile`.
+/// Types remain directly under the interface module. Rust keywords become raw identifiers, and a
+/// parameter named `cx` gains a trailing underscore.
+///
+/// Generation fails when two interfaces, two types, two functions, or two cases, fields, or flags
+/// map to the same Rust identifier. The diagnostic names both conflicting WIT items rather than
+/// silently renaming either one.
 ///
 /// Futures and streams nested beyond one `option` or `result` are rejected until their runtime
 /// support is available.

@@ -234,6 +234,7 @@ mod tests {
             errors: HashSet::default(),
             selected: HashMap::default(),
             with: HashMap::default(),
+            in_call_module: false,
         };
         let tokens = generator
             .host_trait(

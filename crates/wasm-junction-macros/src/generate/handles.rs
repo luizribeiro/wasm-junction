@@ -13,7 +13,7 @@ impl Generator<'_> {
     ) -> syn::Result<TokenStream> {
         let handle = handle_ident(interface)?;
         let methods = functions
-            .map(|function| self.handle_method(interface, function))
+            .map(|function| self.handle_method(function))
             .collect::<syn::Result<Vec<_>>>()?;
         Ok(quote! {
             #[doc = concat!("A typed handle for a component's `", #interface, "` export.")]
@@ -56,9 +56,9 @@ impl Generator<'_> {
         })
     }
 
-    fn handle_method(&self, interface: &str, function: &Function) -> syn::Result<TokenStream> {
+    fn handle_method(&self, function: &Function) -> syn::Result<TokenStream> {
         let method = method_ident(&function.name)?;
-        let call = call_ident(interface, &function.name)?;
+        let call = call_ident(&function.name)?;
         let names = function
             .params
             .iter()
@@ -87,12 +87,12 @@ impl Generator<'_> {
             {
                 let values = self.handle.call(
                     INTERFACE,
-                    <#call as ::wasm_junction::TypedCall>::FUNCTION,
-                    <#call as ::wasm_junction::TypedCall>::into_vals(
-                        #call { #(#names: #values,)* }
+                    <call::#call as ::wasm_junction::TypedCall>::FUNCTION,
+                    <call::#call as ::wasm_junction::TypedCall>::into_vals(
+                        call::#call { #(#names: #values,)* }
                     ),
                 ).await?;
-                let value = <#call as ::wasm_junction::TypedCall>::decode_output(&values)
+                let value = <call::#call as ::wasm_junction::TypedCall>::decode_output(&values)
                     .map_err(::wasm_junction::CallError::from)?;
                 #convert_output
             }

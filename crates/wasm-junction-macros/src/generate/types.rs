@@ -91,6 +91,8 @@ impl Generator<'_> {
             .ok_or_else(|| Self::unsupported(name, "package-less interface type"))?;
         if let Some(path) = self.with.get(&package) {
             Ok(quote!(#path::#module::#ident))
+        } else if self.in_call_module {
+            Ok(quote!(super::super::#module::#ident))
         } else {
             Ok(quote!(super::#module::#ident))
         }

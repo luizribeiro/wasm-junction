@@ -27,13 +27,13 @@ impl Generator<'_> {
             .collect::<syn::Result<Vec<_>>>()?;
         let arms = functions
             .iter()
-            .map(|function| self.provider_arm(interface, function))
+            .map(|function| self.provider_arm(function))
             .collect::<syn::Result<Vec<_>>>()?;
         let signatures = functions
             .iter()
             .map(|function| {
-                let call = call_ident(interface, &function.name)?;
-                Ok(quote!(::std::sync::Arc::new(#call::signature())))
+                let call = call_ident(&function.name)?;
+                Ok(quote!(::std::sync::Arc::new(call::#call::signature())))
             })
             .collect::<syn::Result<Vec<_>>>()?;
         let fields = resources.iter().map(
@@ -119,14 +119,14 @@ impl Generator<'_> {
         })
     }
 
-    fn provider_arm(&self, interface: &str, function: &Function) -> syn::Result<TokenStream> {
+    fn provider_arm(&self, function: &Function) -> syn::Result<TokenStream> {
         let wit_name = &function.name;
         let resource = function
             .kind
             .resource()
             .and_then(|id| self.resolve.types[id].name.as_deref());
         let method = host_method_ident(function, resource)?;
-        let call = call_ident(interface, wit_name)?;
+        let call = call_ident(wit_name)?;
         let fields = function
             .params
             .iter()
@@ -162,14 +162,14 @@ impl Generator<'_> {
         };
         Ok(quote! {
             #wit_name => {
-                let #call { #(#bindings,)* } = __wasm_junction_call
-                    .view::<#call>()?
+                let call::#call { #(#bindings,)* } = __wasm_junction_call
+                    .view::<call::#call>()?
                     .ok_or_else(|| ::wasm_junction::CallError::trap(
                         "provider received a call for another interface"
                     ))?;
                 #(#preparations)*
                 let __wasm_junction_output = #invoke?;
-                Ok(<#call as ::wasm_junction::TypedCall>::output(#output))
+                Ok(<call::#call as ::wasm_junction::TypedCall>::output(#output))
             }
         })
     }
@@ -574,6 +574,7 @@ mod tests {
             errors: HashSet::default(),
             selected: HashMap::default(),
             with: HashMap::default(),
+            in_call_module: false,
         };
         let tokens = generator
             .provider(

@@ -1,0 +1,7 @@
+package test:separate-namespaces;
+
+interface example {
+  record http2 { value: string }
+  http-2: func();
+  host: func();
+}

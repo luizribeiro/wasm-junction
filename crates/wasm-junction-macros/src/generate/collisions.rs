@@ -20,9 +20,12 @@ pub(super) fn handle_ident(interface: &str) -> syn::Result<proc_macro2::Ident> {
     rust_ident(&name)
 }
 
-pub(super) fn call_ident(interface: &str, name: &str) -> syn::Result<proc_macro2::Ident> {
-    let fixed = fixed_names(interface)?;
-    generated_ident(&name.to_upper_camel_case(), &fixed)
+pub(super) fn call_ident(name: &str) -> syn::Result<proc_macro2::Ident> {
+    rust_ident(&name.to_upper_camel_case())
+}
+
+pub(super) fn legacy_call_ident(interface: &str, name: &str) -> syn::Result<proc_macro2::Ident> {
+    generated_ident(&name.to_upper_camel_case(), &fixed_names(interface)?)
 }
 
 pub(super) fn method_ident(name: &str) -> syn::Result<proc_macro2::Ident> {
@@ -159,8 +162,9 @@ pub(super) fn check(
             };
             unique(&mut names, &rust, name, "type", span)?;
         }
+        names.clear();
         for function in interface.functions.values() {
-            let rust = call_ident(interface_name, &function.name)?.to_string();
+            let rust = call_ident(&function.name)?.to_string();
             unique(&mut names, &rust, &function.name, "function", span)?;
         }
     }
@@ -285,6 +289,28 @@ mod tests {
         let error = collision("tests/fixtures/collisions/types/wit");
         assert!(error.contains("`http2` and `http-2`"));
         assert!(error.contains("`Http2`"));
+    }
+
+    #[test]
+    fn function_collision_names_both_functions() {
+        let error = collision("tests/fixtures/collisions/functions/wit");
+        assert!(error.contains("WIT functions `http2` and `http-2`"));
+        assert!(error.contains("`Http2`"));
+    }
+
+    #[test]
+    fn call_views_do_not_clash_with_types_or_host_bindings() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/collisions/namespaces/wit");
+        let mut resolve = Resolve::default();
+        let (package, _) = resolve.push_path(path).unwrap();
+        let roots = resolve.packages[package]
+            .interfaces
+            .values()
+            .copied()
+            .collect::<Vec<_>>();
+
+        super::check(&resolve, &roots, &HashSet::new(), Span::call_site()).unwrap();
     }
 
     #[test]
