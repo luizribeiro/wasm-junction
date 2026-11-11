@@ -2,7 +2,8 @@
 
 This example assembles a WebAssembly component from an ordinary Rust host. The host provides an
 in-memory user directory, middleware traces calls in both directions, and the guest chooses a
-greeting from each user's language.
+greeting from each user's language. The user provider is linked directly to the component that
+imports it, making that component's host capabilities visible at its load site.
 
 Run it from the repository root:
 
@@ -30,7 +31,8 @@ The files are intentionally self-contained:
 - `src/bindings.rs` generates the host traits, providers, typed call views, and typed handles from
   the WIT package with `wasm_junction::bindgen!`.
 - `src/trace.rs` is the example's tracing middleware.
-- `src/lib.rs` provides users, builds the app, loads the component, and makes typed calls.
+- `src/lib.rs` builds the app, links the user provider while loading the component, and makes
+  typed calls through the loaded component handle.
 - `src/main.rs` uses Tokio to run that target-neutral workflow and print its output.
 - `tests/` runs the executable and checks its complete output.
 

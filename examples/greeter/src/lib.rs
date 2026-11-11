@@ -51,13 +51,14 @@ fn user(name: &str, language: &str) -> users::User {
 pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), Box<dyn Error>> {
     let output: Output = Arc::new(write);
     let app = App::builder()
-        .provide(users::provider(Users::new()))
         .middleware(Trace::new(output.clone()))
         .build()?;
 
-    app.load("greeter", Component::from_bytes(COMPONENT)?)
+    let loaded = app
+        .load("greeter", Component::from_bytes(COMPONENT)?)
+        .link(users::provider(Users::new()))
         .await?;
-    let greeter = app.get::<greeter::Greeter>("greeter")?;
+    let greeter = loaded.get::<greeter::Greeter>()?;
     for id in [1, 2, 99] {
         match greeter.greet(id).await? {
             Ok(message) => output(format!("result {id}: {message}")),
