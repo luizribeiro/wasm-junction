@@ -126,15 +126,30 @@ impl App {
         })
     }
 
-    /// Starts configuring a named component for loading.
+    /// Starts an explicit, per-component load.
     ///
-    /// Await the returned [`Load`] to compile and load the component.
+    /// Nothing is linked by default. Add host providers with [`Load::link`] and loaded component
+    /// exports with [`Load::link_component`], then await the builder for a [`Loaded`] handle.
+    /// Every import must have exactly one link, and middleware observes calls across every link.
+    ///
+    /// ```
+    /// use wasm_junction::{App, Component, LifecycleError, Loaded, wasi};
+    ///
+    /// # async fn load(app: &App, component: Component) -> Result<Loaded, LifecycleError> {
+    /// app.load("plugin", component)
+    ///     .link(wasi::provider().env("MODE", "preview"))
+    ///     .await
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
     /// - [`LifecycleError::DuplicateName`] when `name` is already loaded.
-    /// - [`LifecycleError::MissingImports`] when an import has no provider.
+    /// - [`LifecycleError::MissingImports`] when an import has no link.
     /// - [`LifecycleError::LinkConflict`] when multiple links serve one import.
+    /// - [`LifecycleError::Unloaded`] when a linked component was unloaded.
+    /// - [`LifecycleError::ForeignApp`] when a linked component belongs to another application.
+    /// - [`LifecycleError::SelfLink`] when the component links to itself.
     /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
     /// - [`LifecycleError::UnsupportedLink`] when the selected engine cannot serve a link.
     /// - [`LifecycleError::Compile`] when the engine cannot compile the component.
@@ -1075,7 +1090,10 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-/// An awaitable component load with its host interface links.
+/// An awaitable component load with its explicit links.
+///
+/// Use this builder to make one component's host and component capabilities visible at its load
+/// site. Awaiting it checks every import and returns a [`Loaded`] handle.
 #[must_use = "a component is not loaded until this builder is awaited"]
 pub struct Load<'a> {
     app: &'a App,
@@ -1086,19 +1104,43 @@ pub struct Load<'a> {
 }
 
 impl Load<'_> {
-    /// Links a host provider to compatible imports of this component.
+    /// Links a host provider only to this component's compatible imports.
+    ///
+    /// Link a clone separately to share a provider with another component. Overlapping links are
+    /// reported as [`LifecycleError::LinkConflict`] when the load is awaited.
     pub fn link(mut self, provided: impl Into<Provided>) -> Self {
         self.links.push(provided.into());
         self
     }
 
-    /// Links imports to the compatible exports of `component`.
+    /// Links imports to the compatible exports of an already [`Loaded`] component.
+    ///
+    /// Use this when one component imports an interface exported by another. The target must be
+    /// loaded first. Calls resolve the target at call time, follow target reloads, and pass through
+    /// middleware.
+    ///
+    /// ```
+    /// # use wasm_junction::{App, Component, LifecycleError, Loaded};
+    /// # async fn load_writer(
+    /// #     app: &App,
+    /// #     component: Component,
+    /// #     translator: &Loaded,
+    /// # ) -> Result<Loaded, LifecycleError> {
+    /// app.load("writer", component)
+    ///     .link_component(translator)
+    ///     .await
+    /// # }
+    /// ```
+    ///
     pub fn link_component(mut self, component: &Loaded) -> Self {
         self.component_links.push(component.clone());
         self
     }
 
-    /// Applies a reusable load transformation.
+    /// Applies reusable link setup to this load.
+    ///
+    /// Use this to package a related set of provider and component links as a function from
+    /// [`Load`] to [`Load`], then apply it at each component's load site.
     pub fn apply(self, transform: impl FnOnce(Self) -> Self) -> Self {
         transform(self)
     }
@@ -1118,7 +1160,46 @@ impl<'a> IntoFuture for Load<'a> {
 
 /// A cheap, cloneable handle to one loaded component identity.
 ///
-/// The handle follows reloads and does not unload the component when dropped.
+/// Use it for export lookup, untyped calls, link changes, reloads, and explicit unloads. It follows
+/// reloads but does not keep the component in use; dropping it is inert. After an unload,
+/// [`Loaded::get`] returns [`LookupError::Unloaded`], relinking and awaited reloads or unloads return
+/// [`LifecycleError::Unloaded`], and [`Loaded::call`] returns a [`CallError`] whose kind is
+/// [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable).
+///
+/// ```no_run
+/// use wasm_junction::{App, CallContext, CallError, Component};
+///
+/// wasm_junction::bindgen!({ path: "tests/fixtures/app-journal/wit" });
+///
+/// struct Host;
+///
+/// impl notes::Host for Host {
+///     fn read(&self, _cx: &CallContext, name: String) -> Result<String, CallError> {
+///         Ok(name)
+///     }
+/// }
+///
+/// impl clock::Host for Host {
+///     fn now(&self, _cx: &CallContext) -> Result<u64, CallError> {
+///         Ok(0)
+///     }
+/// }
+///
+/// # async fn lifecycle(component: Component, replacement: Component) -> Result<(), Box<dyn std::error::Error>> {
+/// let app = App::builder().build()?;
+/// let loaded = app
+///     .load("summarizer", component)
+///     .link(notes::provider(Host))
+///     .link(clock::provider(Host))
+///     .await?;
+/// let summaries = loaded.get::<summaries::Summaries>()?;
+/// let _summary = summaries.summarize("today").await?;
+/// loaded.relink(notes::provider(Host))?;
+/// loaded.reload(replacement).await?;
+/// loaded.unload().await?;
+/// # Ok(())
+/// # }
+/// ```
 #[derive(Clone)]
 pub struct Loaded {
     app: App,
@@ -1133,8 +1214,10 @@ impl Loaded {
         &self.name
     }
 
-    /// Returns a generated handle for one exported interface.
-    /// Typed handles currently identify their component by its application name.
+    /// Returns a generated handle for calling one exported interface.
+    ///
+    /// The typed handle follows reloads and, while alive, counts as a dependent that can prevent a
+    /// breaking reload or unload.
     ///
     /// # Errors
     ///
@@ -1159,8 +1242,9 @@ impl Loaded {
     ///
     /// # Errors
     ///
-    /// Returns [`CallError`] when the component was unloaded, the export is unavailable,
-    /// middleware refuses the call, or the engine reports a failure.
+    /// Returns [`CallError`] when the export is unavailable, middleware refuses the call, or the
+    /// engine reports a failure. After unload, its kind is
+    /// [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable).
     pub async fn call(
         &self,
         interface: &str,
@@ -1179,7 +1263,10 @@ impl Loaded {
             .await
     }
 
-    /// Starts replacing this component while preserving its existing links.
+    /// Starts a hot replacement while preserving links for compatible imports.
+    ///
+    /// Add links to the returned [`Reload`] when the replacement introduces imports. Calls that
+    /// already started finish on the old generation; later calls use the replacement.
     pub fn reload(&self, component: Component) -> Reload {
         Reload {
             app: self.app.clone(),
@@ -1192,7 +1279,10 @@ impl Loaded {
         }
     }
 
-    /// Starts unloading this component.
+    /// Starts explicitly unloading this component.
+    ///
+    /// Await the returned [`Unload`] to remove it. Dropping either this handle or the builder does
+    /// not unload anything.
     pub fn unload(&self) -> Unload {
         Unload {
             app: self.app.clone(),
@@ -1204,8 +1294,28 @@ impl Loaded {
 
     /// Replaces the link serving the provider's interfaces.
     ///
-    /// Each import call resolves its link when it is made. A later import call within the same
-    /// running guest call can therefore observe this replacement.
+    /// A generated host-provider replacement applies to the next matching import call. Each host
+    /// import resolves its link when it is made, so a later import within an already running guest
+    /// call can observe it. WASI settings are instead captured when a call into the component
+    /// starts, so relinking a [`crate::wasi::WasiProvider`] affects the next call into the
+    /// component. Middleware continues to observe every call through either replacement.
+    ///
+    /// ```
+    /// # use wasm_junction::{CallContext, CallError, LifecycleError, Loaded};
+    /// # wasm_junction::bindgen!({
+    /// #     path: "tests/fixtures/app-journal/wit",
+    /// #     interfaces: ["example:journal/notes@0.1.0"]
+    /// # });
+    /// # struct Notes;
+    /// # impl notes::Host for Notes {
+    /// #     fn read(&self, _cx: &CallContext, name: String) -> Result<String, CallError> {
+    /// #         Ok(name)
+    /// #     }
+    /// # }
+    /// # fn replace_notes(plugin: &Loaded) -> Result<(), LifecycleError> {
+    /// plugin.relink(notes::provider(Notes))
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1219,8 +1329,16 @@ impl Loaded {
 
     /// Replaces compatible links with links to `component`.
     ///
-    /// Each import call resolves its link when it is made. A later import call within the same
-    /// running guest call can therefore observe this replacement.
+    /// The replacement applies to the next imported call. Each imported call resolves its link
+    /// when it is made, so a later import within an already running guest call can observe it.
+    /// Middleware continues to observe every call through the replacement.
+    ///
+    /// ```
+    /// # use wasm_junction::{LifecycleError, Loaded};
+    /// # fn switch_translation(writer: &Loaded, google: &Loaded) -> Result<(), LifecycleError> {
+    /// writer.relink_component(google)
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
@@ -1245,7 +1363,27 @@ impl fmt::Debug for Loaded {
     }
 }
 
-/// An awaitable replacement of one loaded component.
+/// An awaitable hot replacement of one loaded component.
+///
+/// Obtain this from [`Loaded::reload`]. Compatible existing links carry over; add links for new
+/// imports before awaiting it. Use [`Reload::force`] only when dependents may become unavailable.
+///
+/// ```
+/// # use wasm_junction::{Component, LifecycleError, Loaded};
+/// # async fn replace(loaded: &Loaded, replacement: Component) -> Result<(), LifecycleError> {
+/// loaded.reload(replacement).await
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Awaiting returns [`LifecycleError::Unloaded`] if this identity was unloaded;
+/// [`LifecycleError::MissingImports`], [`LifecycleError::LinkConflict`], or
+/// [`LifecycleError::UnsupportedLink`] for invalid replacement links;
+/// [`LifecycleError::ForeignApp`] or [`LifecycleError::SelfLink`] for invalid component links;
+/// [`LifecycleError::ResourceExports`] for unsupported guest resources;
+/// [`LifecycleError::InUse`] for a breaking replacement with dependents; or
+/// [`LifecycleError::Compile`] when the engine cannot compile the replacement.
 #[must_use = "a component is not reloaded until this builder is awaited"]
 pub struct Reload {
     app: App,
@@ -1258,19 +1396,38 @@ pub struct Reload {
 }
 
 impl Reload {
-    /// Adds a provider link needed by the replacement component.
+    /// Adds a host provider link needed by a new replacement import.
     pub fn link(mut self, provided: impl Into<Provided>) -> Self {
         self.links.push(provided.into());
         self
     }
 
-    /// Links replacement imports to compatible exports of `component`.
+    /// Links new replacement imports to compatible exports of `component`.
+    ///
+    /// Use this when the replacement adds an import served by an already loaded component.
+    ///
+    /// ```
+    /// # use wasm_junction::{Component, LifecycleError, Loaded};
+    /// # async fn replace_writer(
+    /// #     writer: &Loaded,
+    /// #     replacement: Component,
+    /// #     translator: &Loaded,
+    /// # ) -> Result<(), LifecycleError> {
+    /// writer
+    ///     .reload(replacement)
+    ///     .link_component(translator)
+    ///     .await
+    /// # }
+    /// ```
     pub fn link_component(mut self, component: &Loaded) -> Self {
         self.component_links.push(component.clone());
         self
     }
 
     /// Allows a replacement that removes exports used by dependents.
+    ///
+    /// Later calls from those dependents fail with
+    /// [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable).
     pub const fn force(mut self) -> Self {
         self.force = true;
         self
@@ -1309,7 +1466,22 @@ impl fmt::Debug for Reload {
     }
 }
 
-/// An awaitable removal of one loaded component.
+/// An awaitable explicit removal of one loaded component.
+///
+/// Obtain this from [`Loaded::unload`]. Awaiting it refuses removal while component links or live
+/// typed handles depend on the component unless [`Unload::force`] is selected.
+///
+/// ```
+/// # use wasm_junction::{LifecycleError, Loaded};
+/// # async fn remove(loaded: &Loaded) -> Result<(), LifecycleError> {
+/// loaded.unload().await
+/// # }
+/// ```
+///
+/// # Errors
+///
+/// Awaiting returns [`LifecycleError::Unloaded`] if this identity was already unloaded, or
+/// [`LifecycleError::InUse`] while component links or live typed handles depend on it.
 #[must_use = "a component is not unloaded until this builder is awaited"]
 pub struct Unload {
     app: App,
@@ -1320,6 +1492,9 @@ pub struct Unload {
 
 impl Unload {
     /// Allows removal while components or typed handles still depend on this component.
+    ///
+    /// Their later calls fail with
+    /// [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable).
     pub const fn force(mut self) -> Self {
         self.force = true;
         self
@@ -1369,11 +1544,11 @@ pub trait InterfaceHandle: Sized {
     fn from_app(app: App, component: Arc<str>) -> Self;
 }
 
-/// A failure to load, reload, or unload a component.
+/// A failure to load, relink, reload, or unload a component.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LifecycleError {
-    /// The component identity named by a [`Loaded`] handle was unloaded.
+    /// The component identity named by a [`Loaded`] handle has been unloaded.
     Unloaded,
     /// A component handle belongs to another application.
     ForeignApp {
@@ -1393,7 +1568,7 @@ pub enum LifecycleError {
     DuplicateTarget(String),
     /// Exported interfaces define resources, which cannot yet be routed between components.
     ResourceExports(Vec<String>),
-    /// One or more imported interfaces have no provider.
+    /// One or more imported interfaces have no explicit link.
     MissingImports(Vec<String>),
     /// More than one link serves the same imported interface.
     LinkConflict {
@@ -1489,7 +1664,7 @@ fn sorted_resource_exports(mut interfaces: Vec<String>) -> Vec<String> {
     interfaces
 }
 
-/// A failure to find a loaded component or export.
+/// A failure to get an export through a [`Loaded`] handle.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookupError {

@@ -75,7 +75,7 @@ impl App {
     /// - [`LifecycleError::Unloaded`] when a target was unloaded.
     /// - [`LifecycleError::ForeignApp`] when a target belongs to another application.
     /// - [`LifecycleError::DuplicateTarget`] when a target appears more than once in the batch.
-    /// - [`LifecycleError::MissingImports`] when a replacement import has no provider after
+    /// - [`LifecycleError::MissingImports`] when a replacement import has no link after
     ///   considering the complete batch.
     /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
     /// - [`LifecycleError::InUse`] when another component or live handle still uses an export a
