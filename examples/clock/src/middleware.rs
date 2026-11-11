@@ -17,8 +17,7 @@ pub struct FixedClock;
 
 impl Middleware for FixedClock {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        let fixed = call.interface.as_ref() == "wasi:clocks/wall-clock@0.2.12"
-            && call.function.as_ref() == "now";
+        let fixed = call.interface() == "wasi:clocks/wall-clock@0.2.12" && call.function() == "now";
         let result = next.run(call).await?;
         if fixed {
             Ok(vec![Val::Record(vec![

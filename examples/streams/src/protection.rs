@@ -12,12 +12,15 @@ pub(super) struct ProtectTickets;
 
 impl Middleware for ProtectTickets {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        let stores_transcript = call.interface.as_ref() == SUPPORT_INTERFACE
-            && call.function.as_ref() == "store-transcript";
-        if stores_transcript && let Some(Val::Stream(stream)) = call.args.first_mut() {
+        let stores_transcript =
+            call.interface() == SUPPORT_INTERFACE && call.function() == "store-transcript";
+        if stores_transcript {
+            let Val::Stream(mut stream) = call.args().get("transcript")?.clone() else {
+                return Err(CallError::trap("transcript had the wrong shape"));
+            };
             let redactor = Arc::new(Mutex::new(EmailRedactor::default()));
             let flushed = redactor.clone();
-            *stream = stream.take().map_chunks_with_flush(
+            let stream = stream.take().map_chunks_with_flush(
                 move |chunk| {
                     redactor
                         .lock()
@@ -31,10 +34,10 @@ impl Middleware for ProtectTickets {
                         .finish()
                 },
             );
+            call.args_mut().set("transcript", Val::Stream(stream))?;
         }
 
-        let filters_tickets =
-            call.interface.as_ref() == SUPPORT_INTERFACE && call.function.as_ref() == "tickets";
+        let filters_tickets = call.interface() == SUPPORT_INTERFACE && call.function() == "tickets";
         let mut result = next.run(call).await?;
         if filters_tickets && let Some(Val::Stream(stream)) = result.first_mut() {
             *stream = stream.take().filter_items(

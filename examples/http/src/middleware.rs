@@ -7,9 +7,8 @@ pub struct Trace;
 
 impl Middleware for Trace {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if matches!(call.caller, Caller::Host)
-            || (call.interface.as_ref() == "wasi:http/client@0.3.0"
-                && call.function.as_ref() == "send")
+        if matches!(call.caller(), Caller::Host)
+            || (call.interface() == "wasi:http/client@0.3.0" && call.function() == "send")
         {
             println!("call {call}()");
         }
@@ -17,7 +16,7 @@ impl Middleware for Trace {
     }
 }
 
-/// Allows one origin, refuses all others, and adds a server credential.
+/// Allows one origin and refuses all others.
 pub struct OriginPolicy {
     allowed: String,
 }
@@ -30,13 +29,16 @@ impl OriginPolicy {
 }
 
 impl Middleware for OriginPolicy {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() != "wasi:http/client@0.3.0" || call.function.as_ref() != "send" {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
             return next.run(call).await;
         }
-        let method = variant_name(&call.args[1], "method")?;
-        let authority = optional_string(&call.args[3], "authority")?;
-        let path = optional_string(&call.args[4], "path")?;
+        let [method, _scheme, authority, path, _headers] = call.args().appended() else {
+            return Err(CallError::trap("send policy context had the wrong shape"));
+        };
+        let method = variant_name(method, "method")?;
+        let authority = optional_string(authority, "authority")?;
+        let path = optional_string(path, "path")?;
         let origin = if authority == self.allowed {
             "local"
         } else {
@@ -47,13 +49,6 @@ impl Middleware for OriginPolicy {
             return Err(CallError::refused("origin is not allowed"));
         }
         println!("policy allow {method} http://{origin}{path}");
-        let Val::List(headers) = &mut call.args[5] else {
-            return Err(CallError::trap("send headers had the wrong shape"));
-        };
-        headers.push(Val::Tuple(vec![
-            Val::from("x-secret"),
-            Val::from(b"example-token".to_vec()),
-        ]));
         next.run(call).await
     }
 }

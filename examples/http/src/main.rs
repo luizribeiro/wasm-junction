@@ -32,10 +32,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let allowed = fetch(&http, &authority, "/message").await?;
     println!("allowed: {allowed}");
     let request = String::from_utf8_lossy(&server.finish()?).to_ascii_lowercase();
-    if !request.contains("x-secret: example-token\r\n") || !request.contains("example-body") {
-        return Err("server did not receive the rewritten request".into());
+    if !request.contains("x-client: visible\r\n") || !request.contains("example-body") {
+        return Err("server did not receive the guest request".into());
     }
-    println!("server received rewritten header and request body");
+    println!("server received guest header and request body");
 
     let denied = fetch(&http, "blocked.invalid", "/message").await?;
     println!("blocked: {denied}");

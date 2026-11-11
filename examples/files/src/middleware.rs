@@ -10,9 +10,9 @@ pub struct Trace;
 
 impl Middleware for Trace {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if matches!(call.caller, Caller::Host)
-            || call.interface.as_ref() == "wasi:filesystem/preopens@0.2.12"
-            || (call.interface.as_ref() == FILESYSTEM_TYPES && call.function.as_ref() == OPEN_AT)
+        if matches!(call.caller(), Caller::Host)
+            || call.interface() == "wasi:filesystem/preopens@0.2.12"
+            || (call.interface() == FILESYSTEM_TYPES && call.function() == OPEN_AT)
         {
             println!("call {call}()");
         }
@@ -34,10 +34,10 @@ impl PreopenPolicy {
 
 impl Middleware for PreopenPolicy {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() != FILESYSTEM_TYPES || call.function.as_ref() != OPEN_AT {
+        if call.interface() != FILESYSTEM_TYPES || call.function() != OPEN_AT {
             return next.run(call).await;
         }
-        let Some(Val::String(preopen)) = call.args.last() else {
+        let [Val::String(preopen)] = call.args().appended() else {
             return Err(CallError::trap("open-at has no preopen context"));
         };
         if preopen == self.denied {
