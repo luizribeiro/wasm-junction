@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::{self, Display};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -80,13 +80,6 @@ struct Generation {
     imports: Vec<Arc<str>>,
     exports: Vec<Arc<str>>,
     compiled: Arc<dyn CompiledComponent>,
-}
-
-struct PendingComponent {
-    bytes: Arc<[u8]>,
-    name: String,
-    imports: Vec<String>,
-    exports: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -329,102 +322,6 @@ impl App {
         drop(components);
         self.emit(&event);
         Ok(loaded)
-    }
-
-    /// Compiles and loads a set of components as one atomic operation.
-    ///
-    /// # Errors
-    ///
-    /// No component is loaded when this method returns an error.
-    ///
-    /// - [`LifecycleError::DuplicateName`] when a name is repeated in the batch or already loaded.
-    /// - [`LifecycleError::MissingImports`] when a component has an import.
-    /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
-    /// - [`LifecycleError::Compile`] when the engine cannot compile a component.
-    pub async fn load_all<N>(
-        &self,
-        components: impl IntoIterator<Item = (N, Component)>,
-    ) -> Result<(), LifecycleError>
-    where
-        N: Into<String>,
-    {
-        let mut pending = Vec::new();
-        for (name, component) in components {
-            let ComponentParts {
-                bytes,
-                imports,
-                exports,
-                resource_exports,
-            } = component.into_parts();
-            let resource_exports = sorted_resource_exports(resource_exports);
-            if !resource_exports.is_empty() {
-                return Err(LifecycleError::ResourceExports(resource_exports));
-            }
-            pending.push(PendingComponent {
-                bytes,
-                name: name.into(),
-                imports,
-                exports,
-            });
-        }
-        Self::validate_batch(&pending, &self.lock_components())?;
-        let mut compiled = Vec::with_capacity(pending.len());
-        for component in &pending {
-            compiled.push(
-                self.0
-                    .engine
-                    .compile(component.bytes.clone())
-                    .await
-                    .map_err(LifecycleError::Compile)?,
-            );
-        }
-        let mut loaded = self.lock_components();
-        Self::validate_batch(&pending, &loaded)?;
-        let mut events = Vec::with_capacity(pending.len());
-        for (component, compiled) in pending.into_iter().zip(compiled) {
-            lock_or_recover(&self.0.unloaded).remove(&component.name);
-            events.push(Event::Load {
-                component: Arc::from(component.name.clone()),
-                exports: component.exports.iter().cloned().map(Arc::from).collect(),
-            });
-            loaded.insert(
-                component.name.clone(),
-                LoadedComponent {
-                    name: Arc::from(component.name),
-                    identity: Arc::new(()),
-                    generation: Arc::new(Generation {
-                        imports: component.imports.into_iter().map(Arc::from).collect(),
-                        exports: component.exports.into_iter().map(Arc::from).collect(),
-                        compiled,
-                    }),
-                    links: HashMap::new(),
-                    component_links: HashMap::new(),
-                    provider_links: LinkTable::default(),
-                },
-            );
-        }
-        drop(loaded);
-        for event in events {
-            self.emit(&event);
-        }
-        Ok(())
-    }
-
-    fn validate_batch(
-        pending: &[PendingComponent],
-        loaded: &BTreeMap<String, LoadedComponent>,
-    ) -> Result<(), LifecycleError> {
-        let mut names = HashSet::new();
-        for component in pending {
-            if loaded.contains_key(&component.name) || !names.insert(component.name.as_str()) {
-                return Err(LifecycleError::DuplicateName(component.name.clone()));
-            }
-        }
-        let missing = pending
-            .iter()
-            .flat_map(|component| component.imports.iter().cloned())
-            .collect();
-        missing_imports_result(missing)
     }
 
     fn check_load(

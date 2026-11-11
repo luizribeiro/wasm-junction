@@ -104,16 +104,6 @@ fn writer_component(_name: &str) -> Component {
 #[derive(Clone)]
 struct Summaries(wasm_junction::__private::Handle);
 
-struct TranslatorExport;
-
-impl InterfaceHandle for TranslatorExport {
-    const INTERFACE: &'static str = "example:translate/translator@0.1.0";
-
-    fn from_app(_app: App, _component: Arc<str>) -> Self {
-        Self
-    }
-}
-
 impl InterfaceHandle for Summaries {
     const INTERFACE: &'static str = SUMMARIES;
 
@@ -960,56 +950,6 @@ fn component_settings_are_type_indexed_per_name_and_replace_live() {
         *seen.lock().unwrap(),
         [Some("research"), Some("drafts"), None, Some("archive")]
     );
-}
-
-#[test]
-fn load_all_inserts_nothing_when_validation_fails() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    let translator = wit_component(TRANSLATOR_WIT, "service", "translator");
-    assert!(
-        block_on(app.load_all([("translator", translator), ("writer", component("writer")),]))
-            .is_err()
-    );
-    assert!(app.all::<TranslatorExport>().is_empty());
-}
-
-#[test]
-fn load_all_refuses_repeated_and_already_loaded_names() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    let first = wit_component(TRANSLATOR_WIT, "service", "translator");
-    let repeated = wit_component(TRANSLATOR_WIT, "service", "translator");
-    assert!(matches!(
-        block_on(app.load_all([("translator", first), ("translator", repeated)])),
-        Err(LifecycleError::DuplicateName(name)) if name == "translator"
-    ));
-
-    block_on(app.load("loaded", wit_component(TRANSLATOR_WIT, "service", "loaded"))).unwrap();
-    let duplicate = wit_component(TRANSLATOR_WIT, "service", "loaded");
-    assert!(matches!(
-        block_on(app.load_all([("loaded", duplicate)])),
-        Err(LifecycleError::DuplicateName(name)) if name == "loaded"
-    ));
-}
-
-#[test]
-fn load_all_inserts_nothing_when_a_later_compile_fails() {
-    let app = App::builder()
-        .engine(FailingEngine::after(1))
-        .build()
-        .unwrap();
-    let first = wit_component(TRANSLATOR_WIT, "service", "first");
-    let second = wit_component(TRANSLATOR_WIT, "service", "second");
-
-    let error = block_on(app.load_all([("first", first), ("second", second)])).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "component compilation failed: invalid adapter"
-    );
-    assert_eq!(
-        std::error::Error::source(&error).map(ToString::to_string),
-        Some("invalid adapter".to_owned())
-    );
-    assert!(app.all::<TranslatorExport>().is_empty());
 }
 
 #[test]

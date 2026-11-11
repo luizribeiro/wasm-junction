@@ -94,6 +94,13 @@
 //! let _ = wasm_junction::LifecycleError::UnknownComponent("component".into());
 //! let _ = wasm_junction::LookupError::UnknownComponent("component".into());
 //! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! let components = std::iter::empty::<(&str, wasm_junction::Component)>();
+//! let _ = app.load_all(components);
+//! # Ok::<(), wasm_junction::BuildError>(())
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
