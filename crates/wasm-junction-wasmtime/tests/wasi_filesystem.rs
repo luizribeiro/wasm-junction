@@ -421,9 +421,11 @@ impl Middleware for RewriteHandle {
                 current.id(),
                 call.invocation_id(),
             ),
-            InvalidHandle::Unscoped => {
-                wasm_junction::Resource::borrowed(current.interface(), current.name(), current.id())
-            }
+            InvalidHandle::Unscoped => wasm_junction::Resource::__borrowed(
+                current.interface(),
+                current.name(),
+                current.id(),
+            ),
         };
         call.args[0] = Val::Resource(replacement);
         next.run(call).await

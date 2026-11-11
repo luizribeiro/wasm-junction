@@ -433,7 +433,7 @@ mod tests {
 
     #[test]
     fn nested_resources_use_the_store_aware_conversion() {
-        let value = Val::Option(Some(Box::new(Val::Resource(Resource::owned(
+        let value = Val::Option(Some(Box::new(Val::Resource(Resource::__owned(
             "example:resources/host@1.0.0",
             "session",
             4,

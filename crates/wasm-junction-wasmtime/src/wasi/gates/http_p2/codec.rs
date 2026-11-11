@@ -114,9 +114,9 @@ where
 impl<T: HttpResource> From<Resource<T>> for HttpVal {
     fn from(value: Resource<T>) -> Self {
         let resource = if value.owned() {
-            JunctionResource::owned(T::INTERFACE, T::NAME, value.rep())
+            JunctionResource::__owned(T::INTERFACE, T::NAME, value.rep())
         } else {
-            JunctionResource::borrowed(T::INTERFACE, T::NAME, value.rep())
+            JunctionResource::__borrowed(T::INTERFACE, T::NAME, value.rep())
         };
         Self(Val::Resource(resource))
     }

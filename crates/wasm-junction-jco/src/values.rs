@@ -88,7 +88,7 @@ impl ResourceTracker {
     }
 
     pub(crate) fn take(&self, interface: &str, name: &str, id: u32) -> Result<Resource, CallError> {
-        let resource = Resource::owned(interface, name, id);
+        let resource = Resource::__owned(interface, name, id);
         self.resources.borrow_mut().take(&resource).ok_or_else(|| {
             CallError::refused(format!(
                 "resource `{interface}/{name}#{id}` is no longer owned"
@@ -318,10 +318,10 @@ fn default_value(ty: &ValueType) -> Result<Val, CallError> {
         }
         ValueType::Resource(resource) => Val::Resource(match resource.ownership {
             ResourceOwnership::Own => {
-                Resource::owned(resource.interface.clone(), resource.name.clone(), u32::MAX)
+                Resource::__owned(resource.interface.clone(), resource.name.clone(), u32::MAX)
             }
             ResourceOwnership::Borrow => {
-                Resource::borrowed(resource.interface.clone(), resource.name.clone(), u32::MAX)
+                Resource::__borrowed(resource.interface.clone(), resource.name.clone(), u32::MAX)
             }
         }),
     })
@@ -1096,7 +1096,7 @@ fn lift_resource(
     let resource = if expected.ownership == ResourceOwnership::Own {
         resources.take(&expected.interface, &expected.name, id)?
     } else {
-        Resource::borrowed(expected.interface.clone(), expected.name.clone(), id)
+        Resource::__borrowed(expected.interface.clone(), expected.name.clone(), id)
     };
     Ok(Val::Resource(resource))
 }
@@ -1723,7 +1723,7 @@ mod tests {
             result: None,
         };
         let resources = ResourceTracker::default();
-        let owned = Resource::owned("example:resources/host@1.0.0", "session", 7);
+        let owned = Resource::__owned("example:resources/host@1.0.0", "session", 7);
         let lowered =
             lower_args_tracked(vec![Val::Resource(owned.clone())], &signature, &resources).unwrap();
         assert!(Reflect::has(&lowered.get(0), &RESOURCE_MARKER.into()).unwrap());
@@ -1740,7 +1740,7 @@ mod tests {
                 .is_err()
         );
 
-        let borrowed = Resource::borrowed("example:resources/host@1.0.0", "session", 8);
+        let borrowed = Resource::__borrowed("example:resources/host@1.0.0", "session", 8);
         let error =
             lower_args_tracked(vec![Val::Resource(borrowed)], &signature, &resources).unwrap_err();
         assert!(error.to_string().contains("requires Own"), "{error}");

@@ -21,14 +21,20 @@ pub struct Resource {
 
 impl Resource {
     /// Creates a handle for a resource owned by the recipient.
+    ///
+    /// This runtime-internal method is not part of the public API and may change in any release.
+    #[doc(hidden)]
     #[must_use]
-    pub fn owned(interface: impl Into<Arc<str>>, name: impl Into<Arc<str>>, id: u32) -> Self {
+    pub fn __owned(interface: impl Into<Arc<str>>, name: impl Into<Arc<str>>, id: u32) -> Self {
         Self::new(interface, name, id, ResourceOwnership::Own, None)
     }
 
     /// Creates a handle borrowed for the duration of a call.
+    ///
+    /// This runtime-internal method is not part of the public API and may change in any release.
+    #[doc(hidden)]
     #[must_use]
-    pub fn borrowed(interface: impl Into<Arc<str>>, name: impl Into<Arc<str>>, id: u32) -> Self {
+    pub fn __borrowed(interface: impl Into<Arc<str>>, name: impl Into<Arc<str>>, id: u32) -> Self {
         Self::new(interface, name, id, ResourceOwnership::Borrow, None)
     }
 
@@ -282,7 +288,7 @@ impl<T: HostBound> ResourceTable<T> {
                 self.interface, self.name
             ))
         })?;
-        Ok(Resource::owned(
+        Ok(Resource::__owned(
             self.interface.clone(),
             self.name.clone(),
             id,
@@ -420,7 +426,7 @@ mod tests {
 
     #[test]
     fn resource_value_preserves_identity_and_ownership() {
-        let resource = Resource::borrowed("example:host/files@1.0.0", "file", 7);
+        let resource = Resource::__borrowed("example:host/files@1.0.0", "file", 7);
         assert_eq!(resource.interface(), "example:host/files@1.0.0");
         assert_eq!(resource.name(), "file");
         assert_eq!(resource.id(), 7);
@@ -446,7 +452,7 @@ mod tests {
 
     #[test]
     fn lowering_validation_reports_whether_ownership_needs_tracking() {
-        let owned = Resource::owned("example:notes/store@1.0.0", "note", 7);
+        let owned = Resource::__owned("example:notes/store@1.0.0", "note", 7);
         assert!(
             validate_resource_lowering(
                 &owned,
@@ -477,7 +483,7 @@ mod tests {
         );
         for resource in [
             foreign,
-            Resource::borrowed("wasi:io/poll@0.2.12", "pollable", 3),
+            Resource::__borrowed("wasi:io/poll@0.2.12", "pollable", 3),
         ] {
             let error = validate_resource_for_invocation(
                 &resource,
@@ -502,7 +508,7 @@ mod tests {
     fn table_keeps_borrows_and_consumes_owned_values() {
         let table = ResourceTable::new("example:host/api@1.0.0", "session");
         let owned = table.insert(String::from("Ada")).unwrap();
-        let borrowed = Resource::borrowed(owned.interface(), owned.name(), owned.id());
+        let borrowed = owned.borrow();
         assert_eq!(table.with(&borrowed, String::len).unwrap(), 3);
         assert!(
             table
@@ -524,7 +530,7 @@ mod tests {
     #[test]
     fn table_rejects_other_resource_types() {
         let table: ResourceTable<()> = ResourceTable::new("example:host/api@1.0.0", "session");
-        let wrong = Resource::owned("example:host/api@1.0.0", "file", 0);
+        let wrong = Resource::__owned("example:host/api@1.0.0", "file", 0);
         assert!(
             table
                 .with(&wrong, |()| ())

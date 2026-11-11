@@ -379,9 +379,9 @@ impl Middleware for CorruptHandle {
                 };
                 resource
             }
-            HandleFault::Mistyped => Resource::owned(current.interface(), "fields", current.id()),
+            HandleFault::Mistyped => Resource::__owned(current.interface(), "fields", current.id()),
             HandleFault::Unscoped => {
-                Resource::owned(current.interface(), current.name(), current.id())
+                Resource::__owned(current.interface(), current.name(), current.id())
             }
         };
         call.args[0] = Val::Resource(replacement);

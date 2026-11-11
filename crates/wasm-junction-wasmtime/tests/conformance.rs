@@ -20,8 +20,8 @@ use wasm_junction_conformance::{
     ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE,
     WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
     reload_v2_component, resource_component, run, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_raw_resource_id_lending, run_reload, run_resource_refusal,
-    run_resources, run_routed, sample_note, translator_component, trap_component, writer_component,
+    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
+    sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -283,12 +283,6 @@ fn guests_cannot_use_resource_handles_they_do_not_hold() {
 }
 
 #[test]
-#[ignore = "host code can mint handles from raw ids"]
-fn host_minted_handles_cannot_reach_another_components_resource() {
-    block_on(run_raw_resource_id_lending(WasmtimeEngine::new().unwrap())).unwrap();
-}
-
-#[test]
 fn completed_invocation_cleans_up_retained_host_resources() {
     let host = ResourceHost::default();
     let app = App::builder()
@@ -320,7 +314,7 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
         "[constructor]session",
         vec![Val::from("Lin")],
     ));
-    let borrowed = wasm_junction::Resource::borrowed(owned.interface(), owned.name(), owned.id());
+    let borrowed = owned.borrow();
     let inspected = block_on(app.call(
         "resource-client",
         RESOURCE_CLIENT,
@@ -331,7 +325,7 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     assert_eq!(inspected, [Val::from("profile:Lin")]);
     assert_eq!(host.active_resources(), 1);
 
-    let borrowed = Resource::borrowed(owned.interface(), owned.name(), owned.id());
+    let borrowed = owned.borrow();
     let error = block_on(app.call(
         "resource-client",
         RESOURCE_CLIENT,
@@ -422,7 +416,7 @@ impl Provider for DuplicateResourceResults {
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
             match call.function.as_ref() {
-                "[constructor]session" => Ok(vec![Val::Resource(Resource::owned(
+                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
                     RESOURCE_HOST,
                     "session",
                     0,
@@ -466,7 +460,7 @@ impl Provider for WrongResourceResult {
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
             match call.function.as_ref() {
-                "[constructor]session" => Ok(vec![Val::Resource(Resource::owned(
+                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
                     RESOURCE_HOST,
                     "file",
                     0,

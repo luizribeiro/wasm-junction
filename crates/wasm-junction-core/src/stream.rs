@@ -915,8 +915,8 @@ mod tests {
     #[test]
     fn resource_stream_preserves_handles() {
         let resources = [
-            crate::Resource::owned("example:notes/store@1.0.0", "note", 3),
-            crate::Resource::owned("example:notes/store@1.0.0", "note", 5),
+            crate::Resource::__owned("example:notes/store@1.0.0", "note", 3),
+            crate::Resource::__owned("example:notes/store@1.0.0", "note", 5),
         ];
         let input = InputStream::<crate::Resource>::from_handle(StreamHandle::from(
             OutputStream::from_items(resources.clone()),

@@ -585,9 +585,9 @@ pub(crate) fn lift_resource(
         .filter(|definition| definition.runtime_type == resource.ty())
         .ok_or_else(|| wasmtime::Error::msg("unknown host resource type"))?;
     let make = if owned {
-        Resource::owned
+        Resource::__owned
     } else {
-        Resource::borrowed
+        Resource::__borrowed
     };
     let resource = make(
         definition.interface.clone(),

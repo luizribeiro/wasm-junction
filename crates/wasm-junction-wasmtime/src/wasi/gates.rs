@@ -600,9 +600,9 @@ impl<T: WitResource> TryFrom<WasiVal> for Resource<T> {
 
 fn resource_to_val<T>(resource: &Resource<T>, interface: &str, name: &str) -> Val {
     Val::Resource(if resource.owned() {
-        JunctionResource::owned(interface, name, resource.rep())
+        JunctionResource::__owned(interface, name, resource.rep())
     } else {
-        JunctionResource::borrowed(interface, name, resource.rep())
+        JunctionResource::__borrowed(interface, name, resource.rep())
     })
 }
 
@@ -1826,11 +1826,9 @@ mod tests {
     fn nested_resources_receive_invocation_provenance() {
         let invocation = InvocationId::__from_counter(9);
         let value = scope(
-            Val::Result(Ok(Some(Box::new(Val::Resource(JunctionResource::owned(
-                "test:api/types",
-                "item",
-                4,
-            )))))),
+            Val::Result(Ok(Some(Box::new(Val::Resource(
+                JunctionResource::__owned("test:api/types", "item", 4),
+            ))))),
             invocation,
         );
         let Val::Result(Ok(Some(value))) = value else {

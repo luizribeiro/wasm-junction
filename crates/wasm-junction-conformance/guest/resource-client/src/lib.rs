@@ -52,10 +52,6 @@ impl bindings::exports::example::resources::client::Guest for Component {
     fn return_sessions() -> Vec<Session> {
         vec![Session::new("Ada"), Session::new("Grace")]
     }
-
-    async fn open_and_hold() {
-        Session::new("kept-by-a").hold().await;
-    }
 }
 
 bindings::export!(Component with_types_in bindings);

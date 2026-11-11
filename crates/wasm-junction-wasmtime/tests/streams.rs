@@ -45,7 +45,7 @@ impl Provider for InvalidResourceStreamHost {
                     if call != 1 {
                         self.0.active.fetch_add(1, Ordering::Relaxed);
                     }
-                    Ok(vec![Val::Resource(Resource::owned(
+                    Ok(vec![Val::Resource(Resource::__owned(
                         RESOURCE_HOST,
                         "session",
                         id,
@@ -53,10 +53,14 @@ impl Provider for InvalidResourceStreamHost {
                 }
                 "sessions" => {
                     self.0.active.fetch_add(1, Ordering::Relaxed);
-                    let valid = Val::Resource(Resource::owned(RESOURCE_HOST, "session", 0));
+                    let valid = Val::Resource(Resource::__owned(RESOURCE_HOST, "session", 0));
                     let items = vec![
                         valid,
-                        Val::Resource(Resource::owned("example:foreign/host@1.0.0", "session", 7)),
+                        Val::Resource(Resource::__owned(
+                            "example:foreign/host@1.0.0",
+                            "session",
+                            7,
+                        )),
                     ];
                     Ok(vec![OutputStream::from_items(items).into()])
                 }
@@ -437,7 +441,7 @@ fn resource_stream_items_are_checked_as_invocation_handles() {
             );
             assert_eq!(host.active_resources(), 0);
 
-            let foreign = OutputStream::from_items([Resource::owned(
+            let foreign = OutputStream::from_items([Resource::__owned(
                 "example:foreign/host@1.0.0",
                 "session",
                 7,

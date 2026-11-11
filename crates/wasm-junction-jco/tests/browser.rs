@@ -28,9 +28,9 @@ use wasm_junction_conformance::{
     TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
     cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
     reload_v2_component, resource_component, resource_stream_component, run_default,
-    run_host_owned_resource_lending, run_raw_resource_id_lending, run_reload, run_resource_refusal,
-    run_resources, run_routed, run_streams, sample_note, sample_summary, stream_component,
-    translator_component, trap_component, value_stream_component, writer_component,
+    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
+    run_streams, sample_note, sample_summary, stream_component, translator_component,
+    trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 
@@ -324,12 +324,6 @@ async fn hosts_can_lend_owned_resources_to_another_component() {
 }
 
 #[wasm_bindgen_test]
-#[ignore = "host code can mint handles from raw ids"]
-async fn host_minted_handles_cannot_reach_another_components_resource() {
-    run_raw_resource_id_lending(JcoEngine::new()).await.unwrap();
-}
-
-#[wasm_bindgen_test]
 async fn refused_resource_call_defers_the_drop_to_cleanup() {
     run_resource_refusal(JcoEngine::new()).await.unwrap();
 }
@@ -539,7 +533,7 @@ impl Provider for InvalidResourceStreamHost {
                     if call != 1 {
                         self.0.active.fetch_add(1, Ordering::Relaxed);
                     }
-                    Ok(vec![Resource::owned(RESOURCE_HOST, "session", id).into()])
+                    Ok(vec![Resource::__owned(RESOURCE_HOST, "session", id).into()])
                 }
                 "[method]session.profile" => Ok(vec![Val::from("profile:recovered")]),
                 "accept-sessions" => {
@@ -609,8 +603,11 @@ async fn resource_streams_reject_foreign_handles_and_recover() {
     );
     assert_eq!(host.0.active.load(Ordering::Relaxed), 0);
 
-    let foreign =
-        OutputStream::from_items([Resource::owned("example:foreign/host@1.0.0", "session", 7)]);
+    let foreign = OutputStream::from_items([Resource::__owned(
+        "example:foreign/host@1.0.0",
+        "session",
+        7,
+    )]);
     let error = app
         .call(
             "resources",
@@ -1010,7 +1007,7 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     let owned = one_resource(
         &call_resource_host(&app, "[constructor]session", vec![Val::from("Lin")]).await,
     );
-    let borrowed = Resource::borrowed(owned.interface(), owned.name(), owned.id());
+    let borrowed = owned.borrow();
     let inspected = app
         .call(
             "resource-client",
@@ -1023,7 +1020,7 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     assert_eq!(inspected, [Val::from("profile:Lin")]);
     assert_eq!(host.active_resources(), 1);
 
-    let borrowed = Resource::borrowed(owned.interface(), owned.name(), owned.id());
+    let borrowed = owned.borrow();
     let error = app
         .call(
             "resource-client",
@@ -1081,7 +1078,7 @@ impl Provider for WrongResourceResult {
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
             match call.function.as_ref() {
-                "[constructor]session" => Ok(vec![Val::Resource(Resource::owned(
+                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
                     wasm_junction_conformance::RESOURCE_HOST,
                     "file",
                     0,

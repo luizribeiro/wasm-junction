@@ -56,7 +56,7 @@ impl Middleware for RewriteHandle {
                 call.invocation_id(),
             ),
             InvalidHandle::Unscoped => {
-                Resource::borrowed(current.interface(), current.name(), current.id())
+                Resource::__borrowed(current.interface(), current.name(), current.id())
             }
             InvalidHandle::Nonexistent => Resource::__borrowed_for_invocation(
                 current.interface(),

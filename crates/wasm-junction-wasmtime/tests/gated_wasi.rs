@@ -191,7 +191,7 @@ impl Middleware for RewriteTerminalInput {
                     current.id(),
                     call.invocation_id(),
                 )),
-                Self::Unscoped => Some(Resource::owned(
+                Self::Unscoped => Some(Resource::__owned(
                     current.interface(),
                     current.name(),
                     current.id(),
@@ -311,7 +311,7 @@ impl Middleware for RewriteOutputStream {
                     current.id(),
                     invocation,
                 )),
-                Self::Unscoped => Some(Resource::borrowed(
+                Self::Unscoped => Some(Resource::__borrowed(
                     current.interface(),
                     current.name(),
                     current.id(),
@@ -333,7 +333,7 @@ impl Middleware for UnscopeInputStream {
             let Val::Resource(current) = &call.args[0] else {
                 panic!("read did not receive a stream");
             };
-            call.args[0] = Val::Resource(Resource::borrowed(
+            call.args[0] = Val::Resource(Resource::__borrowed(
                 current.interface(),
                 current.name(),
                 current.id(),
@@ -365,7 +365,7 @@ impl Middleware for RewriteError {
                     call.invocation_id(),
                 ),
                 Self::Unscoped => {
-                    Resource::borrowed(current.interface(), current.name(), current.id())
+                    Resource::__borrowed(current.interface(), current.name(), current.id())
                 }
             });
         }
@@ -419,7 +419,7 @@ impl Middleware for RewritePollable {
                     current.id(),
                     invocation,
                 )),
-                Self::Unscoped => Some(Resource::borrowed(
+                Self::Unscoped => Some(Resource::__borrowed(
                     current.interface(),
                     current.name(),
                     current.id(),

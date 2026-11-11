@@ -212,7 +212,7 @@ fn host_resources_use_associated_values_and_arc_forwarding() {
 
 #[test]
 fn typed_surfaces_keep_resource_ids() {
-    let resource = Resource::owned(resources::INTERFACE, "session", 7);
+    let resource = Resource::__owned(resources::INTERFACE, "session", 7);
     let call = resources::Consume {
         value: resource.clone(),
     };
@@ -236,7 +236,7 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
     };
 
     let session = one_resource(&call("open", vec![Val::from("Ada")]).unwrap());
-    let borrowed = Resource::borrowed(session.interface(), session.name(), session.id());
+    let borrowed = session.borrow();
     assert_eq!(
         call("profile", vec![Val::Resource(borrowed.clone())]).unwrap(),
         [Val::from("profile:Ada")]
@@ -274,21 +274,13 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
     ))
     .unwrap();
     assert_eq!(*host.dropped.lock().unwrap(), ["Ada"]);
-    let stale = Resource::borrowed(session.interface(), session.name(), session.id());
+    let stale = session.borrow();
     let error = call("profile", vec![Val::Resource(stale)]).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Trap);
     assert!(error.to_string().contains("unknown resource"));
 
     let refused = one_resource(&call("open", vec![Val::from("refuse")]).unwrap());
-    let error = call(
-        "profile",
-        vec![Val::Resource(Resource::borrowed(
-            refused.interface(),
-            refused.name(),
-            refused.id(),
-        ))],
-    )
-    .unwrap_err();
+    let error = call("profile", vec![Val::Resource(refused.borrow())]).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "profile is private");
 
@@ -331,7 +323,7 @@ fn provided_clones_share_resource_tables() {
         ))
         .unwrap(),
     );
-    let borrowed = Resource::borrowed(session.interface(), session.name(), session.id());
+    let borrowed = session.borrow();
     let profile = support::block_on(second_app.call(
         "plugin",
         support::RESOURCE_BINDGEN_CLIENT,
@@ -362,7 +354,7 @@ fn provided_clones_share_resource_tables() {
 #[test]
 fn generated_provider_rejects_the_wrong_resource_type() {
     let app = resource_app(Arc::new(ResourceHost::default()));
-    let wrong = Resource::borrowed(resources::INTERFACE, "host", 0);
+    let wrong = Resource::__borrowed(resources::INTERFACE, "host", 0);
     let error = support::block_on(app.call(
         "plugin",
         support::RESOURCE_BINDGEN_CLIENT,
@@ -420,15 +412,15 @@ fn resource_streams_use_host_values_and_reject_invalid_handles() {
 
     for (resource, message) in [
         (
-            Resource::owned(resources::INTERFACE, "session", u32::MAX),
+            Resource::__owned(resources::INTERFACE, "session", u32::MAX),
             "unknown resource",
         ),
         (
-            Resource::owned(resources::INTERFACE, "host", 0),
+            Resource::__owned(resources::INTERFACE, "host", 0),
             "expected resource",
         ),
         (
-            Resource::owned("test:foreign/resources@1.0.0", "session", 0),
+            Resource::__owned("test:foreign/resources@1.0.0", "session", 0),
             "expected resource",
         ),
     ] {
@@ -490,7 +482,7 @@ fn async_resource_borrows_release_the_table_lock() {
         .unwrap(),
     );
     host.gate.pause();
-    let borrowed = Resource::borrowed(session.interface(), session.name(), session.id());
+    let borrowed = session.borrow();
     let mut profile = std::pin::pin!(app.call(
         "plugin",
         support::RESOURCE_BINDGEN_CLIENT,

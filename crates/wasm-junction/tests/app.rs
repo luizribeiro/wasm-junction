@@ -294,7 +294,7 @@ fn loaded_component_exports_satisfy_compatible_imports() {
         "writer",
         "example:writer/article@1.0.0",
         "write",
-        vec![Val::Resource(Resource::owned(
+        vec![Val::Resource(Resource::__owned(
             "example:host/files@1.0.0",
             "file",
             0,

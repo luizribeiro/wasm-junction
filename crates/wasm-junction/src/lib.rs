@@ -35,6 +35,14 @@ mod provider;
 /// ```compile_fail,E0599
 /// let _ = wasm_junction::Provided::new;
 /// ```
+///
+/// ```compile_fail,E0599
+/// let _ = wasm_junction::Resource::owned("example:notes/store@1.0.0", "note", 0);
+/// ```
+///
+/// ```compile_fail,E0599
+/// let _ = wasm_junction::Resource::borrowed("example:notes/store@1.0.0", "note", 0);
+/// ```
 #[doc(hidden)]
 pub mod __private {
     pub use crate::app::Handle;

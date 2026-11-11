@@ -382,7 +382,7 @@ mod tests {
                             descriptor,
                             InvocationId::__from_counter(2),
                         ),
-                        JunctionResource::borrowed(INTERFACE, DESCRIPTOR, descriptor),
+                        JunctionResource::__borrowed(INTERFACE, DESCRIPTOR, descriptor),
                     ];
                     for resource in invalid {
                         let error = validate_context(

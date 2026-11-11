@@ -1325,7 +1325,7 @@ impl Middleware for RewriteTerminalInput {
                     current.id(),
                     call.invocation_id(),
                 ),
-                Self::Unscoped => wasm_junction::Resource::owned(
+                Self::Unscoped => wasm_junction::Resource::__owned(
                     current.interface(),
                     current.name(),
                     current.id(),

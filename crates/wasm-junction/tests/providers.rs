@@ -74,7 +74,7 @@ fn provided_value_names_its_interface() {
 
 #[test]
 fn providers_without_resources_refuse_drops() {
-    let resource = Resource::owned(NOTES, "session", 3);
+    let resource = Resource::__owned(NOTES, "session", 3);
     let error = provider()
         .drop_resource(&CallContext::for_test("summarizer"), resource)
         .unwrap_err();
