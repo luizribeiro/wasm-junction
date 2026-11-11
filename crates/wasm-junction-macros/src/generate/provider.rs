@@ -102,7 +102,7 @@ impl Generator<'_> {
                     ::std::result::Result<::wasm_junction::Vals, ::wasm_junction::CallError>,
                 > {
                     ::std::boxed::Box::pin(async move {
-                        match __wasm_junction_call.function.as_ref() {
+                        match __wasm_junction_call.function() {
                             #(#arms,)*
                             function => Err(::wasm_junction::CallError::refused(
                                 ::std::format!(
@@ -162,10 +162,11 @@ impl Generator<'_> {
         };
         Ok(quote! {
             #wit_name => {
-                let #call { #(#bindings,)* } =
-                    <#call as ::wasm_junction::TypedCall>::from_vals(
-                        &__wasm_junction_call.args,
-                    )?;
+                let #call { #(#bindings,)* } = __wasm_junction_call
+                    .view::<#call>()?
+                    .ok_or_else(|| ::wasm_junction::CallError::trap(
+                        "provider received a call for another interface"
+                    ))?;
                 #(#preparations)*
                 let __wasm_junction_output = #invoke?;
                 Ok(<#call as ::wasm_junction::TypedCall>::output(#output))
