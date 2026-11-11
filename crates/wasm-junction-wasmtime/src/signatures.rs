@@ -300,6 +300,27 @@ fn resource_type(
 mod tests {
     use super::*;
     use wasmtime::Config;
+    use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
+    use wit_parser::{ManglingAndAbi, Resolve};
+
+    fn component_from_wit(wit: &str) -> (Engine, Component) {
+        let mut resolve = Resolve::default();
+        let package = resolve.push_str("signature-test.wit", wit).unwrap();
+        let world = resolve.select_world(&[package], Some("test")).unwrap();
+        let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32);
+        embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8).unwrap();
+        let bytes = ComponentEncoder::default()
+            .module(&module)
+            .unwrap()
+            .validate(true)
+            .encode()
+            .unwrap();
+        let mut config = Config::new();
+        config.wasm_component_model_async(true);
+        let engine = Engine::new(&config).unwrap();
+        let component = Component::new(&engine, bytes).unwrap();
+        (engine, component)
+    }
 
     #[test]
     fn reads_named_export_signature_from_component_types() {
@@ -326,6 +347,52 @@ mod tests {
             ]
         );
         assert_eq!(signature.result(), Some(&ValType::String));
+    }
+
+    #[test]
+    fn extracts_record_variant_result_and_resource_shapes() {
+        let (engine, component) = component_from_wit(
+            "package test:shapes@1.0.0;
+             interface api {
+               resource note;
+               record entry { title: string }
+               variant outcome { saved(entry), denied }
+               inspect: func(note: borrow<note>, entry: entry) -> result<outcome, string>;
+             }
+             world test { export api; }",
+        );
+
+        let signatures = collect(&component, &engine).unwrap();
+        let signature = signatures
+            .exports
+            .get("test:shapes/api@1.0.0")
+            .and_then(|functions| functions.get("inspect"))
+            .unwrap();
+        let entry = ValType::Record(vec![(Arc::from("title"), ValType::String)]);
+        assert_eq!(
+            signature.params(),
+            &[
+                (
+                    Arc::from("note"),
+                    ValType::Resource {
+                        interface: Arc::from("test:shapes/api@1.0.0"),
+                        name: Arc::from("note"),
+                        ownership: ResourceOwnership::Borrow,
+                    },
+                ),
+                (Arc::from("entry"), entry.clone()),
+            ]
+        );
+        assert_eq!(
+            signature.result(),
+            Some(&ValType::Result {
+                ok: Some(Box::new(ValType::Variant(vec![
+                    (Arc::from("saved"), Some(entry)),
+                    (Arc::from("denied"), None),
+                ]))),
+                err: Some(Box::new(ValType::String)),
+            })
+        );
     }
 
     #[test]
