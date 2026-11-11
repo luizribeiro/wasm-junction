@@ -11,6 +11,7 @@ mod future_value;
 mod interface;
 mod invocation;
 mod resource;
+mod signature;
 mod stream;
 mod val_type;
 mod values;
@@ -29,6 +30,7 @@ pub use resource::{
     Resource, ResourceOwnership, ResourceTable, validate_resource_for_invocation,
     validate_resource_lowering,
 };
+pub use signature::Signature;
 pub use stream::{InputStream, OutputStream, OutputStreamWriter, StreamError, StreamHandle};
 pub use val_type::ValType;
 pub use values::{TypeError, Val, Vals};
