@@ -8,14 +8,11 @@
 use crate::__engine::WASI_PROVIDER_NAME;
 use crate::Provided;
 
-/// Registers the selected engine's WASI Preview 2 implementation.
+/// Returns a link to the selected engine's WASI Preview 2 implementation.
 ///
 /// Use this when components import WASI. Without it, loading such a component reports
-/// [`LifecycleError::MissingImports`](crate::LifecycleError::MissingImports). Registering it
-/// twice, or alongside an application provider for the same interface, returns
-/// [`BuildError::DuplicateProvider`](crate::BuildError::DuplicateProvider).
-/// An engine without WASI returns
-/// [`BuildError::UnsupportedEngineProvider`](crate::BuildError::UnsupportedEngineProvider).
+/// [`LifecycleError::MissingImports`](crate::LifecycleError::MissingImports). An engine without
+/// WASI reports [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink).
 ///
 /// Preview 2 and Preview 3 filesystem descriptor methods expose their declared WIT arguments
 /// first, followed by the guest path of each descriptor argument in the same order, with the
@@ -34,11 +31,11 @@ use crate::Provided;
 /// handle followed by the same policy value.
 ///
 /// ```
-/// use wasm_junction::{App, BuildError, wasi};
+/// use wasm_junction::{App, Component, LifecycleError, wasi};
 ///
-/// # fn build() -> Result<(), BuildError> {
-/// let app = App::builder().provide(wasi::provider()).build()?;
-/// # let _ = app;
+/// # async fn load(app: &App, component: Component) -> Result<(), LifecycleError> {
+/// let loaded = app.load("plugin", component).link(wasi::provider()).await?;
+/// # let _ = loaded;
 /// # Ok(())
 /// # }
 /// ```
@@ -53,12 +50,12 @@ pub mod http {
     use crate::__engine::WASI_HTTP_PROVIDER_NAME;
     use crate::Provided;
 
-    /// Registers the selected engine's WASI outgoing HTTP implementation.
+    /// Returns a link to the selected engine's WASI outgoing HTTP implementation.
     ///
     /// Use this together with [`super::provider`] for components that import
     /// `wasi:http/outgoing-handler@0.2.12` or, with the `wasi-p3` feature,
     /// `wasi:http/client@0.3.0`. An engine without outgoing HTTP support returns
-    /// [`BuildError::UnsupportedEngineProvider`](crate::BuildError::UnsupportedEngineProvider).
+    /// [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink).
     ///
     /// Middleware sees `outgoing-handler.handle` and `client.send` arguments as the owned request
     /// handle followed by method, optional scheme, optional authority, optional path-with-query,
