@@ -19,6 +19,14 @@ mod provider;
 /// Implementation details used by bindings generated with [`bindgen!`].
 ///
 /// This module is not part of the public API and may change in any release.
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::Handle;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::ResourceTable;
+/// ```
 #[doc(hidden)]
 pub mod __private {
     pub use crate::app::Handle;
@@ -29,9 +37,8 @@ pub mod __private {
 pub mod wasi;
 
 pub use app::{
-    App, AppBuilder, BuildError, Candidate, CheckError, ConfigureError, GetError, Handle,
-    InterfaceHandle, IssueKind, LinkError, LoadError, MissingImports, ReloadError, ResolutionIssue,
-    UnloadError,
+    App, AppBuilder, BuildError, Candidate, CheckError, ConfigureError, GetError, InterfaceHandle,
+    IssueKind, LinkError, LoadError, MissingImports, ReloadError, ResolutionIssue, UnloadError,
 };
 pub use call::{Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};
@@ -42,9 +49,9 @@ pub use wasm_junction_core::{
     Access, BoxFuture, CallError, CallErrorKind, ChannelDirection, CompiledComponent, Engine,
     EngineError, EngineEvent, Extensions, FutureHandle, GuestBacktrace, GuestFrame, HostBound,
     ImportDispatcher, ImportTarget, InputStream, InvocationContext, InvocationId, MaybeSend,
-    OutputStream, OutputStreamWriter, Resource, ResourceOwnership, ResourceTable, StreamError,
-    StreamHandle, TrapCode, TypeError, Val, Vals, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME,
-    WasiSettings, validate_resource_for_invocation,
+    OutputStream, OutputStreamWriter, Resource, ResourceOwnership, StreamError, StreamHandle,
+    TrapCode, TypeError, Val, Vals, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
+    validate_resource_for_invocation,
 };
 /// Generates bindings for every interface in a local WIT package.
 ///

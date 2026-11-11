@@ -14,8 +14,8 @@ pub trait Provider: HostBound {
     /// Drops one owned resource after its guest handle is released.
     ///
     /// The hand-written default is unavailable because this base trait stores no resource value.
-    /// Generated providers override it to remove the value from their
-    /// [`ResourceTable`](crate::ResourceTable) and drop that value by default.
+    /// Generated providers override it to remove the value from their internal `ResourceTable`
+    /// and drop that value by default.
     /// The context identifies the component that released the handle and carries its invocation
     /// data.
     ///
