@@ -4,9 +4,9 @@ use std::future::{Future, poll_fn};
 use std::sync::Arc;
 use std::task::Poll;
 
+use wasm_junction::__engine::{Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, Call, CallError, CallErrorKind, Component, Engine, ImportDispatcher, InvocationContext,
-    Middleware, Next, Resource, Val, Vals,
+    App, Call, CallError, CallErrorKind, Component, Middleware, Next, Resource, Val, Vals,
 };
 
 use crate::host::summary;
