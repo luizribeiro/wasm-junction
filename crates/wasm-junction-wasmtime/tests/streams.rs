@@ -35,7 +35,7 @@ impl Provider for InvalidResourceStreamHost {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            match call.function.as_ref() {
+            match call.function() {
                 "[constructor]session" => {
                     let call = self.0.constructor_calls.fetch_add(1, Ordering::Relaxed);
                     let id = match call {
@@ -66,9 +66,7 @@ impl Provider for InvalidResourceStreamHost {
                 }
                 "[method]session.profile" => Ok(vec![Val::from("profile:recovered")]),
                 "accept-sessions" => {
-                    let [Val::Stream(stream)] = <[_; 1]>::try_from(call.args)
-                        .map_err(|_| CallError::trap("accept-sessions expects one stream"))?
-                    else {
+                    let Val::Stream(stream) = call.args().get("values")?.clone() else {
                         return Err(CallError::trap("accept-sessions expects a stream"));
                     };
                     let input = InputStream::<Resource>::from_handle(stream)?;
