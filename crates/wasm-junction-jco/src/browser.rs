@@ -778,6 +778,13 @@ mod tests {
         }
     }
 
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "the test dispatcher stays on the browser thread"
+        )
+    )]
     #[wasm_bindgen_test]
     async fn remembered_failure_blocks_bridge_dispatch_and_drop() {
         let dispatcher = Arc::new(CountingDispatcher::default());
@@ -809,6 +816,13 @@ mod tests {
         assert_eq!(dispatcher.0.get(), 0);
     }
 
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "the test dispatcher stays on the browser thread"
+        )
+    )]
     #[wasm_bindgen_test]
     async fn cleanup_ends_a_pump_blocked_in_a_guest_read() {
         let dispatcher = Arc::new(CountingDispatcher::default());

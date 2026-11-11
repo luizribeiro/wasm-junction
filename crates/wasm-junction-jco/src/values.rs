@@ -1354,6 +1354,13 @@ mod tests {
         assert!(error.to_string().contains("store ends with each call"));
     }
 
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "the test dispatcher stays on the browser thread"
+        )
+    )]
     #[wasm_bindgen_test]
     async fn lowers_value_stream_chunks_and_refuses_guest_stream_results() {
         let tracker = ResourceTracker::default();
@@ -1482,7 +1489,7 @@ mod tests {
     #[wasm_bindgen_test]
     fn refuses_a_missing_record_field() {
         let error = lift_error(
-            Object::new().into(),
+            &Object::new().into(),
             ValueType::Record(vec![crate::types::FieldType {
                 name: "title".to_owned(),
                 js_name: "title".to_owned(),
@@ -1679,7 +1686,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn refuses_an_out_of_range_u8() {
-        let error = lift_error(JsValue::from_f64(300.0), ValueType::U8);
+        let error = lift_error(&JsValue::from_f64(300.0), ValueType::U8);
         assert!(error.contains("WIT `u8`"), "{error}");
         assert!(error.contains("300"), "{error}");
         assert!(error.contains("out of range"), "{error}");
@@ -1687,7 +1694,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn refuses_a_fractional_s32() {
-        let error = lift_error(JsValue::from_f64(3.5), ValueType::S32);
+        let error = lift_error(&JsValue::from_f64(3.5), ValueType::S32);
         assert!(error.contains("WIT `s32`"), "{error}");
         assert!(error.contains("3.5"), "{error}");
         assert!(error.contains("expected an integer"), "{error}");
@@ -1699,14 +1706,14 @@ mod tests {
             (BigInt::from(u128::MAX).into(), ValueType::U64),
             (BigInt::from(u64::MAX).into(), ValueType::S64),
         ] {
-            let error = lift_error(value, ty);
+            let error = lift_error(&value, ty);
             assert!(error.contains("out of range"), "{error}");
         }
     }
 
     #[wasm_bindgen_test]
     fn refuses_a_string_where_a_number_is_expected() {
-        let error = lift_error(JsValue::from_str("three"), ValueType::U32);
+        let error = lift_error(&JsValue::from_str("three"), ValueType::U32);
         assert!(error.contains("WIT `u32`"), "{error}");
         assert!(error.contains("three"), "{error}");
     }
@@ -1768,9 +1775,9 @@ mod tests {
         );
     }
 
-    fn lift_error(value: JsValue, expected: ValueType) -> String {
+    fn lift_error(value: &JsValue, expected: ValueType) -> String {
         let arguments = Array::new();
-        arguments.push(&value);
+        arguments.push(value);
         lift_args(
             &arguments,
             &FunctionType {
