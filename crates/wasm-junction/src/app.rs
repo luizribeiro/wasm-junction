@@ -677,30 +677,7 @@ impl App {
                         invocation,
                     )
                 }
-                Err(ResolveError::Missing) => {
-                    return Err(CallError::unavailable(format!(
-                        "no provider for `{interface}`"
-                    )));
-                }
-                Err(ResolveError::Ambiguous { candidates }) => {
-                    return Err(CallError::refused(format!(
-                        "more than one provider for `{interface}`: {}",
-                        display_candidates(&candidates)
-                    )));
-                }
-                Err(ResolveError::MissingLinkedExport {
-                    component,
-                    interface,
-                }) => {
-                    return Err(CallError::unavailable(format!(
-                        "linked component `{component}` no longer exports `{interface}`"
-                    )));
-                }
-                Err(ResolveError::ComponentUnloaded(component)) => {
-                    return Err(CallError::unavailable(format!(
-                        "component `{component}` was unloaded"
-                    )));
-                }
+                Err(error) => return Err(resolution_call_error(&interface, error)),
             };
         let call = call_for_invocation(
             &context,
@@ -734,18 +711,20 @@ impl App {
     }
 
     fn drop_host_resource(&self, cx: &CallContext, resource: Resource) -> Result<(), CallError> {
-        let provider = self
-            .0
-            .providers
-            .iter()
-            .find(|(interface, _)| interfaces_compatible(resource.interface(), interface))
-            .map(|(_, provider)| provider)
-            .ok_or_else(|| {
-                CallError::unavailable(format!(
-                    "no host provider for resource interface `{}`",
+        let caller = match cx.caller() {
+            Caller::Component(caller) => caller.as_ref(),
+            Caller::Host => "host",
+        };
+        let provider = match self.resolve_import(caller, resource.interface()) {
+            Ok(ResolvedImport::Host { provider, .. }) => provider,
+            Ok(ResolvedImport::Component { name, .. }) => {
+                return Err(CallError::unavailable(format!(
+                    "component `{name}` cannot own host resource interface `{}`",
                     resource.interface()
-                ))
-            })?;
+                )));
+            }
+            Err(error) => return Err(resolution_call_error(resource.interface(), error)),
+        };
         self.emit_resource_drop(
             cx.invocation_id()
                 .ok_or_else(|| CallError::trap("resource drop has no invocation id"))?,
@@ -951,6 +930,25 @@ enum ResolvedImport {
         interface: Arc<str>,
         compiled: Arc<dyn CompiledComponent>,
     },
+}
+
+fn resolution_call_error(interface: &str, error: ResolveError) -> CallError {
+    match error {
+        ResolveError::Missing => CallError::unavailable(format!("no provider for `{interface}`")),
+        ResolveError::Ambiguous { candidates } => CallError::refused(format!(
+            "more than one provider for `{interface}`: {}",
+            display_candidates(&candidates)
+        )),
+        ResolveError::MissingLinkedExport {
+            component,
+            interface,
+        } => CallError::unavailable(format!(
+            "linked component `{component}` no longer exports `{interface}`"
+        )),
+        ResolveError::ComponentUnloaded(component) => {
+            CallError::unavailable(format!("component `{component}` was unloaded"))
+        }
+    }
 }
 
 impl ResolvedImport {

@@ -307,6 +307,46 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
 }
 
 #[test]
+fn component_link_routes_resource_drops_to_its_provider() {
+    let host = Arc::new(ResourceHost::default());
+    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let bytes = support::component_bytes_from(
+        &[
+            (
+                "resources.wit",
+                include_str!("fixtures/resources/wit/package.wit"),
+            ),
+            ("plugin.wit", PLUGIN_WIT),
+        ],
+        "test:resource-plugin/plugin@1.0.0",
+    );
+    support::block_on(
+        app.load("plugin", Component::from_bytes(bytes).unwrap())
+            .link(resources::provider(host.clone())),
+    )
+    .unwrap();
+
+    let session = one_resource(
+        &support::block_on(app.call(
+            "plugin",
+            support::RESOURCE_BINDGEN_CLIENT,
+            "open",
+            vec![Val::from("Ada")],
+        ))
+        .unwrap(),
+    );
+    support::block_on(ImportDispatcher::drop_resource(
+        &app,
+        InvocationContext::default(),
+        Arc::from("plugin"),
+        session,
+    ))
+    .unwrap();
+
+    assert_eq!(*host.dropped.lock().unwrap(), ["Ada"]);
+}
+
+#[test]
 fn provided_clones_share_resource_tables() {
     let host = Arc::new(ResourceHost::default());
     let first = resources::provider(host.clone());
