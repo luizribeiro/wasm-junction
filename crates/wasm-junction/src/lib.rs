@@ -27,6 +27,14 @@ mod provider;
 /// ```compile_fail,E0432
 /// use wasm_junction::ResourceTable;
 /// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::Provider;
+/// ```
+///
+/// ```compile_fail,E0599
+/// let _ = wasm_junction::Provided::new;
+/// ```
 #[doc(hidden)]
 pub mod __private {
     pub use crate::app::Handle;
@@ -88,7 +96,7 @@ pub use call::{Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};
 pub use context::CallContext;
 pub use middleware::{Event, Middleware, Next};
-pub use provider::{Provided, Provider};
+pub use provider::Provided;
 pub use wasm_junction_core::{
     Access, BoxFuture, CallError, CallErrorKind, ChannelDirection, EngineError, Extensions,
     FutureHandle, GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId, MaybeSend,

@@ -32,7 +32,11 @@ pub trait Provider: HostBound {
     }
 }
 
-/// A provider paired with the fully qualified interface it implements.
+/// An opaque host or built-in provider ready for app registration.
+///
+/// Generated interface bindings create these values with
+/// `<interface>::provider(host)`. Built-in providers, such as `wasi::provider()`,
+/// expose their own constructors. Pass the result to [`crate::AppBuilder::provide`].
 pub struct Provided {
     kind: ProvidedKind,
 }
@@ -41,7 +45,12 @@ pub struct Provided {
 #[doc(hidden)]
 #[must_use]
 pub fn provided(interface: &'static str, provider: impl Provider + 'static) -> Provided {
-    Provided::new(interface, provider)
+    Provided {
+        kind: ProvidedKind::Interface {
+            interface,
+            provider: Arc::new(provider),
+        },
+    }
 }
 
 pub(crate) enum ProvidedKind {
@@ -54,17 +63,6 @@ pub(crate) enum ProvidedKind {
 }
 
 impl Provided {
-    /// Pairs an implementation with its generated interface identifier for app registration.
-    #[must_use]
-    pub fn new(interface: &'static str, provider: impl Provider + 'static) -> Self {
-        Self {
-            kind: ProvidedKind::Interface {
-                interface,
-                provider: Arc::new(provider),
-            },
-        }
-    }
-
     #[cfg(feature = "wasi")]
     pub(crate) const fn engine(name: &'static str) -> Self {
         Self {

@@ -284,7 +284,7 @@ fn pending_reload(name: String, component: Component) -> Result<PendingReload, L
 }
 
 fn breaking_dependents(
-    providers: &HashMap<&'static str, Arc<dyn crate::Provider>>,
+    providers: &HashMap<&'static str, Arc<dyn crate::provider::Provider>>,
     components: &std::collections::BTreeMap<String, LoadedComponent>,
     consumers: &std::collections::BTreeMap<String, ProspectiveComponent>,
     handles: &HashMap<(String, &'static str), usize>,

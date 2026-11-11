@@ -16,10 +16,10 @@ use crate::__engine::{
 };
 use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
-use crate::provider::ProvidedKind;
+use crate::provider::{ProvidedKind, Provider};
 use crate::{
     BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, Extensions,
-    HostBound, InvocationId, Middleware, Provided, Provider, Resource, Val, Vals, WasiSettings,
+    HostBound, InvocationId, Middleware, Provided, Resource, Val, Vals, WasiSettings,
 };
 
 mod lifecycle;
@@ -1960,7 +1960,7 @@ mod tests {
 
     #[test]
     fn builder_debug_reports_provider_interface() {
-        let builder = App::builder().provide(Provided::new(
+        let builder = App::builder().provide(crate::provider::provided(
             "example:greet/greeter@1.0.0",
             ExplicitProvider,
         ));
