@@ -80,13 +80,14 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
     let output: Output = Arc::new(write);
     let audit = Arc::new(Audit::default());
     let app = App::builder()
-        .provide(audit::provider(audit.clone()))
         .middleware(Trace::new(output.clone()))
         .build()?;
-    app.load("audit-log", Component::from_bytes(COMPONENT)?)
+    let loaded = app
+        .load("audit-log", Component::from_bytes(COMPONENT)?)
+        .link(audit::provider(audit.clone()))
         .await?;
 
-    let runner = app.get::<runner::Runner>("audit-log")?.with(RequestId(42));
+    let runner = loaded.get::<runner::Runner>()?.with(RequestId(42));
     runner.run("Ada").await?;
 
     for line in audit.lines().iter() {

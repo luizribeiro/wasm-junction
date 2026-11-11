@@ -3,9 +3,10 @@
 This example combines a host resource, a guest-produced byte stream, and per-call data in one
 small workflow.
 
-First, the host provides a `session` resource. The guest opens one for Ada, calls its `user`
-method, and drops it after the audit is complete. The tracing middleware prints the constructor,
-method, and resource-drop event.
+First, the host links an audit provider directly to the component that imports it. The provider
+offers a `session` resource. The guest opens one for Ada, calls its `user` method, and drops it
+after the audit is complete. The tracing middleware prints the constructor, method, and
+resource-drop event.
 
 Next, the guest creates a `stream<u8>` and writes three log lines while the host's asynchronous
 `audit` function reads them. Channel-open and channel-close events show the guest-to-host stream
