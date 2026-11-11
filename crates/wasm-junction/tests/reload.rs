@@ -169,6 +169,97 @@ fn a_writer_in_flight_finishes_on_the_old_translator_generation() {
 }
 
 #[test]
+fn component_link_follows_target_reload() {
+    let state = Arc::new(GenerationState::default());
+    let app = App::builder()
+        .engine(RoutingGenerationEngine(state))
+        .build()
+        .unwrap();
+    let deepl = block_on(app.load(
+        "deepl",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+
+    block_on(deepl.reload(
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_REPLACEMENT_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("hello")],
+        ))
+        .unwrap(),
+        [Val::from("new")]
+    );
+}
+
+#[test]
+fn reload_drops_component_links_for_removed_imports() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let deepl = block_on(app.load(
+        "deepl",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+
+    block_on(writer.reload(Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap()))
+        .unwrap();
+    block_on(deepl.unload()).unwrap();
+}
+
+#[test]
+fn component_link_is_a_named_unload_dependent() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let deepl = block_on(app.load(
+        "deepl",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+
+    let expected = LifecycleError::InUse {
+        component: "deepl".to_owned(),
+        dependents: vec!["writer".to_owned()],
+    };
+    let incompatible = Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
+    assert_eq!(block_on(deepl.reload(incompatible)).unwrap_err(), expected);
+    let error = block_on(deepl.unload()).unwrap_err();
+    assert_eq!(error, expected);
+    block_on(deepl.unload().force()).unwrap();
+    let error = block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("hello")],
+    ))
+    .unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("deepl"));
+}
+
+#[test]
+fn reload_builder_links_an_import_added_by_the_replacement() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let translator = block_on(app.load(
+        "translator",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    let service = block_on(app.load(
+        "service",
+        Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+
+    block_on(service.reload(writer()).link_component(&translator)).unwrap();
+    assert!(service.get::<Export<true>>().is_err());
+}
+
+#[test]
 fn compatible_reload_updates_linked_implicit_and_host_callers() {
     let state = Arc::new(GenerationState::default());
     let app = App::builder()
@@ -404,6 +495,7 @@ fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
         loaded.get::<Export<false>>().err(),
         Some(LookupError::Unloaded)
     );
+    assert_eq!(LookupError::Unloaded.to_string(), "component was unloaded");
     assert_eq!(
         block_on(loaded.reload(component())).unwrap_err(),
         LifecycleError::Unloaded
@@ -411,6 +503,10 @@ fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
     assert_eq!(
         block_on(loaded.unload()).unwrap_err(),
         LifecycleError::Unloaded
+    );
+    assert_eq!(
+        LifecycleError::Unloaded.to_string(),
+        "component was unloaded"
     );
     let call_error = block_on(loaded.call(TRANSLATOR, "translate", Vec::new())).unwrap_err();
     assert_eq!(call_error.kind(), CallErrorKind::Unavailable);

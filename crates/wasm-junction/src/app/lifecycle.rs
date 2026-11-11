@@ -2,9 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    App, Candidate, Generation, LifecycleError, LinkTable, LoadedComponent, ProspectiveComponent,
-    interfaces_compatible, linked_providers, lock_or_recover, prospective_components,
-    resolution_candidates_excluding, sorted_resource_exports,
+    App, Candidate, ClaimedLinks, ComponentLink, Generation, LifecycleError, LinkTable,
+    LoadedComponent, ProspectiveComponent, interfaces_compatible, linked_providers,
+    lock_or_recover, prospective_components, resolution_candidates_excluding,
+    sorted_resource_exports,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -15,7 +16,14 @@ struct PendingReload {
     imports: Vec<String>,
     exports: Vec<String>,
     links: LinkTable,
+    component_links: Vec<super::Loaded>,
     identity: Option<Arc<()>>,
+}
+
+struct ReloadLinks {
+    legacy: HashMap<String, String>,
+    components: HashMap<String, ComponentLink>,
+    providers: LinkTable,
 }
 
 impl App {
@@ -188,10 +196,12 @@ impl App {
         identity: Arc<()>,
         component: Component,
         links: Vec<crate::Provided>,
+        component_links: Vec<super::Loaded>,
         force: bool,
     ) -> Result<(), LifecycleError> {
         let mut pending = pending_reload(name, component)?;
         pending.links = linked_providers(links, &*self.0.engine, &pending.imports)?;
+        pending.component_links = component_links;
         pending.identity = Some(identity);
         self.reload_pending(vec![pending], force).await
     }
@@ -217,12 +227,15 @@ impl App {
         let mut events = Vec::with_capacity(pending.len());
         for (replacement, compiled) in pending.into_iter().zip(compiled) {
             let loaded = components
+                .get(&replacement.name)
+                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+            let links = self.reload_links(&replacement, loaded, &components)?;
+            let loaded = components
                 .get_mut(&replacement.name)
                 .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
-            loaded.provider_links = loaded
-                .provider_links
-                .merged(&replacement.links, &replacement.imports)?;
-            loaded.links = retained_links(&loaded.links, &replacement.imports);
+            loaded.provider_links = links.providers;
+            loaded.component_links = links.components;
+            loaded.links = links.legacy;
             let old_exports = loaded.generation.exports.clone();
             let new_exports = replacement
                 .exports
@@ -273,10 +286,10 @@ impl App {
             let next = prospective
                 .get_mut(&replacement.name)
                 .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
-            next.links = retained_links(&loaded.links, &replacement.imports);
-            next.provider_links = loaded
-                .provider_links
-                .merged(&replacement.links, &replacement.imports)?;
+            let links = self.reload_links(replacement, loaded, components)?;
+            next.links = links.legacy;
+            next.provider_links = links.providers;
+            next.component_links = links.components;
             next.imports.clone_from(&replacement.imports);
             next.exports.clone_from(&replacement.exports);
         }
@@ -313,6 +326,40 @@ impl App {
         }
         Ok(())
     }
+
+    fn reload_links(
+        &self,
+        replacement: &PendingReload,
+        loaded: &LoadedComponent,
+        components: &std::collections::BTreeMap<String, LoadedComponent>,
+    ) -> Result<ReloadLinks, LifecycleError> {
+        let legacy = retained_links(&loaded.links, &replacement.imports);
+        let merged = loaded
+            .provider_links
+            .merged(&replacement.links, &replacement.imports)?;
+        let providers = retained_provider_links(&merged, &replacement.imports);
+        let mut component_links =
+            retained_component_links(&loaded.component_links, &replacement.imports);
+        let additions = self.linked_components(
+            &replacement.name,
+            Some(&loaded.identity),
+            &replacement.imports,
+            ClaimedLinks {
+                provider_links: &providers,
+                legacy_links: &legacy,
+                component_links: &component_links,
+                additions: HashMap::new(),
+            },
+            &replacement.component_links,
+            components,
+        )?;
+        component_links.extend(additions);
+        Ok(ReloadLinks {
+            legacy,
+            components: component_links,
+            providers,
+        })
+    }
 }
 
 fn pending_reload(name: String, component: Component) -> Result<PendingReload, LifecycleError> {
@@ -333,6 +380,7 @@ fn pending_reload(name: String, component: Component) -> Result<PendingReload, L
         imports,
         exports,
         links: LinkTable::default(),
+        component_links: Vec::new(),
         identity: None,
     })
 }
@@ -419,4 +467,33 @@ fn retained_links(links: &HashMap<String, String>, imports: &[String]) -> HashMa
                 .map(|(_, provider)| (import.clone(), provider.clone()))
         })
         .collect()
+}
+
+fn retained_component_links(
+    links: &HashMap<String, ComponentLink>,
+    imports: &[String],
+) -> HashMap<String, ComponentLink> {
+    imports
+        .iter()
+        .filter_map(|import| {
+            links
+                .iter()
+                .find(|(linked, _)| interfaces_compatible(import, linked))
+                .map(|(_, provider)| (import.clone(), provider.clone()))
+        })
+        .collect()
+}
+
+fn retained_provider_links(links: &LinkTable, imports: &[String]) -> LinkTable {
+    let providers = links
+        .providers
+        .iter()
+        .filter(|(interface, _)| {
+            imports
+                .iter()
+                .any(|import| interfaces_compatible(import, interface))
+        })
+        .map(|(&interface, provider)| (interface, provider.clone()))
+        .collect();
+    LinkTable { providers }
 }

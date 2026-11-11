@@ -1635,6 +1635,7 @@ impl Loaded {
             identity: self.identity.clone(),
             component,
             links: Vec::new(),
+            component_links: Vec::new(),
             force: false,
         }
     }
@@ -1682,6 +1683,7 @@ pub struct Reload {
     identity: Arc<()>,
     component: Component,
     links: Vec<Provided>,
+    component_links: Vec<Loaded>,
     force: bool,
 }
 
@@ -1689,6 +1691,12 @@ impl Reload {
     /// Adds a provider link needed by the replacement component.
     pub fn link(mut self, provided: impl Into<Provided>) -> Self {
         self.links.push(provided.into());
+        self
+    }
+
+    /// Links replacement imports to compatible exports of `component`.
+    pub fn link_component(mut self, component: &Loaded) -> Self {
+        self.component_links.push(component.clone());
         self
     }
 
@@ -1711,6 +1719,7 @@ impl IntoFuture for Reload {
                     self.identity,
                     self.component,
                     self.links,
+                    self.component_links,
                     self.force,
                 )
                 .await
@@ -1724,6 +1733,7 @@ impl fmt::Debug for Reload {
             .debug_struct("Reload")
             .field("name", &self.name)
             .field("link_count", &self.links.len())
+            .field("component_link_count", &self.component_links.len())
             .field("force", &self.force)
             .finish_non_exhaustive()
     }

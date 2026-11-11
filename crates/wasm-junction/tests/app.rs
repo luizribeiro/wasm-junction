@@ -443,6 +443,31 @@ fn loaded_reload_builder_links_new_imports() {
 }
 
 #[test]
+fn reload_drops_provider_links_for_removed_imports() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let loaded = block_on(
+        app.load("service", component("service"))
+            .link(journal_bindings::notes::provider(Notebook::new("old")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
+
+    block_on(loaded.reload(wit_component(TRANSLATOR_WIT, "service", "service"))).unwrap();
+    block_on(
+        loaded
+            .reload(component("service"))
+            .link(journal_bindings::notes::provider(Notebook::new("new")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
+
+    assert_eq!(
+        block_on(loaded.get::<Summaries>().unwrap().summarize("today")).unwrap(),
+        [Val::from("new:today:1")]
+    );
+}
+
+#[test]
 fn load_builder_rejects_two_links_for_one_import() {
     let compiles = Arc::new(AtomicUsize::new(0));
     let app = App::builder()
