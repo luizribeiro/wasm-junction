@@ -22,11 +22,13 @@ use wasm_junction::LifecycleError;
 #[cfg(feature = "wasi-p3")]
 use wasm_junction::Loaded;
 #[cfg(feature = "wasi-p3")]
+use wasm_junction::wasi::Access;
+use wasm_junction::{App, Component};
+#[cfg(feature = "wasi-p3")]
 use wasm_junction::{
-    Access, Call, CallError, CallErrorKind, ChannelDirection, Event, InputStream, Middleware, Next,
+    Call, CallError, CallErrorKind, ChannelDirection, Event, InputStream, Middleware, Next,
     OutputStream, OutputStreamWriter, Resource, StreamHandle, Val, Vals,
 };
-use wasm_junction::{App, Component};
 #[cfg(feature = "wasi-p3")]
 use wasm_junction_wasmtime::WASI_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -103,19 +105,15 @@ fn p3_app(middleware: impl Middleware + 'static) -> Loaded {
         .middleware(middleware)
         .build()
         .unwrap();
-    let component = block_on(
+    block_on(
         app.load("p3", Component::from_bytes(COMPONENT).unwrap())
-            .link(wasm_junction::wasi::provider()),
+            .link(
+                wasm_junction::wasi::provider()
+                    .env("GREETING", "hello")
+                    .arg("alpha"),
+            ),
     )
-    .unwrap();
-    app.configure_wasi(
-        "p3",
-        wasm_junction::WasiSettings::new()
-            .env("GREETING", "hello")
-            .arg("alpha"),
-    )
-    .unwrap();
-    component
+    .unwrap()
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -156,17 +154,15 @@ fn filesystem_app(middleware: impl Middleware + 'static, directory: &TestDirecto
         .middleware(middleware)
         .build()
         .unwrap();
-    let component = block_on(
+    block_on(
         app.load("p3", Component::from_bytes(COMPONENT).unwrap())
-            .link(wasm_junction::wasi::provider()),
+            .link(wasm_junction::wasi::provider().preopen(
+                &directory.0,
+                "/data",
+                Access::ReadWrite,
+            )),
     )
-    .unwrap();
-    app.configure_wasi(
-        "p3",
-        wasm_junction::WasiSettings::new().preopen(&directory.0, "/data", Access::ReadWrite),
-    )
-    .unwrap();
-    component
+    .unwrap()
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -176,14 +172,11 @@ fn sockets_app(middleware: impl Middleware + 'static) -> Loaded {
         .middleware(middleware)
         .build()
         .unwrap();
-    let component = block_on(
+    block_on(
         app.load("p3", Component::from_bytes(COMPONENT).unwrap())
-            .link(wasm_junction::wasi::provider()),
+            .link(wasm_junction::wasi::provider().sockets(true)),
     )
-    .unwrap();
-    app.configure_wasi("p3", wasm_junction::WasiSettings::new().sockets(true))
-        .unwrap();
-    component
+    .unwrap()
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -906,7 +899,9 @@ fn preview_3_environment_and_arguments_match_preview_2() {
         .engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
-    let provider = wasm_junction::wasi::provider();
+    let provider = wasm_junction::wasi::provider()
+        .env("GREETING", "hello")
+        .arg("alpha");
     let p2 = block_on(
         app.load("p2", Component::from_bytes(P2_COMPONENT).unwrap())
             .link(provider.clone()),
@@ -917,15 +912,6 @@ fn preview_3_environment_and_arguments_match_preview_2() {
             .link(provider),
     )
     .unwrap();
-    for component in ["p2", "p3"] {
-        app.configure_wasi(
-            component,
-            wasm_junction::WasiSettings::new()
-                .env("GREETING", "hello")
-                .arg("alpha"),
-        )
-        .unwrap();
-    }
     let environment = block_on(p2.call(P2_EXPORT, "read", vec![Val::from("GREETING")])).unwrap();
     let [Val::Option(Some(environment))] = environment.as_slice() else {
         panic!("Preview 2 environment returned the wrong shape")
