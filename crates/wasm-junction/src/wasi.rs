@@ -1,4 +1,7 @@
-//! WASI providers implemented by the selected component engine.
+//! Per-component WASI links implemented by the selected component engine.
+//!
+//! Nothing is linked by default. A component can use only the WASI capabilities configured on the
+//! [`WasiProvider`] linked at its load site, and middleware observes every resulting WASI call.
 //!
 #![cfg_attr(
     not(feature = "wasi-http"),
@@ -13,18 +16,16 @@ use crate::Provided;
 
 pub use crate::__engine::Access;
 
-/// Configuration for the selected engine's WASI implementation.
+/// A configurable link to the selected engine's WASI implementation.
 ///
 /// Build one with [`provider`], then pass it directly to [`crate::Load::link`],
 /// [`crate::Reload::link`], or [`crate::Loaded::relink`]. Configuration is copied when this value
-/// is cloned, so changing one clone does not change another.
+/// is cloned, so changing one clone does not change another. Environment variables, arguments,
+/// directories, and raw sockets are absent until explicitly added.
 ///
-/// ```
-/// use wasm_junction::wasi::{self, Access};
-///
-/// let provider = wasi::provider().preopen("./notes", "/notes", Access::ReadOnly);
-/// # let _ = provider;
-/// ```
+/// The current settings are captured when a call into the linked component starts. Relinking a
+/// [`WasiProvider`] therefore affects the next call into that component and never changes a call
+/// already in flight.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct WasiProvider {
     settings: WasiSettings,
@@ -53,21 +54,30 @@ impl fmt::Debug for WasiProvider {
 }
 
 impl WasiProvider {
-    /// Makes one environment variable visible, replacing an earlier value for its name.
+    /// Makes one environment variable visible to the component linked to this provider.
+    ///
+    /// A later value for the same name replaces the earlier one.
     #[must_use]
     pub fn env(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.settings = self.settings.env(name, value);
         self
     }
 
-    /// Appends one argument visible through `wasi:cli/environment`.
+    /// Appends one argument visible to the linked component through `wasi:cli/environment`.
     #[must_use]
     pub fn arg(mut self, argument: impl Into<String>) -> Self {
         self.settings = self.settings.arg(argument);
         self
     }
 
-    /// Makes a host directory visible at `guest_path` with the requested access.
+    /// Makes a host directory visible only to the linked component at `guest_path`.
+    ///
+    /// ```
+    /// use wasm_junction::wasi::{self, Access};
+    ///
+    /// let provider = wasi::provider().preopen("./notes", "/notes", Access::ReadOnly);
+    /// # let _ = provider;
+    /// ```
     #[must_use]
     pub fn preopen(
         mut self,
@@ -79,9 +89,11 @@ impl WasiProvider {
         self
     }
 
-    /// Enables or disables raw TCP, UDP, and name lookup for the component.
+    /// Enables or disables raw TCP, UDP, and name lookup for the linked component.
     ///
-    /// Raw sockets and name lookup are disabled by default.
+    /// This capability is off by default. It does not grant outgoing HTTP; link
+    /// `wasi::http::provider()` separately for the outgoing HTTP grant when the `wasi-http` feature
+    /// is enabled.
     #[must_use]
     pub fn sockets(mut self, enabled: bool) -> Self {
         self.settings = self.settings.sockets(enabled);
@@ -100,6 +112,9 @@ impl From<WasiProvider> for Provided {
 /// Use this when components import WASI. Without it, loading such a component reports
 /// [`LifecycleError::MissingImports`](crate::LifecycleError::MissingImports). An engine without
 /// WASI reports [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink).
+/// With the `wasi-p3` feature, the same link also provides the supported Preview 3 interfaces.
+/// The component receives only the capabilities configured on this link, and every WASI call
+/// passes through application middleware.
 ///
 /// Preview 2 and Preview 3 filesystem descriptor methods expose their declared WIT arguments
 /// first, followed by the guest path of each descriptor argument in the same order, with the
@@ -164,18 +179,31 @@ pub mod http {
 
     /// Returns a link to the selected engine's WASI outgoing HTTP implementation.
     ///
-    /// Linking this provider is the component's outgoing-network grant. Use it together with
+    /// Linking this provider is the component's outgoing HTTP grant. Use it together with
     /// [`super::provider`] for components that import `wasi:http/outgoing-handler@0.2.12` or, with
     /// the `wasi-p3` feature, `wasi:http/client@0.3.0`. Without this link, loading a component that
     /// imports `wasi:http` reports
     /// [`LifecycleError::MissingImports`](crate::LifecycleError::MissingImports). An engine without
     /// outgoing HTTP support returns
     /// [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink).
+    /// Raw TCP, UDP, and name lookup are a separate capability, enabled with
+    /// [`super::WasiProvider::sockets`], and are off by default.
     ///
     /// Middleware sees `outgoing-handler.handle` and `client.send` arguments as the owned request
     /// handle followed by method, optional scheme, optional authority, optional path-with-query,
     /// and a list of `(name, bytes)` headers. Preview 2 `handle` then includes its declared
     /// optional request-options argument. Changes to metadata are applied before network I/O.
+    ///
+    /// ```
+    /// use wasm_junction::{App, Component, LifecycleError, Loaded, wasi};
+    ///
+    /// # async fn load(app: &App, component: Component) -> Result<Loaded, LifecycleError> {
+    /// app.load("client", component)
+    ///     .link(wasi::provider())
+    ///     .link(wasi::http::provider())
+    ///     .await
+    /// # }
+    /// ```
     #[must_use]
     pub const fn provider() -> Provided {
         Provided::engine(WASI_HTTP_PROVIDER_NAME)

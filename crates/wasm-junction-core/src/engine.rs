@@ -11,7 +11,10 @@ pub const WASI_PROVIDER_NAME: &str = "WASI";
 /// Name shared by applications and engines for the built-in WASI HTTP provider.
 pub const WASI_HTTP_PROVIDER_NAME: &str = "WASI HTTP";
 
-/// Filesystem access granted to a WASI preopened directory.
+/// Filesystem access recorded on one component's WASI preopen link.
+///
+/// Use [`Access::ReadOnly`] for input trees and [`Access::ReadWrite`] when the component must
+/// modify the preopened directory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     /// Allows reading files and metadata without modifying them.
@@ -27,9 +30,11 @@ struct Preopen {
     access: Access,
 }
 
-/// Engine-neutral WASI settings for one component.
+/// Engine-neutral settings carried by one component's WASI provider link.
 ///
-/// Nothing from the host environment is visible unless it is added explicitly.
+/// Engine implementations read this when an invocation starts. Application code configures it
+/// through `wasm_junction::wasi::provider()` rather than constructing this type directly. Nothing
+/// from the host environment is visible unless it is added explicitly.
 ///
 /// ```
 /// use wasm_junction_core::WasiSettings;
@@ -268,12 +273,12 @@ pub trait ImportDispatcher: HostBound {
 ///
 /// Engines live in separate crates so applications choose their runtime explicitly.
 pub trait Engine: HostBound {
-    /// Returns the interfaces supplied by a named engine-provided provider.
+    /// Returns the interfaces supplied by a named engine-provided link.
     ///
     /// Engine and facade crates must use a shared provider-name constant, such as
     /// [`WASI_PROVIDER_NAME`]. The application matches the returned versioned interface names
     /// semver-compatibly against guest imports. Return `None` when the engine does not implement
-    /// the named provider so registration fails during application construction.
+    /// the named provider so a component using that link is rejected while its load is checked.
     fn provider_interfaces(&self, _provider: &str) -> Option<&'static [&'static str]> {
         None
     }
