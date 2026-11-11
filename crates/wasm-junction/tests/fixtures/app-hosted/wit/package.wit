@@ -1,0 +1,5 @@
+package example:hosted@1.0.0;
+
+interface host {
+  resource session;
+}

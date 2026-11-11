@@ -1,0 +1,7 @@
+package example:journal@0.1.0;
+
+interface notes {
+  read: func(name: string) -> string;
+}
+
+interface clock {}

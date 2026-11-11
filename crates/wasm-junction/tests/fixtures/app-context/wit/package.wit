@@ -1,0 +1,9 @@
+package example:context@1.0.0;
+
+interface target {
+  attach: func() -> u32;
+}
+
+world target-component {
+  export target;
+}

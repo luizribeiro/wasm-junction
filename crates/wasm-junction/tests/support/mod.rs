@@ -18,6 +18,18 @@ use wasm_junction::{
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
 use wit_parser::{ManglingAndAbi, Resolve};
 
+pub mod journal_bindings {
+    wasm_junction::bindgen!({ path: "tests/fixtures/app-journal/wit" });
+}
+
+pub mod context_bindings {
+    wasm_junction::bindgen!({ path: "tests/fixtures/app-context/wit" });
+}
+
+pub mod hosted_bindings {
+    wasm_junction::bindgen!({ path: "tests/fixtures/app-hosted/wit" });
+}
+
 /// The interface implemented by the handwritten notes fixtures.
 pub const NOTES: &str = "example:journal/notes@0.1.0";
 
