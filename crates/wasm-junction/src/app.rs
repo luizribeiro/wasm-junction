@@ -69,7 +69,7 @@ struct LoadedComponent {
     name: Arc<str>,
     generation: Arc<Generation>,
     links: HashMap<String, String>,
-    providers: HashMap<&'static str, Arc<dyn Provider>>,
+    provider_links: LinkTable,
 }
 
 #[derive(Clone)]
@@ -91,7 +91,7 @@ struct ProspectiveComponent {
     imports: Vec<String>,
     exports: Vec<String>,
     links: HashMap<String, String>,
-    providers: HashMap<&'static str, Arc<dyn Provider>>,
+    provider_links: LinkTable,
 }
 
 struct ResolutionProblems {
@@ -119,7 +119,7 @@ impl PendingComponent {
             imports: self.imports.clone(),
             exports: self.exports.clone(),
             links: HashMap::new(),
-            providers: HashMap::new(),
+            provider_links: LinkTable::default(),
         }
     }
 }
@@ -136,6 +136,16 @@ impl App {
             .engine_interfaces
             .iter()
             .any(|provided| interfaces_compatible(requested, provided))
+    }
+
+    #[cfg(feature = "wasi")]
+    fn engine_link_provides(&self, caller: &str, requested: &str) -> bool {
+        self.lock_components().get(caller).is_some_and(|component| {
+            component
+                .provider_links
+                .serves(requested)
+                .is_some_and(|(_, provider)| matches!(provider, LinkedProvider::Engine { .. }))
+        })
     }
 
     /// Configures one component with a setting selected by its concrete type.
@@ -177,16 +187,29 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`LookupError::ProviderNotRegistered`] when the application was built without
-    /// either [`wasi::provider`](crate::wasi::provider) or, when enabled,
+    /// Returns [`LookupError::ProviderNotRegistered`] when neither the application nor an already
+    /// loaded component registered [`wasi::provider`](crate::wasi::provider) or, when enabled,
     /// [`wasi::http::provider`](crate::wasi::http::provider). Registering only the outgoing HTTP
-    /// provider is sufficient because its network policy also uses [`WasiSettings`].
+    /// provider is sufficient because its network policy also uses [`WasiSettings`]. Configure a
+    /// component after loading it when the provider was registered through [`Load::link`].
     pub fn configure_wasi(
         &self,
         name: impl Into<String>,
         setting: WasiSettings,
     ) -> Result<(), LookupError> {
-        if !self.0.wasi_provider {
+        let name = name.into();
+        #[cfg(feature = "wasi")]
+        let linked = self.lock_components().get(&name).is_some_and(|component| {
+            component
+                .provider_links
+                .has_engine_provider(WASI_PROVIDER_NAME)
+                || component
+                    .provider_links
+                    .has_engine_provider(WASI_HTTP_PROVIDER_NAME)
+        });
+        #[cfg(not(feature = "wasi"))]
+        let linked = false;
+        if !self.0.wasi_provider && !linked {
             return Err(LookupError::ProviderNotRegistered {
                 provider: WASI_PROVIDER_NAME,
             });
@@ -233,12 +256,12 @@ impl App {
         if !resource_exports.is_empty() {
             return Err(LifecycleError::ResourceExports(resource_exports));
         }
-        let providers = linked_host_providers(links, &imports)?;
+        let provider_links = linked_providers(links, &*self.0.engine, &imports)?;
         self.validate_load(
             &name,
             &imports,
             &exports,
-            &providers,
+            &provider_links,
             &self.lock_components(),
         )?;
         let compiled = self
@@ -248,7 +271,7 @@ impl App {
             .await
             .map_err(LifecycleError::Compile)?;
         let mut components = self.lock_components();
-        self.validate_load(&name, &imports, &exports, &providers, &components)?;
+        self.validate_load(&name, &imports, &exports, &provider_links, &components)?;
         lock_or_recover(&self.0.unloaded).remove(&name);
         let event = Event::Load {
             component: Arc::from(name.clone()),
@@ -264,7 +287,7 @@ impl App {
                     compiled,
                 }),
                 links: HashMap::new(),
-                providers,
+                provider_links,
             },
         );
         drop(components);
@@ -342,7 +365,7 @@ impl App {
                         compiled,
                     }),
                     links: HashMap::new(),
-                    providers: HashMap::new(),
+                    provider_links: LinkTable::default(),
                 },
             );
         }
@@ -379,7 +402,7 @@ impl App {
         name: &str,
         imports: &[String],
         exports: &[String],
-        providers: &HashMap<&'static str, Arc<dyn Provider>>,
+        provider_links: &LinkTable,
         components: &BTreeMap<String, LoadedComponent>,
     ) -> Result<(), LifecycleError> {
         if components.contains_key(name) {
@@ -392,7 +415,7 @@ impl App {
                 imports: imports.to_vec(),
                 exports: exports.to_vec(),
                 links: HashMap::new(),
-                providers: providers.clone(),
+                provider_links: provider_links.clone(),
             },
         );
         let required = HashSet::from([name.to_owned()]);
@@ -409,10 +432,7 @@ impl App {
         let mut ambiguous = Vec::new();
         for (consumer, component) in components {
             for import in &component.imports {
-                let linked = component
-                    .providers
-                    .keys()
-                    .any(|provided| interfaces_compatible(import, provided));
+                let linked = component.provider_links.serves(import).is_some();
                 let candidates = if linked || self.engine_provides(import) {
                     vec![Candidate::Host]
                 } else {
@@ -532,7 +552,11 @@ impl App {
         let mut issues = imports
             .into_iter()
             .filter_map(|(component, interface)| {
-                if self.engine_provides(&interface) {
+                #[cfg(feature = "wasi")]
+                let linked = self.engine_link_provides(&component, &interface);
+                #[cfg(not(feature = "wasi"))]
+                let linked = false;
+                if self.engine_provides(&interface) || linked {
                     return None;
                 }
                 match self.resolve_import(&component, &interface) {
@@ -702,6 +726,15 @@ impl App {
         args: Vals,
         target: Arc<dyn ImportTarget>,
     ) -> Result<Vals, CallError> {
+        #[cfg(feature = "wasi")]
+        let linked = self.engine_link_provides(&caller, &interface);
+        #[cfg(not(feature = "wasi"))]
+        let linked = false;
+        if !self.engine_provides(&interface) && !linked {
+            return Err(CallError::unavailable(format!(
+                "no provider for `{interface}`"
+            )));
+        }
         let context = self.ensure_invocation_id(context)?;
         let call = call_for_invocation(
             &context,
@@ -818,12 +851,10 @@ impl App {
         requested: &str,
     ) -> Result<ResolvedImport, ResolveError> {
         let components = self.lock_components();
-        if let Some((interface, provider)) = components.get(caller).and_then(|component| {
-            component
-                .providers
-                .iter()
-                .find(|(provided, _)| interfaces_compatible(requested, provided))
-        }) {
+        if let Some((interface, LinkedProvider::Host(provider))) = components
+            .get(caller)
+            .and_then(|component| component.provider_links.serves(requested))
+        {
             return Ok(ResolvedImport::Host {
                 interface,
                 provider: provider.clone(),
@@ -1290,7 +1321,10 @@ pub struct Load<'a> {
 }
 
 impl Load<'_> {
-    /// Links a host interface provider to this component.
+    /// Links a provider to this component.
+    ///
+    /// A linked host provider currently takes precedence over an implicit guest provider for the
+    /// same interface.
     pub fn link(mut self, provided: impl Into<Provided>) -> Self {
         self.links.push(provided.into());
         self
@@ -1864,7 +1898,7 @@ fn prospective_components(
                         .map(ToString::to_string)
                         .collect(),
                     links: component.links.clone(),
-                    providers: component.providers.clone(),
+                    provider_links: component.provider_links.clone(),
                 },
             )
         })
@@ -1877,12 +1911,10 @@ fn prospective_candidates(
     consumer: &str,
     requested: &str,
 ) -> Vec<Candidate> {
-    if components.get(consumer).is_some_and(|component| {
-        component
-            .providers
-            .keys()
-            .any(|provided| interfaces_compatible(requested, provided))
-    }) {
+    if components
+        .get(consumer)
+        .is_some_and(|component| component.provider_links.serves(requested).is_some())
+    {
         return vec![Candidate::Host];
     }
     if let Some(provider) = components
@@ -1918,52 +1950,108 @@ fn prospective_candidates(
         .collect()
 }
 
-fn linked_host_providers(
-    links: Vec<Provided>,
-    imports: &[String],
-) -> Result<HashMap<&'static str, Arc<dyn Provider>>, LifecycleError> {
-    let mut linked = HashMap::new();
-    let mut served = HashSet::new();
-    for provided in links {
+#[derive(Clone)]
+enum LinkedProvider {
+    Host(Arc<dyn Provider>),
+    #[cfg(feature = "wasi")]
+    Engine {
+        provider: &'static str,
+    },
+}
+
+#[derive(Clone, Default)]
+struct LinkTable {
+    providers: HashMap<&'static str, LinkedProvider>,
+}
+
+impl LinkTable {
+    fn serves(&self, requested: &str) -> Option<(&'static str, &LinkedProvider)> {
+        self.providers
+            .iter()
+            .find(|(provided, _)| interfaces_compatible(requested, provided))
+            .map(|(&interface, provider)| (interface, provider))
+    }
+
+    #[cfg(feature = "wasi")]
+    fn has_engine_provider(&self, requested: &str) -> bool {
+        self.providers.values().any(
+            |provider| matches!(provider, LinkedProvider::Engine { provider } if *provider == requested),
+        )
+    }
+}
+
+#[cfg(feature = "wasi")]
+fn provided_entries(
+    kind: ProvidedKind,
+    interfaces: &[&'static str],
+) -> Vec<(&'static str, LinkedProvider)> {
+    match kind {
+        ProvidedKind::Interface {
+            interface,
+            provider,
+        } => vec![(interface, LinkedProvider::Host(provider))],
         #[cfg(feature = "wasi")]
-        match provided.into_kind() {
-            ProvidedKind::Interface {
-                interface,
-                provider,
-            } => {
-                register_host_link(&mut linked, &mut served, imports, interface, provider)?;
-            }
-            ProvidedKind::Engine(_) => {}
-        }
-        #[cfg(not(feature = "wasi"))]
-        {
-            let ProvidedKind::Interface {
-                interface,
-                provider,
-            } = provided.into_kind();
-            register_host_link(&mut linked, &mut served, imports, interface, provider)?;
+        ProvidedKind::Engine(provider) => interfaces
+            .iter()
+            .map(|&interface| (interface, LinkedProvider::Engine { provider }))
+            .collect(),
+    }
+}
+
+#[cfg(not(feature = "wasi"))]
+fn provided_entries(
+    kind: ProvidedKind,
+    _interfaces: &[&'static str],
+) -> Vec<(&'static str, LinkedProvider)> {
+    let ProvidedKind::Interface {
+        interface,
+        provider,
+    } = kind;
+    vec![(interface, LinkedProvider::Host(provider))]
+}
+
+fn linked_providers(
+    links: Vec<Provided>,
+    engine: &dyn Engine,
+    imports: &[String],
+) -> Result<LinkTable, LifecycleError> {
+    let mut linked = LinkTable::default();
+    for provided in links {
+        let Ok(interfaces) = provided.interfaces(engine) else {
+            continue;
+        };
+        let interfaces = interfaces.to_vec();
+        register_link(&linked, imports, &interfaces)?;
+        for (interface, provider) in provided_entries(provided.into_kind(), &interfaces) {
+            linked.providers.insert(interface, provider);
         }
     }
     Ok(linked)
 }
 
-fn register_host_link(
-    linked: &mut HashMap<&'static str, Arc<dyn Provider>>,
-    served: &mut HashSet<String>,
+fn register_link(
+    linked: &LinkTable,
     imports: &[String],
-    interface: &'static str,
-    provider: Arc<dyn Provider>,
+    interfaces: &[&str],
 ) -> Result<(), LifecycleError> {
-    if let Some(import) = imports
-        .iter()
-        .find(|import| interfaces_compatible(import, interface))
-        && !served.insert(import.clone())
-    {
+    if let Some(import) = imports.iter().find(|import| {
+        linked.serves(import).is_some()
+            && interfaces
+                .iter()
+                .any(|interface| interfaces_compatible(import, interface))
+    }) {
         return Err(LifecycleError::LinkConflict {
             interface: import.clone(),
         });
     }
-    linked.insert(interface, provider);
+    if let Some(interface) = interfaces
+        .iter()
+        .find(|interface| linked.serves(interface).is_some())
+    {
+        return Err(LifecycleError::LinkConflict {
+            interface: (*interface).to_owned(),
+        });
+    }
     Ok(())
 }
 
@@ -2024,8 +2112,10 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "wasi")]
     struct EchoTarget;
 
+    #[cfg(feature = "wasi")]
     impl ImportTarget for EchoTarget {
         fn call(
             &self,
@@ -2036,6 +2126,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "wasi")]
     struct RewriteEngineImport;
 
     struct RecordEvents(Arc<Mutex<Vec<Event>>>);
@@ -2050,6 +2141,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "wasi")]
     impl Middleware for RewriteEngineImport {
         async fn call(&self, mut call: Call, next: crate::Next) -> Result<Vals, CallError> {
             assert_eq!(call.caller, Caller::Component(Arc::from("guest")));
@@ -2087,7 +2179,7 @@ mod tests {
                     compiled: Arc::new(StreamGeneration),
                 }),
                 links: HashMap::new(),
-                providers: HashMap::new(),
+                provider_links: LinkTable::default(),
             },
         );
 
@@ -2137,7 +2229,9 @@ mod tests {
                     compiled: Arc::new(StreamGeneration),
                 }),
                 links: HashMap::new(),
-                providers: HashMap::from([(INTERFACE, linked.clone())]),
+                provider_links: LinkTable {
+                    providers: HashMap::from([(INTERFACE, LinkedProvider::Host(linked.clone()))]),
+                },
             },
         );
 
@@ -2146,6 +2240,35 @@ mod tests {
             panic!("expected the linked host provider");
         };
         assert!(Arc::ptr_eq(&provider, &linked));
+    }
+
+    #[test]
+    #[cfg(feature = "wasi")]
+    fn engine_provider_link_satisfies_resolution_check() {
+        const INTERFACE: &str = "system:settings/config@1.0.0";
+        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        lock_or_recover(&app.0.components).insert(
+            "guest".into(),
+            LoadedComponent {
+                name: Arc::from("guest"),
+                generation: Arc::new(Generation {
+                    imports: vec![Arc::from(INTERFACE)],
+                    exports: Vec::new(),
+                    compiled: Arc::new(StreamGeneration),
+                }),
+                links: HashMap::new(),
+                provider_links: LinkTable {
+                    providers: HashMap::from([(
+                        INTERFACE,
+                        LinkedProvider::Engine {
+                            provider: "settings",
+                        },
+                    )]),
+                },
+            },
+        );
+
+        assert!(app.check().is_empty());
     }
 
     #[test]
@@ -2214,16 +2337,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "wasi")]
     fn engine_import_targets_run_through_middleware() {
+        const INTERFACE: &str = "system:settings/config@1.0.0";
         let app = App::builder()
             .engine(ExplicitEngine)
             .middleware(RewriteEngineImport)
             .build()
             .unwrap();
+        lock_or_recover(&app.0.components).insert(
+            "guest".into(),
+            LoadedComponent {
+                name: Arc::from("guest"),
+                generation: Arc::new(Generation {
+                    imports: vec![Arc::from(INTERFACE)],
+                    exports: Vec::new(),
+                    compiled: Arc::new(StreamGeneration),
+                }),
+                links: HashMap::new(),
+                provider_links: LinkTable {
+                    providers: HashMap::from([(
+                        INTERFACE,
+                        LinkedProvider::Engine {
+                            provider: "settings",
+                        },
+                    )]),
+                },
+            },
+        );
         let values = ready(app.call_engine(
             InvocationContext::default(),
             Arc::from("guest"),
-            Arc::from("system:settings/config@1.0.0"),
+            Arc::from(INTERFACE),
             Arc::from("read"),
             vec!["original".into()],
             Arc::new(EchoTarget),

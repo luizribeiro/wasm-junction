@@ -595,6 +595,34 @@ fn wasi_imports_are_missing_without_the_provider() {
 
 #[test]
 #[cfg(feature = "wasi")]
+fn component_wasi_link_executes_without_an_app_wide_provider() {
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    block_on(
+        app.load("linked", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
+    app.configure_wasi(
+        "linked",
+        WasiSettings::new().env("GREETING", "component link"),
+    )
+    .unwrap();
+
+    assert_eq!(
+        block_on(app.call("linked", ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap(),
+        [Val::Option(Some(Box::new(Val::from("component link"))))]
+    );
+
+    let error =
+        block_on(app.load("unlinked", Component::from_bytes(WASI_COMPONENT).unwrap())).unwrap_err();
+    assert!(matches!(error, LifecycleError::MissingImports(_)));
+}
+
+#[test]
+#[cfg(feature = "wasi")]
 fn wasi_settings_are_isolated_empty_by_default_and_live() {
     let app = App::builder()
         .engine(WasmtimeEngine::new().unwrap())
