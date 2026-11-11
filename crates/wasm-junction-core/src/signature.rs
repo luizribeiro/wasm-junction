@@ -68,15 +68,15 @@ impl Signature {
         self.is_async
     }
 
-    #[doc(hidden)]
+    /// Returns the fully qualified WIT interface name as a shared string.
     #[must_use]
-    pub fn shared_interface(&self) -> Arc<str> {
+    pub fn interface_arc(&self) -> Arc<str> {
         self.interface.clone()
     }
 
-    #[doc(hidden)]
+    /// Returns the WIT function name as a shared string.
     #[must_use]
-    pub fn shared_function(&self) -> Arc<str> {
+    pub fn function_arc(&self) -> Arc<str> {
         self.function.clone()
     }
 

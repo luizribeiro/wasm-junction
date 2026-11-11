@@ -28,9 +28,9 @@ pub(crate) fn all_signatures(signatures: &SignatureMap) -> Vec<Arc<Signature>> {
 
 fn insert_signature(signatures: &mut SignatureMap, signature: Arc<Signature>) {
     signatures
-        .entry(signature.shared_interface())
+        .entry(signature.interface_arc())
         .or_default()
-        .insert(signature.shared_function(), signature);
+        .insert(signature.function_arc(), signature);
 }
 
 pub(crate) struct ComponentSignatures {
@@ -97,7 +97,7 @@ fn add_wasi_aliases(signatures: &mut SignatureMap) {
                 signatures,
                 Arc::new(Signature::new(
                     interface,
-                    signature.shared_function(),
+                    signature.function_arc(),
                     signature.is_async(),
                     signature
                         .params()

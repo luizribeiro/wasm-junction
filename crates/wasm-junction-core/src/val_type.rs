@@ -272,6 +272,11 @@ fn optional_type_matches(
     }
 }
 
+/// Formats a type in a compact, WIT-like form for diagnostics.
+///
+/// Records, variants, enums, and flags are rendered with their shapes inline, and resource
+/// handles include their fully qualified interface. Those forms are descriptive rather than
+/// strict WIT source syntax, where these types are named in an interface.
 impl Display for ValType {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

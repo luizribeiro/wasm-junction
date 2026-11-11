@@ -64,8 +64,8 @@ impl Call {
         signature: Arc<Signature>,
         args: Vals,
     ) -> Self {
-        let interface = signature.shared_interface();
-        let function = signature.shared_function();
+        let interface = signature.interface_arc();
+        let function = signature.function_arc();
         Self {
             invocation: InvocationId::__UNASSIGNED,
             caller,
