@@ -189,10 +189,11 @@ pub mod http {
     /// Raw TCP, UDP, and name lookup are a separate capability, enabled with
     /// [`super::WasiProvider::sockets`], and are off by default.
     ///
-    /// Middleware sees `outgoing-handler.handle` and `client.send` arguments as the owned request
-    /// handle followed by method, optional scheme, optional authority, optional path-with-query,
-    /// and a list of `(name, bytes)` headers. Preview 2 `handle` then includes its declared
-    /// optional request-options argument. Changes to metadata are applied before network I/O.
+    /// Middleware sees the declared arguments first: the request and optional request-options for
+    /// Preview 2 `outgoing-handler.handle`, or the request for Preview 3 `client.send`. The
+    /// temporary appended context then contains method, optional scheme, optional authority,
+    /// optional path-with-query, and a list of `(name, bytes)` headers. Changes to declared
+    /// arguments are applied before network I/O.
     ///
     /// ```
     /// use wasm_junction::{App, Component, LifecycleError, Loaded, wasi};

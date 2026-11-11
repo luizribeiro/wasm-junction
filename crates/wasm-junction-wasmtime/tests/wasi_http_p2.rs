@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
-    App, Call, CallError, ChannelDirection, Component, Event, LifecycleError, Loaded, Middleware,
-    Next, Resource, Val, Vals,
+    App, Call, CallError, CallErrorKind, ChannelDirection, Component, Event, LifecycleError,
+    Loaded, Middleware, Next, Resource, Val, Vals,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -69,12 +69,15 @@ fn http_imports_are_missing_without_the_http_provider() {
 }
 
 fn request(app: &Loaded, authority: String, path: &str) -> Vals {
+    request_result(app, authority, path).unwrap()
+}
+
+fn request_result(app: &Loaded, authority: String, path: &str) -> Result<Vals, CallError> {
     block_on(app.call(
         EXPORT,
         "request",
         vec![Val::from(authority), Val::from(path)],
     ))
-    .unwrap()
 }
 
 fn request_with_options(
@@ -110,23 +113,14 @@ struct Policy {
 }
 
 impl Middleware for Policy {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() != "wasi:http/outgoing-handler@0.2.12"
-            || call.function.as_ref() != "handle"
-        {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
             return next.run(call).await;
         }
-        *self.seen.lock().unwrap() = Some(call.args.clone());
+        *self.seen.lock().unwrap() = Some(call.args().values().cloned().collect());
         if self.deny {
             return Err(CallError::refused("origin denied"));
         }
-        let Val::List(headers) = &mut call.args[5] else {
-            return Err(CallError::trap("request headers had the wrong shape"));
-        };
-        headers.push(Val::Tuple(vec![
-            Val::from("x-secret"),
-            Val::from(b"middleware".to_vec()),
-        ]));
         next.run(call).await
     }
 }
@@ -139,7 +133,7 @@ fn variant(case: &str) -> Val {
 }
 
 #[test]
-fn request_context_is_visible_and_header_rewrites_reach_the_wire() {
+fn request_context_is_visible_and_the_request_reaches_the_wire() {
     let server = HttpServer::start(b"server-body");
     let authority = server.authority();
     let seen = Arc::new(Mutex::new(None));
@@ -154,23 +148,23 @@ fn request_context_is_visible_and_header_rewrites_reach_the_wire() {
     );
     let wire = server.finish().to_ascii_lowercase();
     assert!(wire.starts_with("post /notes?id=7 http/1.1\r\n"));
-    assert!(wire.contains("x-secret: middleware\r\n"));
+    assert!(!wire.contains("x-secret:"));
     assert!(wire.contains("guest-body"));
     let context = seen.lock().unwrap().clone().unwrap();
     assert!(matches!(&context[0], Val::Resource(resource)
         if resource.name() == "outgoing-request"));
-    assert_eq!(context[1], variant("post"));
-    assert_eq!(context[2], Val::Option(Some(Box::new(variant("HTTP")))));
+    assert_eq!(context[1], Val::Option(None));
+    assert_eq!(context[2], variant("post"));
+    assert_eq!(context[3], Val::Option(Some(Box::new(variant("HTTP")))));
     assert_eq!(
-        context[3],
+        context[4],
         Val::Option(Some(Box::new(Val::from(authority))))
     );
     assert_eq!(
-        context[4],
+        context[5],
         Val::Option(Some(Box::new(Val::from("/notes?id=7"))))
     );
-    assert!(matches!(&context[5], Val::List(headers) if headers.len() == 1));
-    assert_eq!(context[6], Val::Option(None));
+    assert!(matches!(&context[6], Val::List(headers) if headers.len() == 1));
 }
 
 #[test]
@@ -277,13 +271,13 @@ struct ObserveBodies {
 impl Middleware for ObserveBodies {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         if matches!(
-            call.function.as_ref(),
+            call.function(),
             "[method]outgoing-body.write" | "[method]incoming-body.stream"
         ) {
-            self.contexts
-                .lock()
-                .unwrap()
-                .push((call.function.to_string(), call.args.last().unwrap().clone()));
+            self.contexts.lock().unwrap().push((
+                call.function().to_owned(),
+                call.args().appended().last().unwrap().clone(),
+            ));
         }
         next.run(call).await
     }
@@ -348,12 +342,10 @@ struct CorruptHandle {
 
 impl Middleware for CorruptHandle {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() != "wasi:http/outgoing-handler@0.2.12"
-            || call.function.as_ref() != "handle"
-        {
+        if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
             return next.run(call).await;
         }
-        let Val::Resource(current) = &call.args[0] else {
+        let Some(Val::Resource(current)) = call.args().values().next() else {
             return Err(CallError::trap("request handle had the wrong shape"));
         };
         let replacement = match self.fault {
@@ -370,7 +362,7 @@ impl Middleware for CorruptHandle {
                 Resource::__owned(current.interface(), current.name(), current.id())
             }
         };
-        call.args[0] = Val::Resource(replacement);
+        call.args_mut().set("request", Val::Resource(replacement))?;
         next.run(call).await
     }
 }
@@ -392,10 +384,16 @@ fn invalid_preview_2_http_handles_are_refused() {
                 [Val::from("denied")]
             );
         }
-        assert_eq!(
-            request(&app, "127.0.0.1:9".into(), "/invalid"),
-            [Val::from("denied")]
-        );
+        if matches!(fault, HandleFault::Mistyped) {
+            let error = request_result(&app, "127.0.0.1:9".into(), "/invalid").unwrap_err();
+            assert_eq!(error.kind(), CallErrorKind::Trap);
+            assert!(error.to_string().contains("does not match"));
+        } else {
+            assert_eq!(
+                request(&app, "127.0.0.1:9".into(), "/invalid"),
+                [Val::from("denied")]
+            );
+        }
     }
 }
 
@@ -405,12 +403,10 @@ struct RefuseHttpVersions(Arc<Mutex<std::collections::BTreeSet<String>>>);
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RefuseHttpVersions {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if (call.interface.as_ref() == "wasi:http/outgoing-handler@0.2.12"
-            && call.function.as_ref() == "handle")
-            || (call.interface.as_ref() == "wasi:http/client@0.3.0"
-                && call.function.as_ref() == "send")
+        if (call.interface() == "wasi:http/outgoing-handler@0.2.12" && call.function() == "handle")
+            || (call.interface() == "wasi:http/client@0.3.0" && call.function() == "send")
         {
-            self.0.lock().unwrap().insert(call.interface.to_string());
+            self.0.lock().unwrap().insert(call.interface().to_owned());
             return Err(CallError::refused("origin denied"));
         }
         next.run(call).await

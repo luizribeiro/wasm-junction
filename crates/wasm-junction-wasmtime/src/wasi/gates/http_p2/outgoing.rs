@@ -25,18 +25,18 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 let args = scope_values(
                     vec![
                         into_http_val(request),
+                        into_http_val(options),
                         into_http_val(method),
                         into_http_val(scheme),
                         into_http_val(authority),
                         into_http_val(path),
                         into_http_val(headers),
-                        into_http_val(options),
                     ],
                     invocation,
                 );
                 let real: Real = |mut store, args| {
                     Box::pin(async move {
-                        let [request, method, scheme, authority, path, headers, options] =
+                        let [request, options, method, scheme, authority, path, headers] =
                             <[Val; 7]>::try_from(args)
                                 .map_err(|_| shape("outgoing HTTP context"))?;
                         let Val::Resource(resource) = &request else {
