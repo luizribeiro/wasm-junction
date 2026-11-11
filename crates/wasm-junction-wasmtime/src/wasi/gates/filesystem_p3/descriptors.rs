@@ -13,6 +13,7 @@ use super::{
     trampoline, try_from_val,
 };
 use crate::engine::StoreData;
+use crate::wasi::gates::codec::value_codec;
 use crate::wasi::gates::filesystem::gate::{
     add_context_for, join_guest_path, validate_context_for,
 };
@@ -33,21 +34,7 @@ fn validate_context(
     validate_context_for(INTERFACE, args, positions, store)
 }
 
-struct P3Val(Val);
-
-fn into_p3_val<T>(value: T) -> Val
-where
-    P3Val: From<T>,
-{
-    P3Val::from(value).0
-}
-
-fn try_from_p3_val<T>(value: Val) -> Result<T, CallError>
-where
-    T: TryFrom<P3Val, Error = CallError>,
-{
-    T::try_from(P3Val(value))
-}
+value_codec!(P3Val, into_p3_val, try_from_p3_val);
 
 macro_rules! p3_via_wasi {
     ($($ty:ty),+ $(,)?) => {$(

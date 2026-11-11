@@ -1,4 +1,4 @@
-use super::super::{into_val, shape, try_from_val};
+use super::super::{codec::value_codec, into_val, shape, try_from_val};
 use wasm_junction_core::{
     CallError, CallErrorKind, Resource as JunctionResource, ResourceOwnership, Val, Vals,
 };
@@ -12,21 +12,11 @@ pub(super) trait HttpResource: 'static {
     const NAME: &'static str;
 }
 
-pub(super) struct HttpVal(Val);
-
-pub(super) fn into_http_val<T>(value: T) -> Val
-where
-    HttpVal: From<T>,
-{
-    HttpVal::from(value).0
-}
-
-pub(super) fn try_from_http_val<T>(value: Val) -> Result<T, CallError>
-where
-    T: TryFrom<HttpVal, Error = CallError>,
-{
-    T::try_from(HttpVal(value))
-}
+value_codec!(
+    pub(super) HttpVal,
+    into_http_val,
+    try_from_http_val
+);
 
 macro_rules! through_core_codec {
     ($($ty:ty),+ $(,)?) => {

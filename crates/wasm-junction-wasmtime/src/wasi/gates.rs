@@ -23,21 +23,11 @@ use super::trampoline::RealConcurrent;
 use super::trampoline::{self, Real};
 use crate::engine::StoreData;
 
-struct WasiVal(Val);
+mod codec;
 
-fn into_val<T>(value: T) -> Val
-where
-    WasiVal: From<T>,
-{
-    WasiVal::from(value).0
-}
+use codec::value_codec;
 
-fn try_from_val<T>(value: Val) -> Result<T, CallError>
-where
-    T: TryFrom<WasiVal, Error = CallError>,
-{
-    T::try_from(WasiVal(value))
-}
+value_codec!(WasiVal, into_val, try_from_val);
 
 trait WitResource: 'static {
     const INTERFACE: &'static str;
