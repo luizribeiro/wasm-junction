@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -174,6 +175,15 @@ pub struct WasmtimeEngine {
     engine: RuntimeEngine,
     linker: Linker<StoreData>,
     instantiations: Arc<AtomicU64>,
+}
+
+impl fmt::Debug for WasmtimeEngine {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WasmtimeEngine")
+            .field("instantiations", &self.instantiations())
+            .finish_non_exhaustive()
+    }
 }
 
 impl WasmtimeEngine {
@@ -774,6 +784,12 @@ mod tests {
         let engine = WasmtimeEngine::new().unwrap();
         block_on(engine.compile(Arc::from(component()))).unwrap();
         assert_eq!(engine.instantiations(), 0);
+    }
+
+    #[test]
+    fn debug_reports_instantiations() {
+        let engine = WasmtimeEngine::new().unwrap();
+        assert!(format!("{engine:?}").contains("instantiations: 0"));
     }
 
     #[test]
