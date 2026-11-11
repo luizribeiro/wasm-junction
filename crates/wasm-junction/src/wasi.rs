@@ -9,13 +9,22 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::__engine::WasiSettings;
-use crate::{Access, Provided};
+use crate::Provided;
+
+pub use crate::__engine::Access;
 
 /// Configuration for the selected engine's WASI implementation.
 ///
 /// Build one with [`provider`], then pass it directly to [`crate::Load::link`],
 /// [`crate::Reload::link`], or [`crate::Loaded::relink`]. Configuration is copied when this value
 /// is cloned, so changing one clone does not change another.
+///
+/// ```
+/// use wasm_junction::wasi::{self, Access};
+///
+/// let provider = wasi::provider().preopen("./notes", "/notes", Access::ReadOnly);
+/// # let _ = provider;
+/// ```
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct WasiProvider {
     settings: WasiSettings,

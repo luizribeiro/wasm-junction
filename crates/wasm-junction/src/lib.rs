@@ -184,8 +184,8 @@ pub mod __private {
 #[doc(hidden)]
 pub mod __engine {
     pub use wasm_junction_core::{
-        CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget, InvocationContext,
-        WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
+        Access, CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget,
+        InvocationContext, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
     };
 }
 
