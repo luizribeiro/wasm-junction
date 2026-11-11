@@ -7,3 +7,7 @@ interface target {
 world target-component {
   export target;
 }
+
+world caller-component {
+  import target;
+}

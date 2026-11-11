@@ -17,8 +17,8 @@ use wasm_junction::__engine::{
 };
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component, Event,
-    InterfaceHandle, IssueKind, LifecycleError, LookupError, Middleware, Next, OutputStream,
-    Resource, Val, Vals,
+    InterfaceHandle, IssueKind, LifecycleError, Loaded, LookupError, Middleware, Next,
+    OutputStream, Resource, Val, Vals,
 };
 
 const CLOCK: &str = "example:journal/clock@0.1.0";
@@ -341,26 +341,34 @@ impl InterfaceHandle for Notes {
 
 #[test]
 fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
-    let missing = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::notes::provider(UnusedHost))
-        .build()
-        .unwrap();
-    let error = block_on(missing.load("summarizer", component("summarizer"))).unwrap_err();
+    let missing = App::builder().engine(FakeEngine).build().unwrap();
+    let error = block_on(
+        missing
+            .load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(UnusedHost)),
+    )
+    .unwrap_err();
     assert_eq!(error.to_string(), format!("missing imports: {CLOCK}"));
     let LifecycleError::MissingImports(missing) = error else {
         panic!("expected missing imports");
     };
     assert_eq!(missing, [CLOCK]);
 
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::notes::provider(UnusedHost))
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
-    block_on(app.load("summarizer", component("summarizer"))).unwrap();
-    let error = block_on(app.load("summarizer", component("summarizer"))).unwrap_err();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let notes = journal_bindings::notes::provider(UnusedHost);
+    let clock = journal_bindings::clock::provider(UnusedHost);
+    block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(notes.clone())
+            .link(clock.clone()),
+    )
+    .unwrap();
+    let error = block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(notes)
+            .link(clock),
+    )
+    .unwrap_err();
     assert_eq!(
         error,
         LifecycleError::DuplicateName("summarizer".to_owned())
@@ -377,14 +385,13 @@ fn undeclared_engine_import_is_unavailable_at_run_time() {
         .engine(UndeclaredEngineImport)
         .build()
         .unwrap();
-    block_on(app.load(
+    let translator = block_on(app.load(
         "translator",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
     ))
     .unwrap();
 
-    let error = block_on(app.call(
-        "translator",
+    let error = block_on(translator.call(
         "example:translate/translator@0.1.0",
         "translate",
         Vec::new(),
@@ -425,8 +432,9 @@ fn load_builder_links_providers_and_applies_transforms() {
         block_on(loaded.call(SUMMARIES, "summarize", vec![Val::from("tomorrow")])).unwrap(),
         [Val::from("contents of tomorrow")]
     );
+    let retained = loaded.clone();
     drop(loaded);
-    assert!(app.get::<Summaries>("summarizer").is_ok());
+    assert!(retained.get::<Summaries>().is_ok());
 }
 
 #[test]
@@ -508,11 +516,7 @@ fn load_builder_rejects_two_links_for_one_import() {
 
 #[test]
 fn component_link_conflicts_with_a_host_link() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
     let notes = block_on(app.load(
         "notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
@@ -520,6 +524,7 @@ fn component_link_conflicts_with_a_host_link() {
     .unwrap();
     let error = block_on(
         app.load("tools", component("tools"))
+            .link(journal_bindings::clock::provider(UnusedHost))
             .link(journal_bindings::notes::provider(UnusedHost))
             .link_component(&notes),
     )
@@ -535,11 +540,7 @@ fn component_link_conflicts_with_a_host_link() {
 
 #[test]
 fn two_component_links_for_one_import_conflict() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
     let first = block_on(app.load(
         "first-notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "first-notes"),
@@ -553,6 +554,7 @@ fn two_component_links_for_one_import_conflict() {
 
     let error = block_on(
         app.load("tools", component("tools"))
+            .link(journal_bindings::clock::provider(UnusedHost))
             .link_component(&first)
             .link_component(&second),
     )
@@ -709,25 +711,25 @@ fn load_refuses_interfaces_that_export_resources() {
 
 #[test]
 fn load_accepts_exports_that_only_reuse_a_host_resource() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(hosted_bindings::host::provider(UnusedHost))
-        .build()
-        .unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
     let component = wit_component(RESOURCE_ALIAS_WIT, "plugin", "resource-client");
-    block_on(app.load("resource-client", component)).unwrap();
+    block_on(
+        app.load("resource-client", component)
+            .link(hosted_bindings::host::provider(UnusedHost)),
+    )
+    .unwrap();
 }
 
 #[test]
 fn load_refuses_a_local_resource_with_an_imported_resource_name() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(hosted_bindings::host::provider(UnusedHost))
-        .build()
-        .unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
     let component = wit_component(RESOURCE_COLLISION_WIT, "plugin", "resource-client");
     assert_eq!(
-        block_on(app.load("resource-client", component)).unwrap_err(),
+        block_on(
+            app.load("resource-client", component)
+                .link(hosted_bindings::host::provider(UnusedHost)),
+        )
+        .unwrap_err(),
         LifecycleError::ResourceExports(vec!["example:hosted/client@1.0.0".to_owned()])
     );
 }
@@ -735,15 +737,18 @@ fn load_refuses_a_local_resource_with_an_imported_resource_name() {
 #[test]
 fn loaded_component_exports_satisfy_compatible_imports() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(app.load(
+    let translator = block_on(app.load(
         "translator",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
     ))
     .unwrap();
-    block_on(app.load("writer", writer_component("writer"))).unwrap();
+    let writer = block_on(
+        app.load("writer", writer_component("writer"))
+            .link_component(&translator),
+    )
+    .unwrap();
 
-    let error = block_on(app.call(
-        "writer",
+    let error = block_on(writer.call(
         "example:writer/article@1.0.0",
         "write",
         vec![Val::Resource(Resource::__owned(
@@ -759,8 +764,7 @@ fn loaded_component_exports_satisfy_compatible_imports() {
         "only plain values can cross between components"
     );
 
-    let error = block_on(app.call(
-        "writer",
+    let error = block_on(writer.call(
         "example:writer/article@1.0.0",
         "write",
         vec![OutputStream::from_bytes(b"stream").into()],
@@ -781,15 +785,18 @@ fn component_imports_route_through_middleware() {
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
-    block_on(app.load(
+    let translator = block_on(app.load(
         "translator",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
     ))
     .unwrap();
-    block_on(app.load("writer", writer_component("writer"))).unwrap();
+    let writer = block_on(
+        app.load("writer", writer_component("writer"))
+            .link_component(&translator),
+    )
+    .unwrap();
 
-    let result = block_on(app.call(
-        "writer",
+    let result = block_on(writer.call(
         "example:writer/article@1.0.0",
         "write",
         vec!["hello".into()],
@@ -808,9 +815,19 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
         .middleware(AttachInvocationData)
         .build()
         .unwrap();
-    for name in ["caller", "callee"] {
-        block_on(app.load(name, wit_component(CONTEXT_WIT, "target-component", name))).unwrap();
-    }
+    let callee = block_on(app.load(
+        "callee",
+        wit_component(CONTEXT_WIT, "target-component", "callee"),
+    ))
+    .unwrap();
+    block_on(
+        app.load(
+            "caller",
+            wit_component(CONTEXT_WIT, "caller-component", "caller"),
+        )
+        .link_component(&callee),
+    )
+    .unwrap();
 
     let context = InvocationContext::with(ContextMarker(42));
     let attached = block_on(ImportDispatcher::call(
@@ -841,10 +858,17 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
 fn middleware_data_reaches_provider_context() {
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(context_bindings::target::provider(ContextProvider))
         .middleware(AttachInvocationData)
         .build()
         .unwrap();
+    block_on(
+        app.load(
+            "caller",
+            wit_component(CONTEXT_WIT, "caller-component", "caller"),
+        )
+        .link(context_bindings::target::provider(ContextProvider)),
+    )
+    .unwrap();
 
     let values = block_on(ImportDispatcher::call(
         &app,
@@ -865,33 +889,32 @@ fn component_settings_are_type_indexed_per_name_and_replace_live() {
         first: AtomicBool::new(true),
         barrier: Barrier::new(2),
     });
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::notes::provider(SettingsProvider {
-            seen: seen.clone(),
-            gate: Some(gate.clone()),
-        }))
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
-    app.configure("alpha", NotesSettings("research"));
-    for name in ["alpha", "beta"] {
-        block_on(app.load(name, component(name))).unwrap();
-    }
-
-    let caller = app.clone();
-    let in_flight = std::thread::spawn(move || {
-        block_on(caller.get::<Summaries>("alpha").unwrap().summarize("daily")).unwrap()
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let notes = journal_bindings::notes::provider(SettingsProvider {
+        seen: seen.clone(),
+        gate: Some(gate.clone()),
     });
+    let clock = journal_bindings::clock::provider(UnusedHost);
+    app.configure("alpha", NotesSettings("research"));
+    let alpha = block_on(
+        app.load("alpha", component("alpha"))
+            .link(notes.clone())
+            .link(clock.clone()),
+    )
+    .unwrap();
+    let beta = block_on(app.load("beta", component("beta")).link(notes).link(clock)).unwrap();
+
+    let summaries = alpha.get::<Summaries>().unwrap();
+    let in_flight = std::thread::spawn(move || block_on(summaries.summarize("daily")).unwrap());
     gate.barrier.wait();
     app.configure("alpha", NotesSettings("drafts"));
     gate.barrier.wait();
     in_flight.join().unwrap();
 
-    block_on(app.get::<Summaries>("alpha").unwrap().summarize("daily")).unwrap();
-    block_on(app.get::<Summaries>("beta").unwrap().summarize("daily")).unwrap();
+    block_on(alpha.get::<Summaries>().unwrap().summarize("daily")).unwrap();
+    block_on(beta.get::<Summaries>().unwrap().summarize("daily")).unwrap();
     app.configure("beta", NotesSettings("archive"));
-    block_on(app.get::<Summaries>("beta").unwrap().summarize("daily")).unwrap();
+    block_on(beta.get::<Summaries>().unwrap().summarize("daily")).unwrap();
 
     assert_eq!(
         *seen.lock().unwrap(),
@@ -1139,16 +1162,19 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
     let callers = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(journal_bindings::notes::provider(NotesProvider(
-            callers.clone(),
-        )))
-        .provide(journal_bindings::clock::provider(UnusedHost))
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
-    block_on(app.load("summarizer", component("summarizer"))).unwrap();
+    let loaded = block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(NotesProvider(
+                callers.clone(),
+            )))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
 
-    let summaries = app.get::<Summaries>("summarizer").unwrap();
+    let summaries = loaded.get::<Summaries>().unwrap();
     assert_eq!(
         block_on(summaries.summarize("daily")).unwrap(),
         [wasm_junction::Val::from("contents of daily")]
@@ -1167,29 +1193,37 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
     );
 }
 
-fn linked_tools() -> (App, Component, Summaries, Summaries, Arc<Mutex<Vec<Call>>>) {
+fn linked_tools() -> (
+    Loaded,
+    Component,
+    Summaries,
+    Summaries,
+    Arc<Mutex<Vec<Call>>>,
+) {
     let trace = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(journal_bindings::clock::provider(UnusedHost))
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
     let tools = component("tools");
-    block_on(
+    let clock = journal_bindings::clock::provider(UnusedHost);
+    let work_tools = block_on(
         app.load("work-tools", tools.clone())
-            .link(journal_bindings::notes::provider(Notebook::new("work"))),
+            .link(journal_bindings::notes::provider(Notebook::new("work")))
+            .link(clock.clone()),
     )
     .unwrap();
-    block_on(
+    let home_tools = block_on(
         app.load("home-tools", tools.clone())
-            .link(journal_bindings::notes::provider(Notebook::new("home"))),
+            .link(journal_bindings::notes::provider(Notebook::new("home")))
+            .link(clock),
     )
     .unwrap();
 
-    let work = app.get::<Summaries>("work-tools").unwrap();
-    let home = app.get::<Summaries>("home-tools").unwrap();
-    (app, tools, work, home, trace)
+    let work = work_tools.get::<Summaries>().unwrap();
+    let home = home_tools.get::<Summaries>().unwrap();
+    (work_tools, tools, work, home, trace)
 }
 
 #[test]
@@ -1208,13 +1242,13 @@ fn component_links_isolate_providers() {
 
 #[test]
 fn component_links_survive_reload() {
-    let (app, tools, work, _home, _trace) = linked_tools();
+    let (loaded, tools, work, _home, _trace) = linked_tools();
 
     assert_eq!(
         block_on(work.summarize("today")).unwrap(),
         [Val::from("work:today:1")]
     );
-    block_on(app.reload("work-tools", tools)).unwrap();
+    block_on(loaded.reload(tools)).unwrap();
     assert_eq!(
         block_on(work.summarize("tomorrow")).unwrap(),
         [Val::from("work:tomorrow:2")]
@@ -1295,18 +1329,20 @@ fn component_link_precedes_an_implicit_guest_provider() {
 
 #[test]
 fn cloned_component_links_share_provider_state() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
     let tools = component("tools");
     let notes = journal_bindings::notes::provider(Notebook::new("shared"));
-    block_on(app.load("work-tools", tools.clone()).link(notes.clone())).unwrap();
-    block_on(app.load("home-tools", tools).link(notes)).unwrap();
+    let clock = journal_bindings::clock::provider(UnusedHost);
+    let work_tools = block_on(
+        app.load("work-tools", tools.clone())
+            .link(notes.clone())
+            .link(clock.clone()),
+    )
+    .unwrap();
+    let home_tools = block_on(app.load("home-tools", tools).link(notes).link(clock)).unwrap();
 
-    let work = app.get::<Summaries>("work-tools").unwrap();
-    let home = app.get::<Summaries>("home-tools").unwrap();
+    let work = work_tools.get::<Summaries>().unwrap();
+    let home = home_tools.get::<Summaries>().unwrap();
     assert_eq!(
         block_on(work.summarize("today")).unwrap(),
         [Val::from("shared:today:1")]
@@ -1322,13 +1358,13 @@ fn loaded_relink_switches_the_next_call() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(journal_bindings::clock::provider(UnusedHost))
         .middleware(EventTrace(events.clone()))
         .build()
         .unwrap();
     let loaded = block_on(
         app.load("tools", component("tools"))
-            .link(journal_bindings::notes::provider(Notebook::new("work"))),
+            .link(journal_bindings::notes::provider(Notebook::new("work")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
     )
     .unwrap();
     let tools = loaded.get::<Summaries>().unwrap();
@@ -1358,7 +1394,6 @@ fn relink_keeps_the_provider_selected_by_an_in_flight_call() {
     let (release_sender, release) = std::sync::mpsc::channel();
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(journal_bindings::clock::provider(UnusedHost))
         .middleware(PauseLinkedCall {
             first,
             entered: entered_sender,
@@ -1368,7 +1403,8 @@ fn relink_keeps_the_provider_selected_by_an_in_flight_call() {
         .unwrap();
     let loaded = block_on(
         app.load("tools", component("tools"))
-            .link(journal_bindings::notes::provider(Notebook::new("old"))),
+            .link(journal_bindings::notes::provider(Notebook::new("old")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
     )
     .unwrap();
     let tools = loaded.get::<Summaries>().unwrap();
@@ -1390,19 +1426,19 @@ fn relink_keeps_the_provider_selected_by_an_in_flight_call() {
 
 #[test]
 fn raw_calls_accept_function_names_built_at_runtime() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::notes::provider(NotesProvider(
-            Arc::default(),
-        )))
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
-    block_on(app.load("summarizer", component("summarizer"))).unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let loaded = block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(NotesProvider(
+                Arc::default(),
+            )))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
 
     let function = String::from("summarize");
     assert_eq!(
-        block_on(app.call("summarizer", SUMMARIES, function, vec!["daily".into()])).unwrap(),
+        block_on(loaded.call(SUMMARIES, function, vec!["daily".into()])).unwrap(),
         [wasm_junction::Val::from("contents of daily")]
     );
 }
@@ -1434,12 +1470,15 @@ fn type_only_imports_do_not_require_providers() {
 fn engine_compilation_errors_are_distinct_from_call_traps() {
     let app = App::builder()
         .engine(FailingEngine::after(0))
-        .provide(journal_bindings::notes::provider(UnusedHost))
-        .provide(journal_bindings::clock::provider(UnusedHost))
         .build()
         .unwrap();
 
-    let error = block_on(app.load("broken", component("broken"))).unwrap_err();
+    let error = block_on(
+        app.load("broken", component("broken"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         "component compilation failed: invalid adapter"
