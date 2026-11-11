@@ -633,7 +633,7 @@ impl App {
         invocation: Option<InvocationId>,
     ) -> Result<Vals, CallError> {
         let fallback_signature = call.shared_signature();
-        let component = call.callee.clone();
+        let component = call.shared_callee();
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationStart {
                 invocation,
@@ -917,7 +917,7 @@ impl CallTarget for HostTarget {
         let provider = self.provider.clone();
         let invocation = self.context.with_extensions(call.extensions().clone());
         Box::pin(async move {
-            let context = CallContext::new(call.caller.clone(), invocation);
+            let context = CallContext::new(call.caller().clone(), invocation);
             provider.call(&context, call).await
         })
     }
@@ -947,7 +947,7 @@ impl CallTarget for EngineTarget {
         self.received_signature.record(&call);
         self.target.call(
             self.context.with_extensions(call.extensions().clone()),
-            call.args,
+            call.into_args(),
         )
     }
 
@@ -965,20 +965,14 @@ impl CallTarget for ComponentTarget {
         let component = self.component.clone();
         let component_boundary = self.component_boundary;
         Box::pin(async move {
-            if component_boundary && !values_are_plain(&call.args) {
+            if component_boundary && !values_are_plain(call.raw_args()) {
                 return Err(CallError::refused(
                     "only plain values can cross between components",
                 ));
             }
+            let (interface, function, args) = call.into_target_parts();
             let mut result = compiled
-                .call(
-                    imports,
-                    context,
-                    component,
-                    call.interface,
-                    call.function,
-                    call.args,
-                )
+                .call(imports, context, component, interface, function, args)
                 .await?;
             if component_boundary && !values_are_plain(&result) {
                 return Err(CallError::refused(
@@ -2351,7 +2345,7 @@ mod tests {
     impl CallTarget for ReturnReroutedValue {
         fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
             self.0.record(&call);
-            assert_eq!(call.function.as_ref(), "rerouted");
+            assert_eq!(call.function(), "rerouted");
             Box::pin(async { Ok(vec![crate::Val::U32(7)]) })
         }
 
@@ -2391,10 +2385,10 @@ mod tests {
     #[cfg(feature = "wasi")]
     impl Middleware for RewriteEngineImport {
         async fn call(&self, mut call: Call, next: crate::Next) -> Result<Vals, CallError> {
-            assert_eq!(call.caller, Caller::Component(Arc::from("guest")));
-            assert_eq!(call.interface.as_ref(), "system:settings/config@1.0.0");
-            assert_eq!(call.function.as_ref(), "read");
-            call.args = vec!["rewritten".into()];
+            assert_eq!(call.caller(), &Caller::Component(Arc::from("guest")));
+            assert_eq!(call.interface(), "system:settings/config@1.0.0");
+            assert_eq!(call.function(), "read");
+            call.args_mut().set("value", "rewritten")?;
             next.run(call).await
         }
     }

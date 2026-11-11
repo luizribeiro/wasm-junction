@@ -246,7 +246,7 @@ mod tests {
     impl CallTarget for Target {
         fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
             self.0.lock().unwrap().push("target");
-            Box::pin(async move { Ok(call.args) })
+            Box::pin(async move { Ok(call.into_args()) })
         }
     }
 
@@ -330,7 +330,7 @@ mod tests {
         struct Raw;
         impl Middleware for Raw {
             async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-                call.args = vec![Val::from("raw")];
+                call.args_mut().set("name", "raw")?;
                 next.run(call).await
             }
         }

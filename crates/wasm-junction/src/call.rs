@@ -334,6 +334,26 @@ impl Call {
         self.signature.clone()
     }
 
+    pub(crate) fn shared_callee(&self) -> Arc<str> {
+        self.callee.clone()
+    }
+
+    pub(crate) fn raw_args(&self) -> &[Val] {
+        &self.args
+    }
+
+    pub(crate) fn into_target_parts(self) -> (Arc<str>, Arc<str>, Vals) {
+        (
+            self.signature.interface_arc(),
+            self.signature.function_arc(),
+            self.args,
+        )
+    }
+
+    pub(crate) fn into_args(self) -> Vals {
+        self.args
+    }
+
     /// Returns the invocation this call is made from or creates.
     ///
     /// A host call to an export carries the invocation it creates. A guest import carries the
@@ -405,7 +425,7 @@ impl Call {
     ///
     /// Returns [`TypeError`] without changing the call when `T` names another function.
     pub fn set_view<T: TypedCall>(&mut self, view: T) -> Result<(), TypeError> {
-        if self.interface.as_ref() != T::INTERFACE || self.function.as_ref() != T::FUNCTION {
+        if self.interface() != T::INTERFACE || self.function() != T::FUNCTION {
             return Err(TypeError::new("typed view does not match the call"));
         }
         let mut declared = view.into_vals();
@@ -427,7 +447,10 @@ impl Display for Call {
         write!(
             formatter,
             "{} → {} {}.{}",
-            self.caller, self.callee, self.interface, self.function
+            self.caller(),
+            self.callee(),
+            self.interface(),
+            self.function()
         )
     }
 }
