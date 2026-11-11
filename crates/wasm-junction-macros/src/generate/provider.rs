@@ -66,7 +66,7 @@ impl Generator<'_> {
             #[doc = concat!("Wraps a `", #interface, "` host for registration with an app.")]
             #[must_use]
             pub fn provider(host: impl Host) -> ::wasm_junction::Provided {
-                ::wasm_junction::Provided::new(INTERFACE, HostProvider {
+                ::wasm_junction::__private::provided(INTERFACE, HostProvider {
                     host,
                     #(#tables,)*
                 })
@@ -79,7 +79,7 @@ impl Generator<'_> {
                 #(#fields,)*
             }
 
-            impl<T: Host> ::wasm_junction::Provider for HostProvider<T> {
+            impl<T: Host> ::wasm_junction::__private::Provider for HostProvider<T> {
                 fn call<'a>(
                     &'a self,
                     __wasm_junction_cx: &'a ::wasm_junction::CallContext,
@@ -514,7 +514,7 @@ fn test_provider<N: quote::ToTokens>(
                 host: impl Host,
                 __wasm_junction_next_resource_id: u32,
             ) -> ::wasm_junction::Provided {
-                ::wasm_junction::Provided::new(INTERFACE, HostProvider {
+                ::wasm_junction::__private::provided(INTERFACE, HostProvider {
                     host,
                     #(#tables,)*
                 })

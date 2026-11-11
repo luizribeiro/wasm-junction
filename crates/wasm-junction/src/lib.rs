@@ -30,6 +30,7 @@ mod provider;
 #[doc(hidden)]
 pub mod __private {
     pub use crate::app::Handle;
+    pub use crate::provider::{Provider, provided};
     pub use wasm_junction_core::ResourceTable;
 }
 

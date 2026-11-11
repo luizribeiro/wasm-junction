@@ -37,6 +37,13 @@ pub struct Provided {
     kind: ProvidedKind,
 }
 
+/// Constructs the opaque registration produced by generated bindings.
+#[doc(hidden)]
+#[must_use]
+pub fn provided(interface: &'static str, provider: impl Provider + 'static) -> Provided {
+    Provided::new(interface, provider)
+}
+
 pub(crate) enum ProvidedKind {
     Interface {
         interface: &'static str,
