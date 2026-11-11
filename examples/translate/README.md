@@ -21,14 +21,14 @@ nix develop -c scripts/browser-test all -- -p wasm-junction-example-translate --
 The native entry point and the browser test call the same `run` function. In a browser, loading
 each embedded component also transpiles it to JavaScript on the Worker's thread.
 
-The executable demonstrates resolution at call time:
+The executable demonstrates explicit wiring and live resolution at call time:
 
-1. It loads `deepl`, then a `writer` that imports the translator interface. The first draft is
-   served by `deepl`.
-2. Loading `google` is refused because the writer would have two possible providers.
-3. It links the writer to `deepl`, loads `google`, and writes another draft through `deepl`.
-4. It changes the link to `google`, and the next draft uses `google` without reloading the writer.
-5. It runs `App::check` to confirm that every import resolves cleanly.
+1. It loads `deepl`, then loads a `writer` with its translator import explicitly linked to the
+   loaded DeepL component.
+2. The first draft is served by `deepl` and printed as `linked to deepl: Draft: [DeepL] olá`.
+3. It loads `google` freely; nothing is wired to a component merely because its exports match.
+4. It relinks the loaded writer to `google`, and without reloading the writer prints
+   `linked to google: Draft: [Google] oi` for the next draft.
 
 Tracing middleware prints each caller and callee. A single draft visibly crosses both component
 boundaries: `host → writer`, followed by `writer → deepl` or `writer → google`.
@@ -43,7 +43,7 @@ The files are intentionally self-contained:
   WASI.
 - `src/bindings.rs` generates typed host bindings from the WIT package.
 - `src/trace.rs` contains the example's tracing middleware.
-- `src/lib.rs` loads, links, calls, and checks the components.
+- `src/lib.rs` loads, explicitly links, relinks, and calls the components.
 - `src/main.rs` uses Tokio to run that target-neutral workflow and print its output.
 - `tests/` runs the executable and checks its complete output.
 

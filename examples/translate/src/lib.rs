@@ -9,9 +9,9 @@ mod trace;
 use std::error::Error;
 use std::sync::Arc;
 
-use bindings::{translator, writer};
+use bindings::writer;
 use trace::Trace;
-use wasm_junction::{App, Component, LifecycleError};
+use wasm_junction::{App, Component};
 
 const DEEPL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deepl.wasm"));
 const GOOGLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google.wasm"));
@@ -30,31 +30,17 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
         .middleware(Trace::new(output.clone()))
         .build()?;
 
-    app.load("deepl", component(DEEPL)?).await?;
-    app.load("writer", component(WRITER)?).await?;
-    let writer = app.get::<writer::Writer>("writer")?;
-    draft(&writer, "deepl", &output).await?;
+    let deepl = app.load("deepl", component(DEEPL)?).await?;
+    let writer = app
+        .load("writer", component(WRITER)?)
+        .link_component(&deepl)
+        .await?;
+    let drafts = writer.get::<writer::Writer>()?;
+    draft(&drafts, "linked to deepl", &output).await?;
 
-    let google = component(GOOGLE)?;
-    match app.load("google", google.clone()).await {
-        Err(error @ LifecycleError::WouldMakeAmbiguous { .. }) => {
-            output(format!("google refused: {error}"));
-        }
-        Err(error) => return Err(error.into()),
-        Ok(_) => return Err("google unexpectedly loaded".into()),
-    }
-
-    app.link("writer", translator::INTERFACE, "deepl")?;
-    app.load("google", google).await?;
-    draft(&writer, "linked to deepl", &output).await?;
-
-    app.link("writer", translator::INTERFACE, "google")?;
-    draft(&writer, "linked to google", &output).await?;
-
-    if let Some(issue) = app.check().first() {
-        return Err(issue.to_string().into());
-    }
-    output("check: clean".to_owned());
+    let google = app.load("google", component(GOOGLE)?).await?;
+    writer.relink_component(&google)?;
+    draft(&drafts, "linked to google", &output).await?;
     Ok(())
 }
 

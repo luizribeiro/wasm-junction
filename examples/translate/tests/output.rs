@@ -6,7 +6,7 @@
 use std::process::Command;
 
 #[test]
-fn translate_prints_routes_refusal_and_results() {
+fn translate_prints_explicit_routes_and_results() {
     let output = Command::new(env!("CARGO_BIN_EXE_wasm-junction-example-translate"))
         .output()
         .unwrap();
