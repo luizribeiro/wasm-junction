@@ -100,7 +100,9 @@ async fn repl(
     app.load("weather-tools", Component::from_bytes(WEATHER_TOOLS)?)
         .await?;
     app.load("agent", Component::from_bytes(AGENT)?).await?;
-    app.check()?;
+    if let Some(issue) = app.check().first() {
+        return Err(issue.to_string().into());
+    }
     let agent = app.get::<Agent>("agent")?;
 
     let mut conversation = Vec::new();

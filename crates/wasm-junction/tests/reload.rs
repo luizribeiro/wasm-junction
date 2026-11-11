@@ -409,6 +409,13 @@ fn forced_unload_names_the_provider_for_linked_and_implicit_imports() {
     assert!(error.to_string().contains("linked-writer"));
     assert!(error.to_string().contains("implicit-writer"));
     block_on(app.unload_force("translator")).unwrap();
+    let issues = app.check();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0].component, "implicit-writer");
+    assert_eq!(
+        issues[0].to_string(),
+        "component `implicit-writer` has no provider for `example:translate/translator@0.1.0`"
+    );
     for writer in ["linked-writer", "implicit-writer"] {
         let error = block_on(app.call(
             writer,
@@ -439,7 +446,7 @@ fn reload_all_swaps_interdependent_components_or_changes_nothing() {
         ("second", cyclic("second-component")),
     ]))
     .unwrap();
-    app.check().unwrap();
+    assert!(app.check().is_empty());
 
     let error = block_on(app.reload_all([
         (
@@ -453,7 +460,7 @@ fn reload_all_swaps_interdependent_components_or_changes_nothing() {
     ]))
     .unwrap_err();
     assert!(matches!(error, ReloadError::UnknownComponent(_)));
-    app.check().unwrap();
+    assert!(app.check().is_empty());
 }
 
 #[test]
@@ -510,7 +517,7 @@ fn reload_all_allows_a_consumer_and_provider_to_drop_their_dependency() {
     let marker = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
 
     block_on(app.reload_all([("translator", marker()), ("writer", marker())])).unwrap();
-    app.check().unwrap();
+    assert!(app.check().is_empty());
 }
 
 #[test]

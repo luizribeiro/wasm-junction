@@ -455,12 +455,9 @@ impl App {
         Ok(())
     }
 
-    /// Checks every loaded component import for missing or ambiguous providers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CheckError`] containing every resolution issue found.
-    pub fn check(&self) -> Result<(), CheckError> {
+    /// Returns every loaded component import with missing or ambiguous providers.
+    #[must_use]
+    pub fn check(&self) -> Vec<ResolutionIssue> {
         let imports = self
             .lock_components()
             .iter()
@@ -496,11 +493,7 @@ impl App {
         issues.sort_by(|left, right| {
             (&left.component, &left.interface).cmp(&(&right.component, &right.interface))
         });
-        if issues.is_empty() {
-            Ok(())
-        } else {
-            Err(CheckError { issues })
-        }
+        issues
     }
 
     /// Calls an exported function through the application dispatcher.
@@ -1574,32 +1567,6 @@ fn display_candidates(candidates: &[Candidate]) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
-
-/// Import resolution problems found by [`App::check`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckError {
-    issues: Vec<ResolutionIssue>,
-}
-
-impl CheckError {
-    /// Returns diagnostics naming each affected component and interface.
-    #[must_use]
-    pub fn issues(&self) -> &[ResolutionIssue] {
-        &self.issues
-    }
-}
-
-impl Display for CheckError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} import resolution issue(s)",
-            self.issues.len()
-        )
-    }
-}
-
-impl Error for CheckError {}
 
 struct ProviderRegistration {
     provided: Provided,

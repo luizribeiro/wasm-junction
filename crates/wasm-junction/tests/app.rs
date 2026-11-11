@@ -491,7 +491,7 @@ fn explicit_link_selects_one_component_provider() {
     app.link("writer", "example:translate/translator@0.1.0", "deepl")
         .unwrap();
     block_on(app.load("google", wit_component(TRANSLATOR_WIT, "service", "google"))).unwrap();
-    app.check().unwrap();
+    assert!(app.check().is_empty());
     block_on(app.call(
         "writer",
         "example:writer/article@1.0.0",
@@ -534,7 +534,7 @@ fn cyclic_components_load_in_any_order_and_stop_at_the_depth_limit() {
     let first = cyclic_component("first-component", "first");
     let second = cyclic_component("second-component", "second");
     block_on(app.load_all([("second", second), ("first", first)])).unwrap();
-    app.check().unwrap();
+    assert!(app.check().is_empty());
     let error = block_on(app.call("first", "example:cycle/first-api@1.0.0", "ping", Vec::new()))
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);

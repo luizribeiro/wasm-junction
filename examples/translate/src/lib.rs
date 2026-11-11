@@ -51,7 +51,9 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
     app.link("writer", translator::INTERFACE, "google")?;
     draft(&writer, "linked to google", &output).await?;
 
-    app.check()?;
+    if let Some(issue) = app.check().first() {
+        return Err(issue.to_string().into());
+    }
     output("check: clean".to_owned());
     Ok(())
 }
