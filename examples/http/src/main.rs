@@ -10,7 +10,7 @@ use std::error::Error;
 
 use middleware::{OriginPolicy, Trace};
 use server::Server;
-use wasm_junction::{App, Component, Loaded, Val, WasiSettings, wasi};
+use wasm_junction::{App, Component, Loaded, Val, wasi};
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/http.wasm"));
 const CLIENT: &str = "example:http/client@0.1.0";
@@ -28,7 +28,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .link(wasi::provider())
         .link(wasi::http::provider())
         .await?;
-    app.configure_wasi("http", WasiSettings::new().network(true))?;
 
     let allowed = fetch(&http, &authority, "/message").await?;
     println!("allowed: {allowed}");

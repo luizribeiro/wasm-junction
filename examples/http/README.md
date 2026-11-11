@@ -1,9 +1,9 @@
 # HTTP
 
 This example sends a WASI Preview 3 HTTP request through middleware before network I/O starts.
-The host starts a one-request server on `127.0.0.1` with an ephemeral port, enables networking for
-the component, and links both `wasi::provider()` and `wasi::http::provider()` directly to it. The
-HTTP provider link makes the component's network capability explicit at its load site.
+The host starts a one-request server on `127.0.0.1` with an ephemeral port and links both
+`wasi::provider()` and `wasi::http::provider()` directly to the component. The HTTP provider link
+is the network capability grant, making that capability explicit at the load site.
 
 `OriginPolicy` reads the method, authority, path, and headers supplied on the
 `wasi:http/client@0.3.0.send` call. It allows only the loopback server, inserts an `x-secret`
