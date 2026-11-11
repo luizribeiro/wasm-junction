@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use wasm_junction::wasi::{self, Access, WasiProvider};
 use wasm_junction::{
-    App, Call, CallError, ChannelDirection, Component, Event, InvocationId, LifecycleError, Loaded,
-    Middleware, Next, Val, Vals,
+    App, Call, CallError, CallErrorKind, ChannelDirection, Component, Event, InvocationId,
+    LifecycleError, Loaded, Middleware, Next, Val, Vals,
 };
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
@@ -69,9 +69,9 @@ struct ObservedCall {
 
 impl Middleware for ObserveFilesystem {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == "wasi:filesystem/types@0.2.12"
+        if call.interface() == "wasi:filesystem/types@0.2.12"
             && matches!(
-                call.function.as_ref(),
+                call.function(),
                 "[method]descriptor.open-at"
                     | "[method]descriptor.stat"
                     | "[method]descriptor.link-at"
@@ -80,12 +80,12 @@ impl Middleware for ObserveFilesystem {
             )
         {
             self.seen.lock().unwrap().push(ObservedCall {
-                function: call.function.to_string(),
-                args: call.args.clone(),
+                function: call.function().to_owned(),
+                args: call.args().values().cloned().collect(),
                 signature: call.signature().clone(),
             });
         }
-        if self.refuse_open && call.function.as_ref() == "[method]descriptor.open-at" {
+        if self.refuse_open && call.function() == "[method]descriptor.open-at" {
             Err(CallError::refused("filesystem policy denied open"))
         } else {
             next.run(call).await
@@ -403,7 +403,7 @@ struct RecordChannels {
 
 impl Middleware for RecordChannels {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        let direction = match call.function.as_ref() {
+        let direction = match call.function() {
             "[method]descriptor.read-via-stream" => Some(ChannelDirection::HostToGuest),
             "[method]descriptor.write-via-stream" | "[method]descriptor.append-via-stream" => {
                 Some(ChannelDirection::GuestToHost)
@@ -500,10 +500,10 @@ struct RewriteHandle {
 
 impl Middleware for RewriteHandle {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() != self.target {
+        if call.function() != self.target {
             return next.run(call).await;
         }
-        let Val::Resource(current) = &call.args[0] else {
+        let Some(Val::Resource(current)) = call.args().values().next() else {
             panic!("filesystem handle call did not receive a resource")
         };
         let replacement = match self.replacement {
@@ -534,7 +534,7 @@ impl Middleware for RewriteHandle {
                 current.id(),
             ),
         };
-        call.args[0] = Val::Resource(replacement);
+        call.args_mut().set("self", Val::Resource(replacement))?;
         next.run(call).await
     }
 }
@@ -565,10 +565,14 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
             .block_on(component.call(EXPORT, export, Vec::new()))
             .unwrap();
     }
-    let result = runtime
-        .block_on(component.call(EXPORT, export, Vec::new()))
-        .unwrap();
-    assert_eq!(result, [Val::Bool(true)]);
+    let result = runtime.block_on(component.call(EXPORT, export, Vec::new()));
+    if matches!(replacement, InvalidHandle::Mistyped) {
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), CallErrorKind::Trap);
+        assert!(error.to_string().contains("does not match"));
+    } else {
+        assert_eq!(result.unwrap(), [Val::Bool(true)]);
+    }
 }
 
 #[test]
