@@ -86,17 +86,17 @@ enum_value!(ErrorCode {
 
 enum_value!(IpAddressFamily { Ipv4 => "ipv4", Ipv6 => "ipv6" });
 
-impl ToVal for IpAddress {
-    fn to_val(self) -> Val {
-        let (case, value) = match self {
-            Self::Ipv4(address) => (
+impl From<IpAddress> for WasiVal {
+    fn from(address: IpAddress) -> Self {
+        let (case, value) = match address {
+            IpAddress::Ipv4(address) => (
                 "ipv4",
                 vec![address.0, address.1, address.2, address.3]
                     .into_iter()
                     .map(Val::U8)
                     .collect(),
             ),
-            Self::Ipv6(address) => (
+            IpAddress::Ipv6(address) => (
                 "ipv6",
                 vec![
                     address.0, address.1, address.2, address.3, address.4, address.5, address.6,
@@ -107,23 +107,25 @@ impl ToVal for IpAddress {
                 .collect(),
             ),
         };
-        Val::Variant {
+        Self(Val::Variant {
             case: case.to_owned(),
             value: Some(Box::new(Val::Tuple(value))),
-        }
+        })
     }
 }
 
-impl FromVal for IpAddress {
+impl TryFrom<WasiVal> for IpAddress {
+    type Error = CallError;
+
     #[expect(
         clippy::many_single_char_names,
         reason = "the names are positions in fixed-size IP address tuples"
     )]
-    fn from_val(value: Val) -> Result<Self, CallError> {
+    fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
         let Val::Variant {
             case,
             value: Some(value),
-        } = value
+        } = value.0
         else {
             return Err(shape("ip-address"));
         };
