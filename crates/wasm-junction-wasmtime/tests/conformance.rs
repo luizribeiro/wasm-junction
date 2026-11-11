@@ -8,15 +8,16 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
-use wasm_junction::__private::{Handle, Provider, provided};
+use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatures};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    InterfaceHandle, Middleware, Next, Resource, TrapCode, Val, Vals,
+    InterfaceHandle, LifecycleError, Middleware, Next, Resource, Signature, TrapCode, Val, ValType,
+    Vals,
 };
 #[cfg(feature = "wasi")]
-use wasm_junction::{Caller, LifecycleError, Loaded};
+use wasm_junction::{Caller, Loaded};
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, RELOAD_GREETER, RESOURCE_CLIENT,
+    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER, RESOURCE_CLIENT,
     RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
     TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
     reload_v2_component, resource_component, run, run_guest_resource_forgery,
@@ -96,6 +97,54 @@ fn one_resource(values: &[Val]) -> Resource {
 #[test]
 fn successful_scenario_matches_the_engine_neutral_trace() {
     block_on(run(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+struct UncalledProvider;
+
+impl Provider for UncalledProvider {
+    fn call<'a>(
+        &'a self,
+        _context: &'a CallContext,
+        _call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { unreachable!() })
+    }
+}
+
+#[test]
+fn real_component_signature_mismatch_is_refused_at_load() {
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let provided = provided_with_signatures(
+        NOTES,
+        UncalledProvider,
+        [Arc::new(Signature::new(
+            NOTES,
+            "normalize",
+            false,
+            [(Arc::from("value"), ValType::String)],
+            Some(ValType::String),
+        ))],
+    );
+
+    let error = block_on(
+        app.load("summarizer", Component::from_bytes(component()).unwrap())
+            .link(provided)
+            .into_future(),
+    )
+    .unwrap_err();
+
+    assert!(matches!(
+        error,
+        LifecycleError::SignatureMismatch {
+            ref interface,
+            ref function,
+            ref parameter,
+            ..
+        } if interface == NOTES && function == "normalize" && parameter == "value"
+    ));
 }
 
 #[test]
