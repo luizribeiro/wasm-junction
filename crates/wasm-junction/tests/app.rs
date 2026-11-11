@@ -376,6 +376,31 @@ fn load_builder_links_providers_and_applies_transforms() {
 }
 
 #[test]
+fn loaded_reload_builder_links_new_imports() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let loaded = block_on(app.load(
+        "service",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap();
+
+    block_on(
+        loaded
+            .reload(component("service"))
+            .link(journal_bindings::notes::provider(NotesProvider(
+                Arc::default(),
+            )))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
+
+    assert_eq!(
+        block_on(loaded.get::<Summaries>().unwrap().summarize("today")).unwrap(),
+        [Val::from("contents of today")]
+    );
+}
+
+#[test]
 fn load_builder_rejects_two_links_for_one_import() {
     let compiles = Arc::new(AtomicUsize::new(0));
     let app = App::builder()

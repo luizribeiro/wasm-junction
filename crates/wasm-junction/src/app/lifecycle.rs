@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    App, Candidate, Generation, LifecycleError, LoadedComponent, ProspectiveComponent,
-    interfaces_compatible, lock_or_recover, prospective_components,
+    App, Candidate, Generation, LifecycleError, LinkTable, LoadedComponent, ProspectiveComponent,
+    interfaces_compatible, linked_providers, lock_or_recover, prospective_components,
     resolution_candidates_excluding, sorted_resource_exports,
 };
 use crate::Component;
@@ -14,6 +14,8 @@ struct PendingReload {
     name: String,
     imports: Vec<String>,
     exports: Vec<String>,
+    links: LinkTable,
+    identity: Option<Arc<()>>,
 }
 
 impl App {
@@ -160,6 +162,20 @@ impl App {
         self.reload_pending(pending, force).await
     }
 
+    pub(super) async fn reload_loaded(
+        &self,
+        name: String,
+        identity: Arc<()>,
+        component: Component,
+        links: Vec<crate::Provided>,
+        force: bool,
+    ) -> Result<(), LifecycleError> {
+        let mut pending = pending_reload(name, component)?;
+        pending.links = linked_providers(links, &*self.0.engine, &pending.imports)?;
+        pending.identity = Some(identity);
+        self.reload_pending(vec![pending], force).await
+    }
+
     async fn reload_pending(
         &self,
         pending: Vec<PendingReload>,
@@ -183,6 +199,9 @@ impl App {
             let loaded = components
                 .get_mut(&replacement.name)
                 .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+            loaded.provider_links = loaded
+                .provider_links
+                .merged(&replacement.links, &replacement.imports)?;
             loaded.links = retained_links(&loaded.links, &replacement.imports);
             let old_exports = loaded.generation.exports.clone();
             let new_exports = replacement
@@ -221,10 +240,20 @@ impl App {
             let loaded = components
                 .get(&replacement.name)
                 .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
+            if replacement
+                .identity
+                .as_ref()
+                .is_some_and(|identity| !Arc::ptr_eq(identity, &loaded.identity))
+            {
+                return Err(LifecycleError::Unloaded);
+            }
             let next = prospective
                 .get_mut(&replacement.name)
                 .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
             next.links = retained_links(&loaded.links, &replacement.imports);
+            next.provider_links = loaded
+                .provider_links
+                .merged(&replacement.links, &replacement.imports)?;
             next.imports.clone_from(&replacement.imports);
             next.exports.clone_from(&replacement.exports);
         }
@@ -280,6 +309,8 @@ fn pending_reload(name: String, component: Component) -> Result<PendingReload, L
         name,
         imports,
         exports,
+        links: LinkTable::default(),
+        identity: None,
     })
 }
 

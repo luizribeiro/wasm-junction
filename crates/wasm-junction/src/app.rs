@@ -1429,6 +1429,18 @@ impl Loaded {
             )
             .await
     }
+
+    /// Starts replacing this component while preserving its existing links.
+    pub fn reload(&self, component: Component) -> Reload {
+        Reload {
+            app: self.app.clone(),
+            name: self.name.clone(),
+            identity: self.identity.clone(),
+            component,
+            links: Vec::new(),
+            force: false,
+        }
+    }
 }
 
 impl fmt::Debug for Loaded {
@@ -1436,6 +1448,61 @@ impl fmt::Debug for Loaded {
         formatter
             .debug_struct("Loaded")
             .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An awaitable replacement of one loaded component.
+#[must_use = "a component is not reloaded until this builder is awaited"]
+pub struct Reload {
+    app: App,
+    name: Arc<str>,
+    identity: Arc<()>,
+    component: Component,
+    links: Vec<Provided>,
+    force: bool,
+}
+
+impl Reload {
+    /// Adds a provider link needed by the replacement component.
+    pub fn link(mut self, provided: impl Into<Provided>) -> Self {
+        self.links.push(provided.into());
+        self
+    }
+
+    /// Allows a replacement that removes exports used by dependents.
+    pub const fn force(mut self) -> Self {
+        self.force = true;
+        self
+    }
+}
+
+impl IntoFuture for Reload {
+    type Output = Result<(), LifecycleError>;
+    type IntoFuture = BoxFuture<'static, Self::Output>;
+
+    fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move {
+            self.app
+                .reload_loaded(
+                    self.name.to_string(),
+                    self.identity,
+                    self.component,
+                    self.links,
+                    self.force,
+                )
+                .await
+        })
+    }
+}
+
+impl fmt::Debug for Reload {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Reload")
+            .field("name", &self.name)
+            .field("link_count", &self.links.len())
+            .field("force", &self.force)
             .finish_non_exhaustive()
     }
 }
@@ -1463,6 +1530,8 @@ pub trait InterfaceHandle: Sized {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LifecycleError {
+    /// The component identity named by a [`Loaded`] handle was unloaded.
+    Unloaded,
     /// No component is loaded under the requested name.
     UnknownComponent(String),
     /// Another component is already loaded under this name.
@@ -1502,6 +1571,7 @@ pub enum LifecycleError {
 impl Display for LifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Unloaded => formatter.write_str("component was unloaded"),
             Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
             Self::DuplicateName(name) => write!(formatter, "component `{name}` is already loaded"),
             Self::DuplicateTarget(name) => write!(
@@ -1551,7 +1621,8 @@ impl Error for LifecycleError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Compile(error) => Some(error),
-            Self::UnknownComponent(_)
+            Self::Unloaded
+            | Self::UnknownComponent(_)
             | Self::DuplicateName(_)
             | Self::DuplicateTarget(_)
             | Self::ResourceExports(_)
@@ -2080,6 +2151,15 @@ impl LinkTable {
             .iter()
             .find(|(provided, _)| interfaces_compatible(requested, provided))
             .map(|(&interface, provider)| (interface, provider))
+    }
+
+    fn merged(&self, additions: &Self, imports: &[String]) -> Result<Self, LifecycleError> {
+        let mut merged = self.clone();
+        for (&interface, provider) in &additions.providers {
+            register_link(&merged, imports, &[interface])?;
+            merged.providers.insert(interface, provider.clone());
+        }
+        Ok(merged)
     }
 
     #[cfg(feature = "wasi")]
