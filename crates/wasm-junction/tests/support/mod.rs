@@ -118,6 +118,19 @@ impl Engine for FakeEngine {
     }
 }
 
+/// An engine that records how many components reached compilation.
+pub struct CountingEngine(pub Arc<AtomicUsize>);
+
+impl Engine for CountingEngine {
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        FakeEngine.compile(bytes)
+    }
+}
+
 /// An engine that succeeds a configured number of times before failing.
 pub struct FailingEngine {
     successes: AtomicUsize,

@@ -2,13 +2,13 @@
 
 mod support;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use support::{
-    CONTEXT_TARGET, ContextMarker, FailingEngine, FakeEngine, MiddlewareMarker, NOTES, UnusedHost,
-    block_on, component_bytes, component_bytes_from, context_bindings, hosted_bindings,
-    journal_bindings,
+    CONTEXT_TARGET, ContextMarker, CountingEngine, FailingEngine, FakeEngine, MiddlewareMarker,
+    NOTES, UnusedHost, block_on, component_bytes, component_bytes_from, context_bindings,
+    hosted_bindings, journal_bindings,
 };
 use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
 use wasm_junction::{
@@ -259,6 +259,73 @@ fn load_builder_links_providers_and_applies_transforms() {
         block_on(summaries.summarize("today")).unwrap(),
         [Val::from("contents of today")]
     );
+}
+
+#[test]
+fn load_builder_rejects_two_links_for_one_import() {
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let app = App::builder()
+        .engine(CountingEngine(compiles.clone()))
+        .build()
+        .unwrap();
+    let error = block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(journal_bindings::notes::provider(UnusedHost)),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        LifecycleError::LinkConflict {
+            interface: NOTES.to_owned(),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("more than one link serves import `{NOTES}`")
+    );
+    assert_eq!(compiles.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn links_conflict_before_a_later_generation_imports_the_interface() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let component = wit_component(TRANSLATOR_WIT, "service", "translator");
+    let error = block_on(
+        app.load("typed", component)
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(journal_bindings::notes::provider(UnusedHost)),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        LifecycleError::LinkConflict {
+            interface: NOTES.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn unrelated_and_unused_links_preserve_missing_import_diagnostics() {
+    let compiles = Arc::new(AtomicUsize::new(0));
+    let app = App::builder()
+        .engine(CountingEngine(compiles.clone()))
+        .build()
+        .unwrap();
+    let error = block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(context_bindings::target::provider(ContextProvider)),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        LifecycleError::MissingImports(vec![CLOCK.to_owned()])
+    );
+    assert_eq!(compiles.load(Ordering::Relaxed), 0);
 }
 
 #[test]

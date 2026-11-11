@@ -203,6 +203,7 @@ impl App {
     ///
     /// - [`LifecycleError::DuplicateName`] when `name` is already loaded.
     /// - [`LifecycleError::MissingImports`] when an import has no provider.
+    /// - [`LifecycleError::LinkConflict`] when multiple links serve one import.
     /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
     /// - [`LifecycleError::WouldMakeAmbiguous`] when the component adds a second provider for an
     ///   existing import.
@@ -232,7 +233,7 @@ impl App {
         if !resource_exports.is_empty() {
             return Err(LifecycleError::ResourceExports(resource_exports));
         }
-        let providers = linked_host_providers(links);
+        let providers = linked_host_providers(links, &imports)?;
         self.validate_load(
             &name,
             &imports,
@@ -1343,6 +1344,11 @@ pub enum LifecycleError {
     ResourceExports(Vec<String>),
     /// One or more imported interfaces have no provider.
     MissingImports(Vec<String>),
+    /// More than one link serves the same imported interface.
+    LinkConflict {
+        /// The imported interface served by multiple links.
+        interface: String,
+    },
     /// The operation would leave one or more component imports ambiguous.
     WouldMakeAmbiguous {
         /// Imports whose resolution would be ambiguous.
@@ -1376,6 +1382,9 @@ impl Display for LifecycleError {
             Self::MissingImports(interfaces) => {
                 write!(formatter, "missing imports: {}", interfaces.join(", "))
             }
+            Self::LinkConflict { interface } => {
+                write!(formatter, "more than one link serves import `{interface}`")
+            }
             Self::WouldMakeAmbiguous { issues } => write!(
                 formatter,
                 "operation would make imports ambiguous: {}",
@@ -1407,6 +1416,7 @@ impl Error for LifecycleError {
             | Self::DuplicateTarget(_)
             | Self::ResourceExports(_)
             | Self::MissingImports(_)
+            | Self::LinkConflict { .. }
             | Self::WouldMakeAmbiguous { .. }
             | Self::InUse { .. } => None,
         }
@@ -1908,33 +1918,53 @@ fn prospective_candidates(
         .collect()
 }
 
-#[cfg(feature = "wasi")]
-fn linked_host_providers(links: Vec<Provided>) -> HashMap<&'static str, Arc<dyn Provider>> {
-    links
-        .into_iter()
-        .filter_map(|provided| match provided.into_kind() {
+fn linked_host_providers(
+    links: Vec<Provided>,
+    imports: &[String],
+) -> Result<HashMap<&'static str, Arc<dyn Provider>>, LifecycleError> {
+    let mut linked = HashMap::new();
+    let mut served = HashSet::new();
+    for provided in links {
+        #[cfg(feature = "wasi")]
+        match provided.into_kind() {
             ProvidedKind::Interface {
                 interface,
                 provider,
-            } => Some((interface, provider)),
-            #[cfg(feature = "wasi")]
-            ProvidedKind::Engine(_) => None,
-        })
-        .collect()
-}
-
-#[cfg(not(feature = "wasi"))]
-fn linked_host_providers(links: Vec<Provided>) -> HashMap<&'static str, Arc<dyn Provider>> {
-    links
-        .into_iter()
-        .map(|provided| {
+            } => {
+                register_host_link(&mut linked, &mut served, imports, interface, provider)?;
+            }
+            ProvidedKind::Engine(_) => {}
+        }
+        #[cfg(not(feature = "wasi"))]
+        {
             let ProvidedKind::Interface {
                 interface,
                 provider,
             } = provided.into_kind();
-            (interface, provider)
-        })
-        .collect()
+            register_host_link(&mut linked, &mut served, imports, interface, provider)?;
+        }
+    }
+    Ok(linked)
+}
+
+fn register_host_link(
+    linked: &mut HashMap<&'static str, Arc<dyn Provider>>,
+    served: &mut HashSet<String>,
+    imports: &[String],
+    interface: &'static str,
+    provider: Arc<dyn Provider>,
+) -> Result<(), LifecycleError> {
+    if let Some(import) = imports
+        .iter()
+        .find(|import| interfaces_compatible(import, interface))
+        && !served.insert(import.clone())
+    {
+        return Err(LifecycleError::LinkConflict {
+            interface: import.clone(),
+        });
+    }
+    linked.insert(interface, provider);
+    Ok(())
 }
 
 fn load_resolution_result(
