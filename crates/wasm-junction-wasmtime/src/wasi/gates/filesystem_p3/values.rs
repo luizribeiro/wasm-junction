@@ -2,7 +2,7 @@ use wasmtime_wasi::p3::bindings::filesystem::types::{
     Advice, DescriptorFlags, DescriptorType, ErrorCode, OpenFlags, PathFlags,
 };
 
-use super::{CallError, FromVal, ToVal, Val, WasiVal, shape};
+use super::{CallError, Val, WasiVal, into_val, shape, try_from_val};
 
 macro_rules! string_variant_value {
     ($ty:ty { $($variant:ident => $name:literal),+; $other:ident => $other_name:literal }) => {
@@ -11,7 +11,7 @@ macro_rules! string_variant_value {
                 type Value = $ty;
                 let (case, value) = match value {
                     $(Value::$variant => ($name, None),)+
-                    Value::$other(value) => ($other_name, Some(Box::new(value.to_val()))),
+                    Value::$other(value) => ($other_name, Some(Box::new(into_val(value)))),
                 };
                 Self(Val::Variant { case: case.to_owned(), value })
             }
@@ -26,7 +26,7 @@ macro_rules! string_variant_value {
                 };
                 match (case.as_str(), value) {
                     $(($name, None) => Ok(Self::$variant),)+
-                    ($other_name, Some(value)) => Option::<String>::from_val(*value).map(Self::$other),
+                    ($other_name, Some(value)) => try_from_val(*value).map(Self::$other),
                     _ => Err(shape(stringify!($ty))),
                 }
             }
@@ -117,15 +117,13 @@ mod tests {
     #[test]
     fn extensible_filesystem_variants_round_trip() {
         let descriptor = DescriptorType::Other(Some("door".to_owned()));
-        let DescriptorType::Other(descriptor) =
-            DescriptorType::from_val(descriptor.to_val()).unwrap()
-        else {
+        let DescriptorType::Other(descriptor) = try_from_val(into_val(descriptor)).unwrap() else {
             panic!("descriptor type changed case")
         };
         assert_eq!(descriptor.as_deref(), Some("door"));
 
         let error = ErrorCode::Other(Some("remote".to_owned()));
-        let ErrorCode::Other(error) = ErrorCode::from_val(error.to_val()).unwrap() else {
+        let ErrorCode::Other(error) = try_from_val(into_val(error)).unwrap() else {
             panic!("error code changed case")
         };
         assert_eq!(error.as_deref(), Some("remote"));

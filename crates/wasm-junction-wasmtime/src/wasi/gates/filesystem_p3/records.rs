@@ -1,8 +1,8 @@
 use wasmtime_wasi::p3::bindings::filesystem::types::{
-    DescriptorStat, DescriptorType, DirectoryEntry, MetadataHashValue, NewTimestamp,
+    DescriptorStat, DirectoryEntry, MetadataHashValue, NewTimestamp,
 };
 
-use super::{CallError, FromVal, ToVal, Val, WasiVal, shape};
+use super::{CallError, Val, WasiVal, into_val, shape, try_from_val};
 use crate::engine::StoreData;
 
 impl From<NewTimestamp> for WasiVal {
@@ -10,7 +10,7 @@ impl From<NewTimestamp> for WasiVal {
         let (case, value) = match timestamp {
             NewTimestamp::NoChange => ("no-change", None),
             NewTimestamp::Now => ("now", None),
-            NewTimestamp::Timestamp(value) => ("timestamp", Some(Box::new(value.to_val()))),
+            NewTimestamp::Timestamp(value) => ("timestamp", Some(Box::new(into_val(value)))),
         };
         Self(Val::Variant {
             case: case.to_owned(),
@@ -29,10 +29,7 @@ impl TryFrom<WasiVal> for NewTimestamp {
             Val::Variant {
                 case,
                 value: Some(value),
-            } if case == "timestamp" => {
-                wasmtime_wasi::p3::bindings::clocks::system_clock::Instant::from_val(*value)
-                    .map(Self::Timestamp)
-            }
+            } if case == "timestamp" => try_from_val(*value).map(Self::Timestamp),
             _ => Err(shape("new-timestamp")),
         }
     }
@@ -41,20 +38,20 @@ impl TryFrom<WasiVal> for NewTimestamp {
 impl From<DescriptorStat> for WasiVal {
     fn from(stat: DescriptorStat) -> Self {
         Self(Val::Record(vec![
-            ("type".to_owned(), stat.type_.to_val()),
-            ("link-count".to_owned(), stat.link_count.to_val()),
-            ("size".to_owned(), stat.size.to_val()),
+            ("type".to_owned(), into_val(stat.type_)),
+            ("link-count".to_owned(), into_val(stat.link_count)),
+            ("size".to_owned(), into_val(stat.size)),
             (
                 "data-access-timestamp".to_owned(),
-                stat.data_access_timestamp.to_val(),
+                into_val(stat.data_access_timestamp),
             ),
             (
                 "data-modification-timestamp".to_owned(),
-                stat.data_modification_timestamp.to_val(),
+                into_val(stat.data_modification_timestamp),
             ),
             (
                 "status-change-timestamp".to_owned(),
-                stat.status_change_timestamp.to_val(),
+                into_val(stat.status_change_timestamp),
             ),
         ]))
     }
@@ -76,12 +73,12 @@ impl TryFrom<WasiVal> for DescriptorStat {
             (_, changed),
         ] = <[_; 6]>::try_from(fields).map_err(|_| shape("descriptor-stat fields"))?;
         Ok(Self {
-            type_: DescriptorType::from_val(type_)?,
-            link_count: u64::from_val(link_count)?,
-            size: u64::from_val(size)?,
-            data_access_timestamp: Option::from_val(accessed)?,
-            data_modification_timestamp: Option::from_val(modified)?,
-            status_change_timestamp: Option::from_val(changed)?,
+            type_: try_from_val(type_)?,
+            link_count: try_from_val(link_count)?,
+            size: try_from_val(size)?,
+            data_access_timestamp: try_from_val(accessed)?,
+            data_modification_timestamp: try_from_val(modified)?,
+            status_change_timestamp: try_from_val(changed)?,
         })
     }
 }
@@ -89,8 +86,8 @@ impl TryFrom<WasiVal> for DescriptorStat {
 impl From<MetadataHashValue> for WasiVal {
     fn from(hash: MetadataHashValue) -> Self {
         Self(Val::Record(vec![
-            ("lower".to_owned(), hash.lower.to_val()),
-            ("upper".to_owned(), hash.upper.to_val()),
+            ("lower".to_owned(), into_val(hash.lower)),
+            ("upper".to_owned(), into_val(hash.upper)),
         ]))
     }
 }
@@ -105,8 +102,8 @@ impl TryFrom<WasiVal> for MetadataHashValue {
         let [(_, lower), (_, upper)] =
             <[_; 2]>::try_from(fields).map_err(|_| shape("metadata-hash-value fields"))?;
         Ok(Self {
-            lower: u64::from_val(lower)?,
-            upper: u64::from_val(upper)?,
+            lower: try_from_val(lower)?,
+            upper: try_from_val(upper)?,
         })
     }
 }
@@ -114,8 +111,8 @@ impl TryFrom<WasiVal> for MetadataHashValue {
 impl From<DirectoryEntry> for WasiVal {
     fn from(entry: DirectoryEntry) -> Self {
         Self(Val::Record(vec![
-            ("type".to_owned(), entry.type_.to_val()),
-            ("name".to_owned(), entry.name.to_val()),
+            ("type".to_owned(), into_val(entry.type_)),
+            ("name".to_owned(), into_val(entry.name)),
         ]))
     }
 }
@@ -130,8 +127,8 @@ impl TryFrom<WasiVal> for DirectoryEntry {
         let [(_, type_), (_, name)] =
             <[_; 2]>::try_from(fields).map_err(|_| shape("directory-entry fields"))?;
         Ok(Self {
-            type_: DescriptorType::from_val(type_)?,
-            name: String::from_val(name)?,
+            type_: try_from_val(type_)?,
+            name: try_from_val(name)?,
         })
     }
 }
@@ -142,7 +139,7 @@ impl crate::stream_values::StreamValue for DirectoryEntry {
         _ty: Option<&wasmtime::component::Type>,
         _store: &mut wasmtime::StoreContextMut<'_, StoreData>,
     ) -> Result<Option<Val>, wasmtime::Error> {
-        Ok(Some(self.to_val()))
+        Ok(Some(into_val(self)))
     }
 
     fn from_val(
@@ -150,10 +147,8 @@ impl crate::stream_values::StreamValue for DirectoryEntry {
         _ty: Option<&wasmtime::component::Type>,
         _store: &mut wasmtime::StoreContextMut<'_, StoreData>,
     ) -> Result<Self, wasmtime::Error> {
-        <Self as FromVal>::from_val(
-            value.ok_or_else(|| wasmtime::Error::msg("directory entry cannot be unit"))?,
-        )
-        .map_err(wasmtime::Error::new)
+        try_from_val(value.ok_or_else(|| wasmtime::Error::msg("directory entry cannot be unit"))?)
+            .map_err(wasmtime::Error::new)
     }
 }
 
@@ -161,6 +156,7 @@ impl crate::stream_values::StreamValue for DirectoryEntry {
 mod tests {
     use super::*;
     use wasmtime_wasi::p3::bindings::clocks::system_clock::Instant;
+    use wasmtime_wasi::p3::bindings::filesystem::types::DescriptorType;
 
     #[test]
     fn filesystem_records_round_trip() {
@@ -169,7 +165,7 @@ mod tests {
             nanoseconds: 7,
         });
         assert!(matches!(
-            NewTimestamp::from_val(timestamp.to_val()),
+            try_from_val(into_val(timestamp)),
             Ok(NewTimestamp::Timestamp(Instant {
                 seconds: -1,
                 nanoseconds: 7
@@ -177,14 +173,14 @@ mod tests {
         ));
 
         let hash = MetadataHashValue { lower: 3, upper: 5 };
-        let decoded = MetadataHashValue::from_val(hash.to_val()).unwrap();
+        let decoded: MetadataHashValue = try_from_val(into_val(hash)).unwrap();
         assert_eq!((decoded.lower, decoded.upper), (3, 5));
 
         let entry = DirectoryEntry {
             type_: DescriptorType::RegularFile,
             name: "note.txt".to_owned(),
         };
-        let decoded = <DirectoryEntry as FromVal>::from_val(entry.to_val()).unwrap();
+        let decoded: DirectoryEntry = try_from_val(into_val(entry)).unwrap();
         assert!(matches!(decoded.type_, DescriptorType::RegularFile));
         assert_eq!(decoded.name, "note.txt");
     }
