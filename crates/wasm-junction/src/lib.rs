@@ -36,6 +36,38 @@ pub mod __private {
 /// Internal contracts between the facade and its selected engine.
 ///
 /// This module is not part of the public API and may change in any release.
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::CompiledComponent;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::Engine;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::EngineEvent;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::ImportDispatcher;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::ImportTarget;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::InvocationContext;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::WASI_HTTP_PROVIDER_NAME;
+/// ```
+///
+/// ```compile_fail,E0432
+/// use wasm_junction::WASI_PROVIDER_NAME;
+/// ```
 #[doc(hidden)]
 pub mod __engine {
     pub use wasm_junction_core::{
@@ -57,12 +89,10 @@ pub use context::CallContext;
 pub use middleware::{Event, Middleware, Next};
 pub use provider::{Provided, Provider};
 pub use wasm_junction_core::{
-    Access, BoxFuture, CallError, CallErrorKind, ChannelDirection, CompiledComponent, Engine,
-    EngineError, EngineEvent, Extensions, FutureHandle, GuestBacktrace, GuestFrame, HostBound,
-    ImportDispatcher, ImportTarget, InputStream, InvocationContext, InvocationId, MaybeSend,
+    Access, BoxFuture, CallError, CallErrorKind, ChannelDirection, EngineError, Extensions,
+    FutureHandle, GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId, MaybeSend,
     OutputStream, OutputStreamWriter, Resource, ResourceOwnership, StreamError, StreamHandle,
-    TrapCode, TypeError, Val, Vals, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
-    validate_resource_for_invocation,
+    TrapCode, TypeError, Val, Vals, WasiSettings,
 };
 /// Generates bindings for every interface in a local WIT package.
 ///
