@@ -21,6 +21,7 @@ use crate::{
 };
 
 /// A loaded conformance fixture available for additional engine assertions.
+#[derive(Debug)]
 pub struct Fixture {
     app: App,
     host: FixtureHost,
@@ -28,6 +29,7 @@ pub struct Fixture {
 }
 
 /// A loaded pair of components for routed-call assertions.
+#[derive(Debug)]
 pub struct RoutedFixture {
     app: App,
     writer: writer::Writer,
@@ -36,6 +38,7 @@ pub struct RoutedFixture {
 }
 
 /// A loaded host-resource component and its provider.
+#[derive(Debug)]
 pub struct ResourceFixture {
     app: App,
     host: ResourceHost,
@@ -43,6 +46,7 @@ pub struct ResourceFixture {
 }
 
 /// A loaded byte-stream component and its hand-written provider.
+#[derive(Debug)]
 pub struct StreamFixture {
     app: App,
     host: StreamHost,
