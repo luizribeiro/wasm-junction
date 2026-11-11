@@ -4,14 +4,18 @@ mod support;
 
 use std::sync::Arc;
 
+use support::NOTES;
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+use support::block_on;
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
 use support::component_bytes_from;
-use support::{NOTES, block_on};
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, Component, EngineError, LoadError, LookupError,
-    Provided, Provider, Vals, WasiSettings,
+    App, BoxFuture, Call, CallContext, CallError, EngineError, LookupError, Provided, Provider,
+    Vals, WasiSettings,
 };
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+use wasm_junction::{Component, LifecycleError};
 
 struct UnusedProvider;
 
@@ -194,7 +198,7 @@ fn wasi_preview_three_import_is_missing_with_the_provider() {
         .unwrap();
 
     let error = block_on(app.load("client", Component::from_bytes(bytes).unwrap())).unwrap_err();
-    let LoadError::MissingImports(missing) = error else {
+    let LifecycleError::MissingImports(missing) = error else {
         panic!("expected missing imports")
     };
     assert_eq!(missing, ["wasi:http/client@0.3.0"]);

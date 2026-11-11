@@ -18,13 +18,13 @@ use std::{collections::BTreeSet, path::Path, process::Command};
 
 #[cfg(feature = "wasi-p3")]
 use tokio::sync::Notify;
-use wasm_junction::LoadError;
-use wasm_junction::{Access, App, Component};
+use wasm_junction::LifecycleError;
 #[cfg(feature = "wasi-p3")]
 use wasm_junction::{
-    Call, CallError, CallErrorKind, ChannelDirection, Event, InputStream, Middleware, Next,
+    Access, Call, CallError, CallErrorKind, ChannelDirection, Event, InputStream, Middleware, Next,
     OutputStream, OutputStreamWriter, Resource, StreamHandle, Val, Vals,
 };
+use wasm_junction::{App, Component};
 #[cfg(feature = "wasi-p3")]
 use wasm_junction_wasmtime::WASI_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -62,7 +62,7 @@ fn p3_imports_are_missing_when_the_feature_is_disabled() {
     let mut expected = component.imports().to_vec();
     expected.sort();
 
-    let LoadError::MissingImports(missing) = block_on(app.load("p3", component)).unwrap_err()
+    let LifecycleError::MissingImports(missing) = block_on(app.load("p3", component)).unwrap_err()
     else {
         panic!("expected missing p3 imports");
     };
@@ -1569,7 +1569,8 @@ fn ungated_p3_interfaces_remain_missing() {
 
     let name = "wasi:http/types@0.3.0";
     let component = Component::from_bytes(component_importing("http", "types")).unwrap();
-    let LoadError::MissingImports(missing) = block_on(app.load("http", component)).unwrap_err()
+    let LifecycleError::MissingImports(missing) =
+        block_on(app.load("http", component)).unwrap_err()
     else {
         panic!("expected {name} to remain missing");
     };

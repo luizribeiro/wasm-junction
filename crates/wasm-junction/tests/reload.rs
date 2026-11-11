@@ -12,7 +12,7 @@ use support::{
 };
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, Event, InterfaceHandle,
-    Middleware, Next, ReloadError, UnloadError, Val, Vals,
+    LifecycleError, Middleware, Next, Val, Vals,
 };
 
 mod handles {
@@ -224,7 +224,7 @@ fn reload_refuses_unsatisfied_replacement_imports() {
     .unwrap();
     assert!(matches!(
         block_on(app.reload("service", writer())).unwrap_err(),
-        ReloadError::MissingImports(_)
+        LifecycleError::MissingImports(_)
     ));
 }
 
@@ -278,7 +278,7 @@ fn reload_refuses_to_make_an_existing_import_ambiguous() {
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
     ))
     .unwrap_err();
-    let ReloadError::WouldMakeAmbiguous { issues } = error else {
+    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
         panic!("expected an ambiguity");
     };
     assert_eq!(issues[0].component, "writer");
@@ -303,7 +303,13 @@ fn breaking_reload_names_component_dependents_and_force_is_clear() {
 
     let replacement = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
     let error = block_on(app.reload("translator", replacement())).unwrap_err();
-    let ReloadError::InUse { dependents, .. } = error else {
+    let unload_error = block_on(app.unload("translator")).unwrap_err();
+    assert_eq!(error, unload_error);
+    assert_eq!(
+        error.to_string(),
+        "component `translator` is in use; dependents: linked-writer links `example:translate/translator@0.1.0`, resolved-writer imports `example:translate/translator@0.1.0`"
+    );
+    let LifecycleError::InUse { dependents, .. } = &error else {
         panic!("expected a breaking reload");
     };
     assert!(dependents.iter().any(|item| item.contains("linked-writer")));
@@ -343,19 +349,19 @@ fn derived_typed_handles_share_a_dependency_lease() {
 
     let replacement = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
     let error = block_on(app.reload("journal", replacement())).unwrap_err();
-    let ReloadError::InUse { dependents, .. } = error else {
+    let LifecycleError::InUse { dependents, .. } = error else {
         panic!("expected the handle to prevent a breaking reload");
     };
     assert!(dependents[0].contains("host handle"));
     assert!(matches!(
         block_on(app.unload("journal")).unwrap_err(),
-        UnloadError::InUse { .. }
+        LifecycleError::InUse { .. }
     ));
 
     drop(with_data);
     assert!(matches!(
         block_on(app.reload("journal", replacement())),
-        Err(ReloadError::InUse { .. })
+        Err(LifecycleError::InUse { .. })
     ));
 
     drop(within_call);
@@ -459,8 +465,26 @@ fn reload_all_swaps_interdependent_components_or_changes_nothing() {
         ),
     ]))
     .unwrap_err();
-    assert!(matches!(error, ReloadError::UnknownComponent(_)));
+    assert_eq!(
+        error,
+        LifecycleError::UnknownComponent("missing".to_owned())
+    );
+    assert_eq!(error.to_string(), "component `missing` is not loaded");
     assert!(app.check().is_empty());
+}
+
+#[test]
+fn reload_all_rejects_duplicate_targets() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    block_on(app.load("greeter", component())).unwrap();
+    let error =
+        block_on(app.reload_all([("greeter", component()), ("greeter", component())])).unwrap_err();
+
+    assert_eq!(error, LifecycleError::DuplicateTarget("greeter".to_owned()));
+    assert_eq!(
+        error.to_string(),
+        "component `greeter` appears more than once in reload_all"
+    );
 }
 
 #[test]
@@ -497,7 +521,7 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
                 Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
             ),
         ])),
-        Err(ReloadError::Compile(error)) if error.to_string() == "invalid adapter"
+        Err(LifecycleError::Compile(error)) if error.to_string() == "invalid adapter"
     ));
     for name in ["first", "second"] {
         assert!(app.has::<BatchExport<false>>(name));

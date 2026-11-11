@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use bindings::{translator, writer};
 use trace::Trace;
-use wasm_junction::{App, Component, LoadError};
+use wasm_junction::{App, Component, LifecycleError};
 
 const DEEPL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/deepl.wasm"));
 const GOOGLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/google.wasm"));
@@ -37,7 +37,7 @@ pub async fn run(write: impl Fn(String) + Send + Sync + 'static) -> Result<(), B
 
     let google = component(GOOGLE)?;
     match app.load("google", google.clone()).await {
-        Err(error @ LoadError::WouldMakeAmbiguous { .. }) => {
+        Err(error @ LifecycleError::WouldMakeAmbiguous { .. }) => {
             output(format!("google refused: {error}"));
         }
         Err(error) => return Err(error.into()),

@@ -10,10 +10,10 @@ use std::time::Duration;
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    Middleware, Next, Provided, Provider, Resource, TrapCode, Val, Vals, WasiSettings,
+    Middleware, Next, Provided, Provider, Resource, TrapCode, Val, Vals,
 };
 #[cfg(feature = "wasi")]
-use wasm_junction::{Caller, LoadError};
+use wasm_junction::{Caller, LifecycleError, WasiSettings};
 use wasm_junction_conformance::{
     CYCLE_A, DECORATION, Fixture, FixtureHost, RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST,
     ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE,
@@ -569,7 +569,7 @@ fn wasi_imports_are_missing_without_the_provider() {
     expected.sort();
 
     let error = block_on(app.load("wasi", component)).unwrap_err();
-    let LoadError::MissingImports(missing) = error else {
+    let LifecycleError::MissingImports(missing) = error else {
         panic!("expected missing imports")
     };
     assert_eq!(missing, expected);

@@ -12,8 +12,8 @@ use support::{
 use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Caller, Candidate, Component,
-    InterfaceHandle, IssueKind, LoadError, LookupError, Middleware, Next, OutputStream, Provided,
-    Provider, Resource, TypedCall, Val, Vals,
+    InterfaceHandle, IssueKind, LifecycleError, LookupError, Middleware, Next, OutputStream,
+    Provided, Provider, Resource, TypedCall, Val, Vals,
 };
 
 const CLOCK: &str = "example:journal/clock@0.1.0";
@@ -251,7 +251,8 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
         .build()
         .unwrap();
     let error = block_on(missing.load("summarizer", component("summarizer"))).unwrap_err();
-    let LoadError::MissingImports(missing) = error else {
+    assert_eq!(error.to_string(), format!("missing imports: {CLOCK}"));
+    let LifecycleError::MissingImports(missing) = error else {
         panic!("expected missing imports");
     };
     assert_eq!(missing, [CLOCK]);
@@ -263,10 +264,15 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
         .build()
         .unwrap();
     block_on(app.load("summarizer", component("summarizer"))).unwrap();
-    assert!(matches!(
-        block_on(app.load("summarizer", component("summarizer"))),
-        Err(LoadError::DuplicateName(name)) if name == "summarizer"
-    ));
+    let error = block_on(app.load("summarizer", component("summarizer"))).unwrap_err();
+    assert_eq!(
+        error,
+        LifecycleError::DuplicateName("summarizer".to_owned())
+    );
+    assert_eq!(
+        error.to_string(),
+        "component `summarizer` is already loaded"
+    );
 }
 
 #[test]
@@ -276,10 +282,14 @@ fn load_refuses_interfaces_that_export_resources() {
     let error = block_on(app.load("resources", component)).unwrap_err();
     assert_eq!(
         error,
-        LoadError::ResourceExports(vec![
+        LifecycleError::ResourceExports(vec![
             "example:resources/files@1.0.0".to_owned(),
             "example:resources/sessions@1.0.0".to_owned(),
         ])
+    );
+    assert_eq!(
+        error.to_string(),
+        "component exports unsupported resources in: example:resources/files@1.0.0, example:resources/sessions@1.0.0"
     );
 }
 
@@ -304,7 +314,7 @@ fn load_refuses_a_local_resource_with_an_imported_resource_name() {
     let component = wit_component(RESOURCE_COLLISION_WIT, "plugin", "resource-client");
     assert_eq!(
         block_on(app.load("resource-client", component)).unwrap_err(),
-        LoadError::ResourceExports(vec!["example:hosted/client@1.0.0".to_owned()])
+        LifecycleError::ResourceExports(vec!["example:hosted/client@1.0.0".to_owned()])
     );
 }
 
@@ -510,7 +520,11 @@ fn load_refuses_to_make_an_existing_import_ambiguous() {
 
     let error = block_on(app.load("google", wit_component(TRANSLATOR_WIT, "service", "google")))
         .unwrap_err();
-    let LoadError::WouldMakeAmbiguous { issues } = error else {
+    assert_eq!(
+        error.to_string(),
+        "operation would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
+    );
+    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
         panic!("expected ambiguous load refusal");
     };
     assert_eq!(issues.len(), 1);
@@ -577,7 +591,7 @@ fn load_all_refuses_batch_providers_that_ambiguate_an_existing_import() {
     let google = wit_component(TRANSLATOR_WIT, "service", "google");
     let local = wit_component(TRANSLATOR_WIT, "service", "local");
     let error = block_on(app.load_all([("google", google), ("local", local)])).unwrap_err();
-    let LoadError::WouldMakeAmbiguous { issues } = error else {
+    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
         panic!("expected ambiguous load refusal");
     };
     let IssueKind::Ambiguous { candidates } = &issues[0].kind else {
@@ -606,7 +620,7 @@ fn load_all_refuses_batch_providers_that_ambiguate_a_batch_import() {
         ("writer", writer_component("writer")),
     ]))
     .unwrap_err();
-    let LoadError::WouldMakeAmbiguous { issues } = error else {
+    let LifecycleError::WouldMakeAmbiguous { issues } = error else {
         panic!("expected ambiguous load refusal");
     };
     let IssueKind::Ambiguous { candidates } = &issues[0].kind else {
@@ -623,14 +637,14 @@ fn load_all_refuses_repeated_and_already_loaded_names() {
     let repeated = wit_component(TRANSLATOR_WIT, "service", "translator");
     assert!(matches!(
         block_on(app.load_all([("translator", first), ("translator", repeated)])),
-        Err(LoadError::DuplicateName(name)) if name == "translator"
+        Err(LifecycleError::DuplicateName(name)) if name == "translator"
     ));
 
     block_on(app.load("loaded", wit_component(TRANSLATOR_WIT, "service", "loaded"))).unwrap();
     let duplicate = wit_component(TRANSLATOR_WIT, "service", "loaded");
     assert!(matches!(
         block_on(app.load_all([("loaded", duplicate)])),
-        Err(LoadError::DuplicateName(name)) if name == "loaded"
+        Err(LifecycleError::DuplicateName(name)) if name == "loaded"
     ));
 }
 
@@ -643,10 +657,15 @@ fn load_all_inserts_nothing_when_a_later_compile_fails() {
     let first = wit_component(TRANSLATOR_WIT, "service", "first");
     let second = wit_component(TRANSLATOR_WIT, "service", "second");
 
-    assert!(matches!(
-        block_on(app.load_all([("first", first), ("second", second)])),
-        Err(LoadError::Compile(error)) if error.to_string() == "invalid adapter"
-    ));
+    let error = block_on(app.load_all([("first", first), ("second", second)])).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "component compilation failed: invalid adapter"
+    );
+    assert_eq!(
+        std::error::Error::source(&error).map(ToString::to_string),
+        Some("invalid adapter".to_owned())
+    );
     for name in ["first", "second"] {
         let error = block_on(app.call(
             name,
@@ -784,8 +803,14 @@ fn engine_compilation_errors_are_distinct_from_call_traps() {
         .build()
         .unwrap();
 
-    assert!(matches!(
-        block_on(app.load("broken", component("broken"))),
-        Err(LoadError::Compile(error)) if error.to_string() == "invalid adapter"
-    ));
+    let error = block_on(app.load("broken", component("broken"))).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "component compilation failed: invalid adapter"
+    );
+    assert_eq!(
+        std::error::Error::source(&error).map(ToString::to_string),
+        Some("invalid adapter".to_owned())
+    );
+    assert!(matches!(error, LifecycleError::Compile(_)));
 }

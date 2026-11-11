@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::{
-    App, Candidate, Generation, LoadedComponent, ProspectiveComponent, ReloadError, UnloadError,
+    App, Candidate, Generation, LifecycleError, LoadedComponent, ProspectiveComponent,
     interfaces_compatible, lock_or_recover, prospective_components,
     resolution_candidates_excluding, sorted_resource_exports,
 };
@@ -23,8 +23,9 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`UnloadError`] if the component is unknown or has dependents.
-    pub async fn unload(&self, name: &str) -> Result<(), UnloadError> {
+    /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
+    /// - [`LifecycleError::InUse`] when another component or live handle still uses an export.
+    pub async fn unload(&self, name: &str) -> Result<(), LifecycleError> {
         // Keep the public lifecycle API async even though generation retirement is immediate.
         std::future::ready(self.unload_inner(name, false)).await
     }
@@ -33,16 +34,16 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`UnloadError`] if the component is unknown.
-    pub async fn unload_force(&self, name: &str) -> Result<(), UnloadError> {
+    /// Returns [`LifecycleError::UnknownComponent`] when `name` is not loaded.
+    pub async fn unload_force(&self, name: &str) -> Result<(), LifecycleError> {
         // Keep the public lifecycle API async even though generation retirement is immediate.
         std::future::ready(self.unload_inner(name, true)).await
     }
 
-    fn unload_inner(&self, name: &str, force: bool) -> Result<(), UnloadError> {
+    fn unload_inner(&self, name: &str, force: bool) -> Result<(), LifecycleError> {
         let mut components = self.lock_components();
         if !components.contains_key(name) {
-            return Err(UnloadError::UnknownComponent(name.to_owned()));
+            return Err(LifecycleError::UnknownComponent(name.to_owned()));
         }
         if !force {
             let handles = lock_or_recover(&self.0.handle_counts);
@@ -56,7 +57,7 @@ impl App {
                 &[],
             );
             if !dependents.is_empty() {
-                return Err(UnloadError::InUse {
+                return Err(LifecycleError::InUse {
                     component: name.to_owned(),
                     dependents,
                 });
@@ -64,7 +65,7 @@ impl App {
         }
         let removed = components
             .remove(name)
-            .ok_or_else(|| UnloadError::UnknownComponent(name.to_owned()))?;
+            .ok_or_else(|| LifecycleError::UnknownComponent(name.to_owned()))?;
         lock_or_recover(&self.0.unloaded)
             .insert(name.to_owned(), removed.generation.exports.clone());
         lock_or_recover(&self.0.settings).remove(name);
@@ -83,9 +84,14 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`ReloadError`] if the name is not loaded, the replacement exports resources, or
-    /// the engine cannot compile it.
-    pub async fn reload(&self, name: &str, component: Component) -> Result<(), ReloadError> {
+    /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
+    /// - [`LifecycleError::MissingImports`] when a replacement import has no provider.
+    /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
+    /// - [`LifecycleError::WouldMakeAmbiguous`] when the replacement makes an import ambiguous.
+    /// - [`LifecycleError::InUse`] when another component or live handle still uses an export the
+    ///   replacement would remove.
+    /// - [`LifecycleError::Compile`] when the engine cannot compile the replacement.
+    pub async fn reload(&self, name: &str, component: Component) -> Result<(), LifecycleError> {
         self.reload_inner(name, component, false).await
     }
 
@@ -97,12 +103,21 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`ReloadError`] without changing any component when a target or replacement is
-    /// invalid, resolution fails, a change is breaking, or compilation fails.
+    /// No component is changed when this method returns an error.
+    ///
+    /// - [`LifecycleError::UnknownComponent`] when a target is not loaded.
+    /// - [`LifecycleError::DuplicateTarget`] when a target name is repeated in the batch.
+    /// - [`LifecycleError::MissingImports`] when a replacement import has no provider after
+    ///   considering the complete batch.
+    /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
+    /// - [`LifecycleError::WouldMakeAmbiguous`] when the replacements make an import ambiguous.
+    /// - [`LifecycleError::InUse`] when another component or live handle still uses an export a
+    ///   replacement would remove.
+    /// - [`LifecycleError::Compile`] when the engine cannot compile a replacement.
     pub async fn reload_all<N>(
         &self,
         components: impl IntoIterator<Item = (N, Component)>,
-    ) -> Result<(), ReloadError>
+    ) -> Result<(), LifecycleError>
     where
         N: Into<String>,
     {
@@ -111,7 +126,7 @@ impl App {
         for (name, component) in components {
             let name = name.into();
             if !names.insert(name.clone()) {
-                return Err(ReloadError::DuplicateTarget(name));
+                return Err(LifecycleError::DuplicateTarget(name));
             }
             pending.push(pending_reload(name, component)?);
         }
@@ -122,9 +137,16 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`ReloadError`] for structural, resolution, or compilation failures unrelated to
-    /// dependents.
-    pub async fn reload_force(&self, name: &str, component: Component) -> Result<(), ReloadError> {
+    /// - [`LifecycleError::UnknownComponent`] when `name` is not loaded.
+    /// - [`LifecycleError::MissingImports`] when a replacement import has no provider.
+    /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
+    /// - [`LifecycleError::WouldMakeAmbiguous`] when the replacement makes an import ambiguous.
+    /// - [`LifecycleError::Compile`] when the engine cannot compile the replacement.
+    pub async fn reload_force(
+        &self,
+        name: &str,
+        component: Component,
+    ) -> Result<(), LifecycleError> {
         self.reload_inner(name, component, true).await
     }
 
@@ -133,7 +155,7 @@ impl App {
         name: &str,
         component: Component,
         force: bool,
-    ) -> Result<(), ReloadError> {
+    ) -> Result<(), LifecycleError> {
         let pending = vec![pending_reload(name.to_owned(), component)?];
         self.reload_pending(pending, force).await
     }
@@ -142,7 +164,7 @@ impl App {
         &self,
         pending: Vec<PendingReload>,
         force: bool,
-    ) -> Result<(), ReloadError> {
+    ) -> Result<(), LifecycleError> {
         self.validate_reloads(&pending, force, &self.lock_components())?;
         let mut compiled = Vec::with_capacity(pending.len());
         for replacement in &pending {
@@ -151,7 +173,7 @@ impl App {
                     .engine
                     .compile(replacement.bytes.clone())
                     .await
-                    .map_err(ReloadError::Compile)?,
+                    .map_err(LifecycleError::Compile)?,
             );
         }
         let mut components = self.lock_components();
@@ -160,7 +182,7 @@ impl App {
         for (replacement, compiled) in pending.into_iter().zip(compiled) {
             let loaded = components
                 .get_mut(&replacement.name)
-                .ok_or_else(|| ReloadError::UnknownComponent(replacement.name.clone()))?;
+                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
             loaded.links = retained_links(&loaded.links, &replacement.imports);
             let old_exports = loaded.generation.exports.clone();
             let new_exports = replacement
@@ -192,16 +214,16 @@ impl App {
         pending: &[PendingReload],
         force: bool,
         components: &std::collections::BTreeMap<String, LoadedComponent>,
-    ) -> Result<(), ReloadError> {
+    ) -> Result<(), LifecycleError> {
         let handles = lock_or_recover(&self.0.handle_counts);
         let mut prospective = prospective_components(components);
         for replacement in pending {
             let loaded = components
                 .get(&replacement.name)
-                .ok_or_else(|| ReloadError::UnknownComponent(replacement.name.clone()))?;
+                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
             let next = prospective
                 .get_mut(&replacement.name)
-                .ok_or_else(|| ReloadError::UnknownComponent(replacement.name.clone()))?;
+                .ok_or_else(|| LifecycleError::UnknownComponent(replacement.name.clone()))?;
             next.links = retained_links(&loaded.links, &replacement.imports);
             next.imports.clone_from(&replacement.imports);
             next.exports.clone_from(&replacement.exports);
@@ -217,7 +239,7 @@ impl App {
                     &replacement.exports,
                 );
                 if !dependents.is_empty() {
-                    return Err(ReloadError::InUse {
+                    return Err(LifecycleError::InUse {
                         component: replacement.name.clone(),
                         dependents,
                     });
@@ -230,10 +252,10 @@ impl App {
             .collect();
         let problems = self.resolve_prospective(&prospective, &required);
         if !problems.missing.is_empty() {
-            return Err(ReloadError::MissingImports(problems.missing));
+            return Err(LifecycleError::MissingImports(problems.missing));
         }
         if !problems.ambiguous.is_empty() {
-            return Err(ReloadError::WouldMakeAmbiguous {
+            return Err(LifecycleError::WouldMakeAmbiguous {
                 issues: problems.ambiguous,
             });
         }
@@ -241,7 +263,7 @@ impl App {
     }
 }
 
-fn pending_reload(name: String, component: Component) -> Result<PendingReload, ReloadError> {
+fn pending_reload(name: String, component: Component) -> Result<PendingReload, LifecycleError> {
     let ComponentParts {
         bytes,
         imports,
@@ -251,7 +273,7 @@ fn pending_reload(name: String, component: Component) -> Result<PendingReload, R
     } = component.into_parts();
     let resource_exports = sorted_resource_exports(resource_exports);
     if !resource_exports.is_empty() {
-        return Err(ReloadError::ResourceExports(resource_exports));
+        return Err(LifecycleError::ResourceExports(resource_exports));
     }
     Ok(PendingReload {
         bytes,

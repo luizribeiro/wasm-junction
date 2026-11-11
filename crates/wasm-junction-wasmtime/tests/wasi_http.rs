@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::{
-    App, Call, CallError, Component, LoadError, Middleware, Next, Resource, Val, Vals, WasiSettings,
+    App, Call, CallError, Component, LifecycleError, Middleware, Next, Resource, Val, Vals,
+    WasiSettings,
 };
 use wasm_junction_wasmtime::WASI_HTTP_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -515,7 +516,7 @@ fn http_imports_are_missing_without_the_http_provider() {
         .build()
         .unwrap();
     let error = block_on(app.load("http", Component::from_bytes(COMPONENT).unwrap())).unwrap_err();
-    let LoadError::MissingImports(missing) = error else {
+    let LifecycleError::MissingImports(missing) = error else {
         panic!("expected missing HTTP imports")
     };
     assert_eq!(missing, ["wasi:http/client@0.3.0", "wasi:http/types@0.3.0"]);

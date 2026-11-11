@@ -196,13 +196,17 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`LoadError`] if the name is already loaded, an import is missing, or the engine
-    /// cannot compile it.
+    /// - [`LifecycleError::DuplicateName`] when `name` is already loaded.
+    /// - [`LifecycleError::MissingImports`] when an import has no provider.
+    /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
+    /// - [`LifecycleError::WouldMakeAmbiguous`] when the component adds a second provider for an
+    ///   existing import.
+    /// - [`LifecycleError::Compile`] when the engine cannot compile the component.
     pub async fn load(
         &self,
         name: impl Into<String>,
         component: Component,
-    ) -> Result<(), LoadError> {
+    ) -> Result<(), LifecycleError> {
         let name = name.into();
         let ComponentParts {
             bytes,
@@ -212,7 +216,7 @@ impl App {
         } = component.into_parts();
         let resource_exports = sorted_resource_exports(resource_exports);
         if !resource_exports.is_empty() {
-            return Err(LoadError::ResourceExports(resource_exports));
+            return Err(LifecycleError::ResourceExports(resource_exports));
         }
         self.validate_load(&name, &imports, &exports, &self.lock_components())?;
         let compiled = self
@@ -220,7 +224,7 @@ impl App {
             .engine
             .compile(bytes)
             .await
-            .map_err(LoadError::Compile)?;
+            .map_err(LifecycleError::Compile)?;
         let mut components = self.lock_components();
         self.validate_load(&name, &imports, &exports, &components)?;
         lock_or_recover(&self.0.unloaded).remove(&name);
@@ -250,12 +254,19 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`LoadError`] without loading any component when a name is invalid or duplicated,
-    /// resolution would fail or become ambiguous, or an engine compilation fails.
+    /// No component is loaded when this method returns an error.
+    ///
+    /// - [`LifecycleError::DuplicateName`] when a name is repeated in the batch or already loaded.
+    /// - [`LifecycleError::MissingImports`] when an import has no provider after considering the
+    ///   complete batch.
+    /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
+    /// - [`LifecycleError::WouldMakeAmbiguous`] when the batch adds multiple providers for an
+    ///   import.
+    /// - [`LifecycleError::Compile`] when the engine cannot compile a component.
     pub async fn load_all<N>(
         &self,
         components: impl IntoIterator<Item = (N, Component)>,
-    ) -> Result<(), LoadError>
+    ) -> Result<(), LifecycleError>
     where
         N: Into<String>,
     {
@@ -269,7 +280,7 @@ impl App {
             } = component.into_parts();
             let resource_exports = sorted_resource_exports(resource_exports);
             if !resource_exports.is_empty() {
-                return Err(LoadError::ResourceExports(resource_exports));
+                return Err(LifecycleError::ResourceExports(resource_exports));
             }
             pending.push(PendingComponent {
                 bytes,
@@ -286,7 +297,7 @@ impl App {
                     .engine
                     .compile(component.bytes.clone())
                     .await
-                    .map_err(LoadError::Compile)?,
+                    .map_err(LifecycleError::Compile)?,
             );
         }
         let mut loaded = self.lock_components();
@@ -322,11 +333,11 @@ impl App {
         &self,
         pending: &[PendingComponent],
         loaded: &BTreeMap<String, LoadedComponent>,
-    ) -> Result<(), LoadError> {
+    ) -> Result<(), LifecycleError> {
         let mut names = HashSet::new();
         for component in pending {
             if loaded.contains_key(&component.name) || !names.insert(component.name.as_str()) {
-                return Err(LoadError::DuplicateName(component.name.clone()));
+                return Err(LifecycleError::DuplicateName(component.name.clone()));
             }
         }
         let mut prospective = prospective_components(loaded);
@@ -345,9 +356,9 @@ impl App {
         imports: &[String],
         exports: &[String],
         components: &BTreeMap<String, LoadedComponent>,
-    ) -> Result<(), LoadError> {
+    ) -> Result<(), LifecycleError> {
         if components.contains_key(name) {
-            return Err(LoadError::DuplicateName(name.to_owned()));
+            return Err(LifecycleError::DuplicateName(name.to_owned()));
         }
         let mut prospective = prospective_components(components);
         prospective.insert(
@@ -1239,29 +1250,45 @@ pub trait InterfaceHandle: Sized {
     fn from_app(app: App, component: Arc<str>) -> Self;
 }
 
-/// A failure to load a component.
+/// A failure to load, reload, or unload a component.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LoadError {
+pub enum LifecycleError {
+    /// No component is loaded under the requested name.
+    UnknownComponent(String),
     /// Another component is already loaded under this name.
     DuplicateName(String),
+    /// The same component name appeared more than once in a reload batch.
+    DuplicateTarget(String),
     /// Exported interfaces define resources, which cannot yet be routed between components.
     ResourceExports(Vec<String>),
-    /// One or more imported interfaces have no host provider.
+    /// One or more imported interfaces have no provider.
     MissingImports(Vec<String>),
-    /// Loading would leave one or more component imports ambiguous.
+    /// The operation would leave one or more component imports ambiguous.
     WouldMakeAmbiguous {
         /// Imports whose resolution would be ambiguous.
         issues: Vec<ResolutionIssue>,
+    },
+    /// A reload or unload would remove exports used by components or live handles.
+    InUse {
+        /// The component that could not be removed.
+        component: String,
+        /// Human-readable descriptions of each dependent.
+        dependents: Vec<String>,
     },
     /// The selected engine could not compile the component.
     Compile(EngineError),
 }
 
-impl Display for LoadError {
+impl Display for LifecycleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
             Self::DuplicateName(name) => write!(formatter, "component `{name}` is already loaded"),
+            Self::DuplicateTarget(name) => write!(
+                formatter,
+                "component `{name}` appears more than once in reload_all"
+            ),
             Self::ResourceExports(interfaces) => write!(
                 formatter,
                 "component exports unsupported resources in: {}",
@@ -1272,26 +1299,37 @@ impl Display for LoadError {
             }
             Self::WouldMakeAmbiguous { issues } => write!(
                 formatter,
-                "load would make imports ambiguous: {}",
+                "operation would make imports ambiguous: {}",
                 issues
                     .iter()
                     .map(ToString::to_string)
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
+            Self::InUse {
+                component,
+                dependents,
+            } => write!(
+                formatter,
+                "component `{component}` is in use; dependents: {}",
+                dependents.join(", ")
+            ),
             Self::Compile(error) => write!(formatter, "component compilation failed: {error}"),
         }
     }
 }
 
-impl Error for LoadError {
+impl Error for LifecycleError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Compile(error) => Some(error),
-            Self::DuplicateName(_)
+            Self::UnknownComponent(_)
+            | Self::DuplicateName(_)
+            | Self::DuplicateTarget(_)
             | Self::ResourceExports(_)
             | Self::MissingImports(_)
-            | Self::WouldMakeAmbiguous { .. } => None,
+            | Self::WouldMakeAmbiguous { .. }
+            | Self::InUse { .. } => None,
         }
     }
 }
@@ -1301,121 +1339,6 @@ fn sorted_resource_exports(mut interfaces: Vec<String>) -> Vec<String> {
     interfaces.dedup();
     interfaces
 }
-
-/// A failure to replace one or more loaded components.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReloadError {
-    /// No component is loaded under the requested name.
-    UnknownComponent(String),
-    /// The same component name appeared more than once in a batch.
-    DuplicateTarget(String),
-    /// Exported interfaces define resources, which cannot yet be routed between components.
-    ResourceExports(Vec<String>),
-    /// One or more imported interfaces have no unique provider.
-    MissingImports(Vec<String>),
-    /// A reload would remove exports used by components or live handles.
-    InUse {
-        /// The component that could not be replaced.
-        component: String,
-        /// Human-readable descriptions of each dependent.
-        dependents: Vec<String>,
-    },
-    /// Replacing the component would make existing imports ambiguous.
-    WouldMakeAmbiguous {
-        /// Imports whose resolution would be ambiguous.
-        issues: Vec<ResolutionIssue>,
-    },
-    /// The selected engine could not compile the replacement.
-    Compile(EngineError),
-}
-
-impl Display for ReloadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
-            Self::DuplicateTarget(name) => {
-                write!(
-                    formatter,
-                    "component `{name}` appears more than once in reload_all"
-                )
-            }
-            Self::ResourceExports(interfaces) => write!(
-                formatter,
-                "component exports unsupported resources in: {}",
-                interfaces.join(", ")
-            ),
-            Self::MissingImports(interfaces) => {
-                write!(formatter, "missing imports: {}", interfaces.join(", "))
-            }
-            Self::InUse {
-                component,
-                dependents,
-            } => write!(
-                formatter,
-                "component `{component}` is in use; dependents: {}",
-                dependents.join(", ")
-            ),
-            Self::WouldMakeAmbiguous { issues } => write!(
-                formatter,
-                "reload would make imports ambiguous: {}",
-                issues
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
-            Self::Compile(error) => write!(formatter, "component compilation failed: {error}"),
-        }
-    }
-}
-
-impl Error for ReloadError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Compile(error) => Some(error),
-            Self::UnknownComponent(_)
-            | Self::DuplicateTarget(_)
-            | Self::ResourceExports(_)
-            | Self::MissingImports(_)
-            | Self::InUse { .. }
-            | Self::WouldMakeAmbiguous { .. } => None,
-        }
-    }
-}
-
-/// A failure to remove a loaded component.
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UnloadError {
-    /// No component is loaded under the requested name.
-    UnknownComponent(String),
-    /// Other components or live handles still use the component.
-    InUse {
-        /// The component that could not be removed.
-        component: String,
-        /// Human-readable descriptions of each dependent.
-        dependents: Vec<String>,
-    },
-}
-
-impl Display for UnloadError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownComponent(name) => write!(formatter, "component `{name}` is not loaded"),
-            Self::InUse {
-                component,
-                dependents,
-            } => write!(
-                formatter,
-                "component `{component}` is in use; dependents: {}",
-                dependents.join(", ")
-            ),
-        }
-    }
-}
-
-impl Error for UnloadError {}
 
 /// A failure to find a component, export, or registered engine provider.
 #[non_exhaustive]
@@ -1897,7 +1820,7 @@ fn prospective_candidates(
 fn load_resolution_result(
     mut missing: Vec<String>,
     mut issues: Vec<ResolutionIssue>,
-) -> Result<(), LoadError> {
+) -> Result<(), LifecycleError> {
     missing.sort();
     missing.dedup();
     issues.sort_by(|left, right| {
@@ -1905,9 +1828,9 @@ fn load_resolution_result(
     });
     issues.dedup();
     if !missing.is_empty() {
-        Err(LoadError::MissingImports(missing))
+        Err(LifecycleError::MissingImports(missing))
     } else if !issues.is_empty() {
-        Err(LoadError::WouldMakeAmbiguous { issues })
+        Err(LifecycleError::WouldMakeAmbiguous { issues })
     } else {
         Ok(())
     }
@@ -2303,18 +2226,18 @@ mod tests {
         };
         let writer = issue("writer");
         assert_eq!(
-            LoadError::WouldMakeAmbiguous {
+            LifecycleError::WouldMakeAmbiguous {
                 issues: vec![writer.clone()]
             }
             .to_string(),
-            "load would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
+            "operation would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
         );
         assert_eq!(
-            LoadError::WouldMakeAmbiguous {
+            LifecycleError::WouldMakeAmbiguous {
                 issues: vec![writer, issue("reviewer")]
             }
             .to_string(),
-            "load would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`; component `reviewer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
+            "operation would make imports ambiguous: component `writer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`; component `reviewer` import `example:translate/translator@0.1.0` is ambiguous: `deepl`, `google`"
         );
     }
 
