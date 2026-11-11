@@ -84,6 +84,10 @@ impl Call {
         &self.signature
     }
 
+    pub(crate) fn shared_signature(&self) -> Arc<Signature> {
+        self.signature.clone()
+    }
+
     /// Returns the invocation this call is made from or creates.
     ///
     /// A host call to an export carries the invocation it creates. A guest import carries the

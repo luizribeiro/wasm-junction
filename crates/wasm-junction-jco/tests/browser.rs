@@ -1123,11 +1123,10 @@ async fn provider_resource_results_match_the_import_signature() {
         .call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])
         .await
         .unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Refused);
-    assert!(
-        error
-            .to_string()
-            .contains("does not match the resource type")
+    assert_eq!(error.kind(), CallErrorKind::Trap);
+    assert_eq!(
+        error.to_string(),
+        "example:resources/host@1.0.0.[constructor]session: result: resource `example:resources/host@1.0.0/file` does not match `example:resources/host@1.0.0/session`"
     );
 }
 

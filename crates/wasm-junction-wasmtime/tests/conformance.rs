@@ -473,12 +473,10 @@ fn provider_resource_results_match_the_import_signature() {
 
     let error =
         block_on(component.call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])).unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Refused);
-    assert!(
-        error
-            .to_string()
-            .contains("does not match the resource type"),
-        "{error}"
+    assert_eq!(error.kind(), CallErrorKind::Trap);
+    assert_eq!(
+        error.to_string(),
+        "example:resources/host@1.0.0.[constructor]session: result: resource `example:resources/host@1.0.0/file` does not match `example:resources/host@1.0.0/session`"
     );
 }
 

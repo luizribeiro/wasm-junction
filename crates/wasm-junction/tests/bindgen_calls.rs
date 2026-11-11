@@ -82,6 +82,7 @@ impl notes::Host for Journal {
 }
 
 struct DenySecrets;
+struct WrongResult;
 
 impl Middleware for DenySecrets {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
@@ -91,6 +92,16 @@ impl Middleware for DenySecrets {
             return Ok(notes::Read::output(Err(notes::AccessError::Denied)));
         }
         next.run(call).await
+    }
+}
+
+impl Middleware for WrongResult {
+    fn call(
+        &self,
+        _call: Call,
+        _next: Next,
+    ) -> impl std::future::Future<Output = Result<Vals, CallError>> {
+        std::future::ready(Ok(vec![wasm_junction::Val::U32(7)]))
     }
 }
 
@@ -154,6 +165,26 @@ fn mismatched_generated_provider_is_refused_at_load() {
         } if interface == notes::INTERFACE && function == "read" && parameter == "name"
     ));
     assert!(error.to_string().contains("expected name: u32"));
+}
+
+#[test]
+fn final_result_is_checked_against_the_signature() {
+    let app = App::builder()
+        .engine(support::FakeEngine)
+        .middleware(WrongResult)
+        .build()
+        .unwrap();
+    let component = Component::from_bytes(support::component_bytes(PLUGIN_WIT, "plugin")).unwrap();
+    let loaded =
+        support::block_on(app.load("plugin", component).link(notes::provider(Journal))).unwrap();
+
+    let error =
+        support::block_on(loaded.call(SUMMARIES, "summarize", vec!["draft".into()])).unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Trap);
+    assert_eq!(
+        error.to_string(),
+        "example:journal/summaries@0.1.0.summarize: result: expected result<record { title: string, body: option<string> }, enum { missing, denied }>, found u32"
+    );
 }
 
 #[test]

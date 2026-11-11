@@ -606,29 +606,48 @@ impl App {
         });
     }
 
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "middleware targets use the engine-neutral Arc contract while browser calls stay on one thread"
+        )
+    )]
     async fn dispatch(
         &self,
         target: Arc<dyn CallTarget>,
         call: Call,
         invocation: Option<InvocationId>,
     ) -> Result<Vals, CallError> {
-        let component = call.callee.clone();
+        let fallback_signature = call.shared_signature();
+        let received_signature = Arc::new(Mutex::new(None));
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationStart {
                 invocation,
-                component: component.clone(),
+                component: call.callee.clone(),
             });
         }
+        let target = Arc::new(SignatureTarget {
+            inner: target,
+            received: received_signature.clone(),
+        });
         let result = crate::Next::new(self.0.middleware.clone(), target)
-            .run(call)
+            .run(call.clone())
             .await;
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationEnd {
                 invocation,
-                component,
+                component: call.callee.clone(),
             });
         }
-        result
+        let values = result?;
+        let signature = received_signature
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or(fallback_signature);
+        signature.check_result(&values)?;
+        Ok(values)
     }
 
     fn import_signature(
@@ -751,6 +770,21 @@ impl App {
         } else {
             CallError::unavailable(format!("component `{name}` is not loaded"))
         }
+    }
+}
+
+struct SignatureTarget {
+    inner: Arc<dyn CallTarget>,
+    received: Arc<Mutex<Option<Arc<Signature>>>>,
+}
+
+impl CallTarget for SignatureTarget {
+    fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+        *self
+            .received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(call.shared_signature());
+        self.inner.call(call)
     }
 }
 
@@ -2254,6 +2288,10 @@ mod tests {
 
     struct RecordEvents(Arc<Mutex<Vec<Event>>>);
 
+    struct ReturnReroutedValue;
+
+    struct RerouteCall;
+
     struct SignatureComponent(Arc<Signature>);
 
     struct SignatureProvider;
@@ -2265,6 +2303,31 @@ mod tests {
 
         fn event(&self, event: &Event) {
             self.0.lock().unwrap().push(event.clone());
+        }
+    }
+
+    impl Middleware for RerouteCall {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Vals, CallError> {
+            next.run(Call::new(
+                call.caller,
+                call.callee,
+                Arc::new(Signature::new(
+                    "example:routing/target@1.0.0",
+                    "rerouted",
+                    false,
+                    [],
+                    Some(crate::ValType::U32),
+                )),
+                call.args,
+            ))
+            .await
+        }
+    }
+
+    impl CallTarget for ReturnReroutedValue {
+        fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+            assert_eq!(call.function.as_ref(), "rerouted");
+            Box::pin(async { Ok(vec![crate::Val::U32(7)]) })
         }
     }
 
@@ -2368,6 +2431,31 @@ mod tests {
             .unwrap();
 
         assert_eq!(default_calls.get(), 0);
+    }
+
+    #[test]
+    fn result_check_uses_the_signature_received_after_rerouting() {
+        let app = App::builder()
+            .engine(ExplicitEngine)
+            .middleware(RerouteCall)
+            .build()
+            .unwrap();
+        let original = Call::new(
+            Caller::Host,
+            "target",
+            Arc::new(Signature::new(
+                "example:routing/source@1.0.0",
+                "original",
+                false,
+                [],
+                Some(crate::ValType::String),
+            )),
+            Vec::new(),
+        );
+
+        let values = ready(app.dispatch(Arc::new(ReturnReroutedValue), original, None)).unwrap();
+
+        assert_eq!(values, [crate::Val::U32(7)]);
     }
 
     fn resource_signature(
