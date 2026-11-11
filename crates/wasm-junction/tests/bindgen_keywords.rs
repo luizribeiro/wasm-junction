@@ -130,15 +130,15 @@ fn generated_names_do_not_clash_with_the_host_surface() {
 
 #[test]
 fn reserved_interface_names_generate_distinct_handles() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(host::provider(Names))
-        .build()
-        .unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
     let component = component_bytes(include_str!("fixtures/keywords/wit/package.wit"), "plugin");
-    block_on(app.load("plugin", Component::from_bytes(component).unwrap())).unwrap();
+    let component = block_on(
+        app.load("plugin", Component::from_bytes(component).unwrap())
+            .link(host::provider(Names)),
+    )
+    .unwrap();
 
-    let handle = app.get::<host::HostHandle>("plugin").unwrap();
+    let handle = component.get::<host::HostHandle>().unwrap();
     assert_eq!(
         block_on(handle.host_handle("round trip")).unwrap(),
         "round trip"
@@ -163,14 +163,17 @@ fn host_mediated_cycles_keep_depth_and_host_callers() {
     let provider = RecursiveHost::default();
     let app = App::builder()
         .engine(FakeEngine)
-        .provide(host::provider(provider.clone()))
         .middleware(CountHostCalls(calls.clone()))
         .max_call_depth(3)
         .build()
         .unwrap();
     let component = component_bytes(include_str!("fixtures/keywords/wit/package.wit"), "plugin");
-    block_on(app.load("plugin", Component::from_bytes(component).unwrap())).unwrap();
-    let handle = app.get::<host::HostHandle>("plugin").unwrap();
+    let component = block_on(
+        app.load("plugin", Component::from_bytes(component).unwrap())
+            .link(host::provider(provider.clone())),
+    )
+    .unwrap();
+    let handle = component.get::<host::HostHandle>().unwrap();
     *provider.0.lock().unwrap() = Some(handle.clone());
 
     let result = block_on(handle.host_handle("cycle")).unwrap();

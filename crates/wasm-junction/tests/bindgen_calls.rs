@@ -117,20 +117,18 @@ fn arc_hosts_forward_plain_and_async_methods() {
 fn provider_calls_and_typed_refusals_cross_the_app() {
     let app = App::builder()
         .engine(support::FakeEngine)
-        .provide(notes::provider(Journal))
         .middleware(DenySecrets)
         .build()
         .unwrap();
     let component = Component::from_bytes(support::component_bytes(PLUGIN_WIT, "plugin")).unwrap();
-    support::block_on(app.load("summarizer", component)).unwrap();
+    let component = support::block_on(
+        app.load("summarizer", component)
+            .link(notes::provider(Journal)),
+    )
+    .unwrap();
 
     let invoke = |name| {
-        support::block_on(app.call(
-            "summarizer",
-            SUMMARIES,
-            "summarize",
-            notes::Read { name }.into_vals(),
-        ))
+        support::block_on(component.call(SUMMARIES, "summarize", notes::Read { name }.into_vals()))
     };
     let note = notes::Read::decode_output(&invoke("daily".into()).unwrap())
         .unwrap()
@@ -148,8 +146,7 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "journal is unavailable");
     let error = support::block_on(
-        app.call(
-            "summarizer",
+        component.call(
             SUMMARIES,
             "search",
             notes::Search {
@@ -163,8 +160,7 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
     assert_eq!(error.kind(), CallErrorKind::Trap);
     assert_eq!(error.to_string(), "journal search failed");
 
-    let error =
-        support::block_on(app.call("summarizer", SUMMARIES, "unknown", Vec::new())).unwrap_err();
+    let error = support::block_on(component.call(SUMMARIES, "unknown", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(error.to_string().contains("unknown function `unknown`"));
 }

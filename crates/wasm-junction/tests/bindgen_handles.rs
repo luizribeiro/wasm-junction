@@ -18,9 +18,9 @@ fn handles_encode_borrowed_arguments_and_decode_every_result_shape() {
         "plugin",
     ))
     .unwrap();
-    support::block_on(app.load("journal", component)).unwrap();
+    let component = support::block_on(app.load("journal", component)).unwrap();
 
-    let handle = app.get::<summaries::Summaries>("journal").unwrap();
+    let handle = component.get::<summaries::Summaries>().unwrap();
     let attached = handle
         .with(support::ContextMarker(1))
         .with(support::ContextMarker(42));

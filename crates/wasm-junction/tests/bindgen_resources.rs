@@ -10,8 +10,8 @@ use std::task::{Context, Poll, Waker};
 
 use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, Call, CallContext, CallError, CallErrorKind, Component, InputStream, Middleware, Next,
-    OutputStream, Provided, Resource, TypedCall, Val, Vals,
+    App, Call, CallContext, CallError, CallErrorKind, Component, InputStream, Loaded, Middleware,
+    Next, OutputStream, Provided, Resource, TypedCall, Val, Vals,
 };
 
 wasm_junction::bindgen!({ path: "tests/fixtures/resources/wit" });
@@ -232,7 +232,10 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
     let host = Arc::new(ResourceHost::default());
     let app = resource_app(host.clone());
     let call = |function, args| {
-        support::block_on(app.call("plugin", support::RESOURCE_BINDGEN_CLIENT, function, args))
+        support::block_on(
+            app.component
+                .call(support::RESOURCE_BINDGEN_CLIENT, function, args),
+        )
     };
 
     let session = one_resource(&call("open", vec![Val::from("Ada")]).unwrap());
@@ -267,7 +270,7 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
     );
 
     support::block_on(ImportDispatcher::drop_resource(
-        &app,
+        &app.app,
         InvocationContext::default(),
         Arc::from("plugin"),
         session.clone(),
@@ -286,7 +289,7 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
 
     let refused_drop = one_resource(&call("open", vec![Val::from("refuse-drop")]).unwrap());
     let error = support::block_on(ImportDispatcher::drop_resource(
-        &app,
+        &app.app,
         InvocationContext::default(),
         Arc::from("plugin"),
         refused_drop,
@@ -297,7 +300,7 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
 
     let host_resource = one_resource(&call("make-host", Vec::new()).unwrap());
     support::block_on(ImportDispatcher::drop_resource(
-        &app,
+        &app.app,
         InvocationContext::default(),
         Arc::from("plugin"),
         host_resource,
@@ -320,15 +323,14 @@ fn component_link_routes_resource_drops_to_its_provider() {
         ],
         "test:resource-plugin/plugin@1.0.0",
     );
-    support::block_on(
+    let component = support::block_on(
         app.load("plugin", Component::from_bytes(bytes).unwrap())
             .link(resources::provider(host.clone())),
     )
     .unwrap();
 
     let session = one_resource(
-        &support::block_on(app.call(
-            "plugin",
+        &support::block_on(component.call(
             support::RESOURCE_BINDGEN_CLIENT,
             "open",
             vec![Val::from("Ada")],
@@ -355,8 +357,7 @@ fn provided_clones_share_resource_tables() {
     let second_app = resource_app_with(second);
 
     let session = one_resource(
-        &support::block_on(first_app.call(
-            "plugin",
+        &support::block_on(first_app.component.call(
             support::RESOURCE_BINDGEN_CLIENT,
             "open",
             vec![Val::from("Ada")],
@@ -364,8 +365,7 @@ fn provided_clones_share_resource_tables() {
         .unwrap(),
     );
     let borrowed = session.borrow();
-    let profile = support::block_on(second_app.call(
-        "plugin",
+    let profile = support::block_on(second_app.component.call(
         support::RESOURCE_BINDGEN_CLIENT,
         "profile",
         vec![Val::Resource(borrowed)],
@@ -374,14 +374,14 @@ fn provided_clones_share_resource_tables() {
     assert_eq!(profile, [Val::from("profile:Ada")]);
 
     support::block_on(ImportDispatcher::drop_resource(
-        &second_app,
+        &second_app.app,
         InvocationContext::default(),
         Arc::from("plugin"),
         session.clone(),
     ))
     .unwrap();
     let error = support::block_on(ImportDispatcher::drop_resource(
-        &first_app,
+        &first_app.app,
         InvocationContext::default(),
         Arc::from("plugin"),
         session,
@@ -395,8 +395,7 @@ fn provided_clones_share_resource_tables() {
 fn generated_provider_rejects_the_wrong_resource_type() {
     let app = resource_app(Arc::new(ResourceHost::default()));
     let wrong = Resource::__borrowed(resources::INTERFACE, "host", 0);
-    let error = support::block_on(app.call(
-        "plugin",
+    let error = support::block_on(app.component.call(
         support::RESOURCE_BINDGEN_CLIENT,
         "profile",
         vec![Val::Resource(wrong)],
@@ -413,8 +412,7 @@ fn generated_provider_reports_resource_id_exhaustion() {
         resources::__provider_with_next_resource_id(Arc::new(ResourceHost::default()), u32::MAX);
     let app = resource_app_with(provider);
     let last = one_resource(
-        &support::block_on(app.call(
-            "plugin",
+        &support::block_on(app.component.call(
             support::RESOURCE_BINDGEN_CLIENT,
             "open",
             vec![Val::from("Ada")],
@@ -423,8 +421,7 @@ fn generated_provider_reports_resource_id_exhaustion() {
     );
     assert_eq!(last.id(), u32::MAX);
 
-    let error = support::block_on(app.call(
-        "plugin",
+    let error = support::block_on(app.component.call(
         support::RESOURCE_BINDGEN_CLIENT,
         "open",
         vec![Val::from("Grace")],
@@ -437,8 +434,7 @@ fn generated_provider_reports_resource_id_exhaustion() {
 fn resource_streams_use_host_values_and_reject_invalid_handles() {
     let host = Arc::new(ResourceHost::default());
     let app = resource_app(host.clone());
-    let values = support::block_on(app.call(
-        "plugin",
+    let values = support::block_on(app.component.call(
         support::RESOURCE_BINDGEN_CLIENT,
         "consume-sessions",
         Vec::new(),
@@ -464,8 +460,7 @@ fn resource_streams_use_host_values_and_reject_invalid_handles() {
             "expected resource",
         ),
     ] {
-        let error = support::block_on(app.call(
-            "plugin",
+        let error = support::block_on(app.component.call(
             support::RESOURCE_BINDGEN_CLIENT,
             "consume-stream",
             vec![OutputStream::from_items([resource]).into()],
@@ -476,21 +471,29 @@ fn resource_streams_use_host_values_and_reject_invalid_handles() {
     }
 }
 
-fn resource_app(host: Arc<ResourceHost>) -> App {
+struct ResourceApp {
+    app: App,
+    component: Loaded,
+}
+
+fn resource_app(host: Arc<ResourceHost>) -> ResourceApp {
     let observer = host.clone();
     resource_app_with_builder(
         App::builder()
             .engine(support::FakeEngine)
-            .middleware(ObserveResourceItems(observer))
-            .provide(resources::provider(host)),
+            .middleware(ObserveResourceItems(observer)),
+        resources::provider(host),
     )
 }
 
-fn resource_app_with(provider: Provided) -> App {
-    resource_app_with_builder(App::builder().engine(support::FakeEngine).provide(provider))
+fn resource_app_with(provider: Provided) -> ResourceApp {
+    resource_app_with_builder(App::builder().engine(support::FakeEngine), provider)
 }
 
-fn resource_app_with_builder(builder: wasm_junction::AppBuilder) -> App {
+fn resource_app_with_builder(
+    builder: wasm_junction::AppBuilder,
+    provider: Provided,
+) -> ResourceApp {
     let app = builder.build().unwrap();
     let bytes = support::component_bytes_from(
         &[
@@ -502,8 +505,12 @@ fn resource_app_with_builder(builder: wasm_junction::AppBuilder) -> App {
         ],
         "test:resource-plugin/plugin@1.0.0",
     );
-    support::block_on(app.load("plugin", Component::from_bytes(bytes).unwrap())).unwrap();
-    app
+    let component = support::block_on(
+        app.load("plugin", Component::from_bytes(bytes).unwrap())
+            .link(provider),
+    )
+    .unwrap();
+    ResourceApp { app, component }
 }
 
 #[test]
@@ -513,8 +520,7 @@ fn async_resource_borrows_release_the_table_lock() {
     let host = Arc::new(ResourceHost::default());
     let app = resource_app(host.clone());
     let session = one_resource(
-        &support::block_on(app.call(
-            "plugin",
+        &support::block_on(app.component.call(
             support::RESOURCE_BINDGEN_CLIENT,
             "open",
             vec![Val::from("Ada")],
@@ -523,8 +529,7 @@ fn async_resource_borrows_release_the_table_lock() {
     );
     host.gate.pause();
     let borrowed = session.borrow();
-    let mut profile = std::pin::pin!(app.call(
-        "plugin",
+    let mut profile = std::pin::pin!(app.component.call(
         support::RESOURCE_BINDGEN_CLIENT,
         "profile",
         vec![Val::Resource(borrowed)],
@@ -536,15 +541,13 @@ fn async_resource_borrows_release_the_table_lock() {
         Poll::Pending
     ));
 
-    let lookup = support::block_on(app.call(
-        "plugin",
+    let lookup = support::block_on(app.component.call(
         support::RESOURCE_BINDGEN_CLIENT,
         "lookup",
         vec![Val::from("Grace")],
     ));
     assert!(lookup.is_ok());
-    let error = support::block_on(app.call(
-        "plugin",
+    let error = support::block_on(app.component.call(
         support::RESOURCE_BINDGEN_CLIENT,
         "consume",
         vec![Val::Resource(session.clone())],
@@ -558,8 +561,7 @@ fn async_resource_borrows_release_the_table_lock() {
         [Val::from("profile:Ada")]
     );
     assert_eq!(
-        support::block_on(app.call(
-            "plugin",
+        support::block_on(app.component.call(
             support::RESOURCE_BINDGEN_CLIENT,
             "consume",
             vec![Val::Resource(session)],

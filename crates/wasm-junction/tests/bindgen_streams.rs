@@ -81,7 +81,6 @@ fn app() -> (App, guest::Guest) {
     let app = App::builder()
         .engine(support::FakeEngine)
         .middleware(TransformStreams)
-        .provide(host::provider(Echo))
         .build()
         .unwrap();
     let component = Component::from_bytes(support::component_bytes(
@@ -89,8 +88,9 @@ fn app() -> (App, guest::Guest) {
         "plugin",
     ))
     .unwrap();
-    support::block_on(app.load("echo", component)).unwrap();
-    let handle = app.get::<guest::Guest>("echo").unwrap();
+    let component =
+        support::block_on(app.load("echo", component).link(host::provider(Echo))).unwrap();
+    let handle = component.get::<guest::Guest>().unwrap();
     (app, handle)
 }
 
