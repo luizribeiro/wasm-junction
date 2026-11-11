@@ -8,9 +8,10 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use wasm_junction::wasi::{self, Access};
 use wasm_junction::{
-    Access, App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Loaded,
-    Middleware, Next, Resource, Val, Vals, WasiSettings,
+    App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Loaded, Middleware, Next,
+    Resource, Val, Vals,
 };
 use wasm_junction_wasmtime::{GATED_WASI_INTERFACES, WASI_INTERFACES};
 
@@ -981,17 +982,14 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     let component = runtime
         .block_on(
             app.load("coverage", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(
+                    wasi::provider()
+                        .preopen(&directory, "/data", Access::ReadWrite)
+                        .sockets(true),
+                )
                 .into_future(),
         )
         .unwrap();
-    app.configure_wasi(
-        "coverage",
-        WasiSettings::new()
-            .preopen(&directory, "/data", Access::ReadWrite)
-            .sockets(true),
-    )
-    .unwrap();
     runtime
         .block_on(component.call(EXPORT, "coverage", Vec::new()))
         .unwrap();

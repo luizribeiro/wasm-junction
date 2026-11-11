@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use wasm_junction::wasi;
+use wasm_junction::wasi::{self, Access, WasiProvider};
 use wasm_junction::{
-    Access, App, Call, CallError, ChannelDirection, Component, Event, InvocationId, LifecycleError,
-    Loaded, Middleware, Next, Val, Vals, WasiSettings,
+    App, Call, CallError, ChannelDirection, Component, Event, InvocationId, LifecycleError, Loaded,
+    Middleware, Next, Val, Vals,
 };
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
@@ -37,7 +37,7 @@ impl Drop for TestDirectory {
     }
 }
 
-fn app() -> (App, Loaded, tokio::runtime::Runtime) {
+fn app(provider: WasiProvider) -> (Loaded, tokio::runtime::Runtime) {
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
@@ -49,11 +49,11 @@ fn app() -> (App, Loaded, tokio::runtime::Runtime) {
     let component = runtime
         .block_on(
             app.load("files", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(provider)
                 .into_future(),
         )
         .unwrap();
-    (app, component, runtime)
+    (component, runtime)
 }
 
 struct ObserveFilesystem {
@@ -89,7 +89,8 @@ impl Middleware for ObserveFilesystem {
 fn observed_app(
     refuse_open: bool,
     seen: Arc<Mutex<Vec<(String, Vals)>>>,
-) -> (App, Loaded, tokio::runtime::Runtime) {
+    provider: WasiProvider,
+) -> (Loaded, tokio::runtime::Runtime) {
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(ObserveFilesystem { refuse_open, seen })
@@ -102,27 +103,25 @@ fn observed_app(
     let component = runtime
         .block_on(
             app.load("files", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(provider)
                 .into_future(),
         )
         .unwrap();
-    (app, component, runtime)
+    (component, runtime)
 }
 
 #[test]
 fn preopens_default_empty_and_live_configuration_is_readable() {
     let directory = TestDirectory::new("filesystem-live");
-    let (app, component, runtime) = app();
+    let (component, runtime) = app(wasi::provider());
     let empty = runtime
         .block_on(component.call(EXPORT, "directories", Vec::new()))
         .unwrap();
     assert_eq!(empty, [Val::List(Vec::new())]);
 
-    app.configure_wasi(
-        "files",
-        WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
-    )
-    .unwrap();
+    component
+        .relink(wasi::provider().preopen(&directory.0, "/data", Access::ReadOnly))
+        .unwrap();
     let directories = runtime
         .block_on(component.call(EXPORT, "directories", Vec::new()))
         .unwrap();
@@ -248,12 +247,8 @@ fn reload_keeps_wasi_configuration_and_unload_drops_it() {
 #[test]
 fn read_only_preopen_refuses_std_writes() {
     let directory = TestDirectory::new("filesystem-read-only");
-    let (app, component, runtime) = app();
-    app.configure_wasi(
-        "files",
-        WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
-    )
-    .unwrap();
+    let (component, runtime) =
+        app(wasi::provider().preopen(&directory.0, "/data", Access::ReadOnly));
     let result = runtime
         .block_on(component.call(
             EXPORT,
@@ -273,12 +268,11 @@ fn read_only_preopen_refuses_std_writes() {
 #[test]
 fn middleware_refusal_becomes_permission_denied() {
     let directory = TestDirectory::new("filesystem-refusal");
-    let (app, component, runtime) = observed_app(true, Arc::new(Mutex::new(Vec::new())));
-    app.configure_wasi(
-        "files",
-        WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
-    )
-    .unwrap();
+    let (component, runtime) = observed_app(
+        true,
+        Arc::new(Mutex::new(Vec::new())),
+        wasi::provider().preopen(&directory.0, "/data", Access::ReadOnly),
+    );
     let result = runtime
         .block_on(component.call(EXPORT, "read-file", vec![Val::from("/data/note.txt")]))
         .unwrap();
@@ -295,14 +289,13 @@ fn descriptor_calls_carry_guest_paths_in_descriptor_order() {
     let directory = TestDirectory::new("filesystem-context");
     let peer = TestDirectory::new("filesystem-context-peer");
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (app, component, runtime) = observed_app(false, seen.clone());
-    app.configure_wasi(
-        "files",
-        WasiSettings::new()
+    let (component, runtime) = observed_app(
+        false,
+        seen.clone(),
+        wasi::provider()
             .preopen(&directory.0, "/data", Access::ReadWrite)
             .preopen(&peer.0, "/peer", Access::ReadWrite),
-    )
-    .unwrap();
+    );
     runtime
         .block_on(component.call(EXPORT, "read-file", vec![Val::from("/data/note.txt")]))
         .unwrap();
@@ -339,12 +332,11 @@ fn derived_descriptors_carry_their_lexical_guest_paths() {
     std::fs::write(directory.0.join("private/passwords.md"), "secret").unwrap();
     std::fs::write(directory.0.join("private/nested/diary.md"), "private").unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (app, component, runtime) = observed_app(false, seen.clone());
-    app.configure_wasi(
-        "files",
-        WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
-    )
-    .unwrap();
+    let (component, runtime) = observed_app(
+        false,
+        seen.clone(),
+        wasi::provider().preopen(&directory.0, "/data", Access::ReadOnly),
+    );
 
     runtime
         .block_on(component.call(EXPORT, "descriptor-paths", Vec::new()))
@@ -451,15 +443,10 @@ fn filesystem_streams_open_and_close_invocation_channels() {
     let component = runtime
         .block_on(
             app.load("files", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(wasi::provider().preopen(&directory.0, "/data", Access::ReadWrite))
                 .into_future(),
         )
         .unwrap();
-    app.configure_wasi(
-        "files",
-        WasiSettings::new().preopen(&directory.0, "/data", Access::ReadWrite),
-    )
-    .unwrap();
     runtime
         .block_on(component.call(EXPORT, "filesystem-channels", Vec::new()))
         .unwrap();
@@ -554,15 +541,10 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
     let component = runtime
         .block_on(
             app.load("files", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(wasi::provider().preopen(&directory.0, "/data", Access::ReadOnly))
                 .into_future(),
         )
         .unwrap();
-    app.configure_wasi(
-        "files",
-        WasiSettings::new().preopen(&directory.0, "/data", Access::ReadOnly),
-    )
-    .unwrap();
     if matches!(replacement, InvalidHandle::Foreign) {
         runtime
             .block_on(component.call(EXPORT, export, Vec::new()))
