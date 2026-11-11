@@ -4,9 +4,7 @@
 
 use std::sync::Mutex;
 
-use wasm_junction::{
-    App, Call, CallError, Component, Middleware, Next, Resource, Val, Vals, WasiSettings,
-};
+use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Resource, Val, Vals};
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -87,11 +85,9 @@ fn assert_invalid_handle(export: &str, target: &'static str, replacement: Invali
     let component = runtime
         .block_on(
             app.load("handles", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(wasm_junction::wasi::provider().sockets(true))
                 .into_future(),
         )
-        .unwrap();
-    app.configure_wasi("handles", WasiSettings::new().sockets(true))
         .unwrap();
     if matches!(replacement, InvalidHandle::Foreign) {
         runtime

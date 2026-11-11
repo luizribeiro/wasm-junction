@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals, WasiSettings};
+use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals};
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -79,11 +79,9 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
     let component = runtime
         .block_on(
             app.load("socket-policy", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(wasm_junction::wasi::provider().sockets(true))
                 .into_future(),
         )
-        .unwrap();
-    app.configure_wasi("socket-policy", WasiSettings::new().sockets(true))
         .unwrap();
 
     let denied = runtime

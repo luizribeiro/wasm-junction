@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 
 use wasm_junction::{
     App, Call, CallError, ChannelDirection, Component, Event, InvocationId, Loaded, Middleware,
-    Next, Val, Vals, WasiSettings,
+    Next, Val, Vals,
 };
 
 const COMPONENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
@@ -23,18 +23,16 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
         .block_on(future.into_future())
 }
 
-fn load(settings: WasiSettings) -> Loaded {
+fn load(sockets: bool) -> Loaded {
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
-    let component = block_on(
+    block_on(
         app.load("sockets", Component::from_bytes(COMPONENT).unwrap())
-            .link(wasm_junction::wasi::provider()),
+            .link(wasm_junction::wasi::provider().sockets(sockets)),
     )
-    .unwrap();
-    app.configure_wasi("sockets", settings).unwrap();
-    component
+    .unwrap()
 }
 
 fn assert_sockets_denied(app: &Loaded) {
@@ -76,13 +74,7 @@ fn udp_echo_server() -> (u16, JoinHandle<Vec<u8>>) {
 
 #[test]
 fn sockets_and_name_lookup_are_denied_by_default() {
-    let app = load(WasiSettings::new());
-    assert_sockets_denied(&app);
-}
-
-#[test]
-fn http_network_access_does_not_enable_raw_sockets() {
-    let app = load(WasiSettings::new().network(true));
+    let app = load(false);
     assert_sockets_denied(&app);
 }
 
@@ -110,7 +102,7 @@ fn http_link_does_not_enable_raw_sockets() {
 fn enabled_tcp_and_udp_sockets_reach_loopback_peers() {
     let (tcp_port, tcp_thread) = tcp_echo_server();
     let (udp_port, udp_thread) = udp_echo_server();
-    let app = load(WasiSettings::new().sockets(true));
+    let app = load(true);
 
     for (function, port, expected) in [("tcp-echo", tcp_port, "tcp"), ("udp-echo", udp_port, "udp")]
     {
@@ -192,11 +184,9 @@ fn tcp_and_udp_streams_open_and_close_invocation_channels() {
     let component = runtime
         .block_on(
             app.load("channels", Component::from_bytes(COMPONENT).unwrap())
-                .link(wasm_junction::wasi::provider())
+                .link(wasm_junction::wasi::provider().sockets(true))
                 .into_future(),
         )
-        .unwrap();
-    app.configure_wasi("channels", WasiSettings::new().sockets(true))
         .unwrap();
     for (function, port) in [("tcp-echo", tcp_port), ("udp-echo", udp_port)] {
         runtime

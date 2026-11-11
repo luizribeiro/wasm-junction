@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use support::HttpServer;
-use wasm_junction::{Access, App, Call, CallError, Component, Middleware, Next, Val, Vals};
+use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals};
 
 wasm_junction::bindgen!({
     path: "test-fixtures/call-facts/wit",
@@ -161,7 +161,11 @@ fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, ag
             "notes-tools",
             Component::from_bytes(NOTES_TOOLS_COMPONENT).unwrap(),
         )
-        .link(wasm_junction::wasi::provider()),
+        .link(wasm_junction::wasi::provider().preopen(
+            &notes.0,
+            "/notes",
+            wasm_junction::wasi::Access::ReadOnly,
+        )),
     )
     .unwrap();
     let agent = block_on(
@@ -171,13 +175,6 @@ fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, ag
             .link_component(&notes_tools),
     )
     .unwrap();
-    app.configure_wasi(
-        "notes-tools",
-        wasm_junction::WasiSettings::new().preopen(&notes.0, "/notes", Access::ReadOnly),
-    )
-    .unwrap();
-    app.configure_wasi("agent", wasm_junction::WasiSettings::new().network(true))
-        .unwrap();
     let agent = agent.get::<agent::Agent>().unwrap();
     (app, agent)
 }

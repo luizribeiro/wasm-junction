@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use wasm_junction::{App, Component as JunctionComponent, Val, WasiSettings};
+use wasm_junction::{App, Component as JunctionComponent, Val};
 use wasm_junction_wasmtime::WasmtimeEngine;
 use wasmtime::component::{Component, InstancePre, Linker, ResourceTable, Val as WasmtimeVal};
 use wasmtime::{Config, Engine, Store};
@@ -97,17 +97,13 @@ fn main() {
             .engine(WasmtimeEngine::new().unwrap())
             .build()
             .unwrap();
-        let component = app
-            .load(
-                "wasi",
-                JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT)).unwrap(),
-            )
-            .link(wasm_junction::wasi::provider())
-            .await
-            .unwrap();
-        app.configure_wasi("wasi", WasiSettings::new().env("GREETING", "hello"))
-            .unwrap();
-        component
+        app.load(
+            "wasi",
+            JunctionComponent::from_bytes(Arc::<[u8]>::from(COMPONENT)).unwrap(),
+        )
+        .link(wasm_junction::wasi::provider().env("GREETING", "hello"))
+        .await
+        .unwrap()
     });
 
     let ungated_samples = samples(|| {
