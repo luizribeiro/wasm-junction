@@ -58,8 +58,7 @@ struct FlushMotd;
 
 impl Middleware for FlushMotd {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        let flushes =
-            call.interface.as_ref() == crate::STREAM_HOST && call.function.as_ref() == "motd";
+        let flushes = call.interface() == crate::STREAM_HOST && call.function() == "motd";
         let mut output = next.run(call).await?;
         if flushes && let Some(Val::Stream(stream)) = output.first_mut() {
             *stream = stream

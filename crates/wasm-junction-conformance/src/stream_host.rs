@@ -154,7 +154,7 @@ impl Provider for PoisonHost {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            match call.function.as_ref() {
+            match call.function() {
                 "chunks" => {
                     let (writer, stream) = OutputStream::channel();
                     writer.write(b"unread").await?;
@@ -162,8 +162,7 @@ impl Provider for PoisonHost {
                     Ok(vec![stream.into()])
                 }
                 "poison" => {
-                    let [value] = <[_; 1]>::try_from(call.args)
-                        .map_err(|_| CallError::trap("poison expects one stream"))?;
+                    let value = call.args().get("lines")?.clone();
                     self.lock().guest = Some(InputStream::try_from(value)?);
                     Err(CallError::refused("stream refused"))
                 }
@@ -186,7 +185,7 @@ impl Provider for RetainHost {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            if call.function.as_ref() == "checkpoint" {
+            if call.function() == "checkpoint" {
                 poll_fn(|context| {
                     let mut state = self.lock();
                     if state.first.is_empty() {
@@ -206,9 +205,7 @@ impl Provider for RetainHost {
                 .await;
                 return Ok(Vec::new());
             }
-            let [value] = <[_; 1]>::try_from(call.args)
-                .map_err(|_| CallError::trap("audit expects one stream"))?;
-            let mut input = InputStream::try_from(value)?;
+            let mut input = InputStream::try_from(call.args().get("lines")?.clone())?;
             let first = input
                 .read()
                 .await

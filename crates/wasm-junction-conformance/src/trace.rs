@@ -49,13 +49,13 @@ impl Trace {
 
 impl Middleware for Trace {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
-        if matches!(&call.caller, wasm_junction::Caller::Component(name) if name.as_ref() == "writer")
-            && call.callee.as_ref() == "translator"
+        if matches!(call.caller(), wasm_junction::Caller::Component(name) if name.as_ref() == "writer")
+            && call.callee() == "translator"
         {
             call.extensions_mut().insert(TranslatorHop);
         }
         let label = format!("{call}{}", call_data(&call));
-        self.record(format!("call {label}({})", vals(&call.args)));
+        self.record(format!("call {label}({})", call_vals(&call)));
         let result = next.run(call).await;
         match &result {
             Ok(values) => self.record(format!("return {label}({})", vals(values))),
@@ -150,6 +150,15 @@ fn vals(values: &[Val]) -> String {
     values.iter().map(val).collect::<Vec<_>>().join(", ")
 }
 
+fn call_vals(call: &Call) -> String {
+    call.args()
+        .iter()
+        .map(|(name, value)| format!("{name}={}", val(value)))
+        .chain(call.args().appended().iter().map(val))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn val(value: &Val) -> String {
     match value {
         Val::Bool(value) => value.to_string(),
@@ -239,14 +248,14 @@ const NOTE: &str = with_note!("", "");
 /// Exact trace produced by the fixture's successful summary scenario.
 pub const EXPECTED_TRACE: &[&str] = &[
     "invocation start summarizer",
-    "call host → summarizer example:notes/summarizer@0.1.0.summarize(\"daily\")",
-    "call summarizer → host example:notes/notes@0.1.0.read(\"daily\")",
+    "call host → summarizer example:notes/summarizer@0.1.0.summarize(name=\"daily\")",
+    "call summarizer → host example:notes/notes@0.1.0.read(name=\"daily\")",
     with_note!(
         "return summarizer → host example:notes/notes@0.1.0.read(ok(",
         "))"
     ),
     with_note!(
-        "call summarizer → host example:notes/notes@0.1.0.normalize(",
+        "call summarizer → host example:notes/notes@0.1.0.normalize(value=",
         ")"
     ),
     with_note!(
@@ -265,17 +274,17 @@ pub const EXPECTED_RELOAD_TRACE: &[&str] = &[
     "load greeter [example:reload/greeter@0.1.0, example:reload/legacy@0.1.0]",
     "load writer [example:reload/writer@0.1.0]",
     "invocation start greeter",
-    "call host → greeter example:reload/greeter@0.1.0.greet-slow(\"Ada\")",
+    "call host → greeter example:reload/greeter@0.1.0.greet-slow(name=\"Ada\")",
     "call greeter → host example:reload/gate@0.1.0.wait()",
     "reload greeter [example:reload/greeter@0.1.0, example:reload/legacy@0.1.0] -> [example:reload/greeter@0.1.0, example:reload/legacy@0.1.0]",
     "invocation start greeter",
-    "call host → greeter example:reload/greeter@0.1.0.greet(\"Bob\")",
+    "call host → greeter example:reload/greeter@0.1.0.greet(name=\"Bob\")",
     "return host → greeter example:reload/greeter@0.1.0.greet(\"v2: hello, Bob\")",
     "invocation end greeter",
     "invocation start writer",
-    "call host → writer example:reload/writer@0.1.0.write(\"Lin\")",
+    "call host → writer example:reload/writer@0.1.0.write(name=\"Lin\")",
     "invocation start greeter",
-    "call writer → greeter example:reload/greeter@0.1.0.greet(\"Lin\")",
+    "call writer → greeter example:reload/greeter@0.1.0.greet(name=\"Lin\")",
     "return writer → greeter example:reload/greeter@0.1.0.greet(\"v2: hello, Lin\")",
     "invocation end greeter",
     "return host → writer example:reload/writer@0.1.0.write(\"v2: hello, Lin\")",
@@ -285,7 +294,7 @@ pub const EXPECTED_RELOAD_TRACE: &[&str] = &[
     "invocation end greeter",
     "reload greeter [example:reload/greeter@0.1.0, example:reload/legacy@0.1.0] -> [example:reload/legacy@0.1.0]",
     "invocation start writer",
-    "call host → writer example:reload/writer@0.1.0.write(\"Eve\")",
+    "call host → writer example:reload/writer@0.1.0.write(name=\"Eve\")",
     "trap host → writer example:reload/writer@0.1.0.write(linked component `greeter` no longer exports `example:reload/greeter@0.1.0`)",
     "invocation end writer",
     "unload greeter",
@@ -294,20 +303,20 @@ pub const EXPECTED_RELOAD_TRACE: &[&str] = &[
 /// Exact trace produced by the successful routed-call scenario.
 pub const EXPECTED_ROUTED_TRACE: &[&str] = &[
     "invocation start writer",
-    "call host → writer example:notes/writer@0.1.0.write [session=42](\"hello\")",
+    "call host → writer example:notes/writer@0.1.0.write [session=42](text=\"hello\")",
     "invocation start translator",
-    "call writer → translator example:notes/translator@0.1.0.translate [session=42, hop=writer-to-translator](\"hello\")",
-    "call translator → host example:notes/decoration@0.1.0.decorate [session=42, hop=writer-to-translator](\"hello\")",
+    "call writer → translator example:notes/translator@0.1.0.translate [session=42, hop=writer-to-translator](text=\"hello\")",
+    "call translator → host example:notes/decoration@0.1.0.decorate [session=42, hop=writer-to-translator](text=\"hello\")",
     "return translator → host example:notes/decoration@0.1.0.decorate [session=42, hop=writer-to-translator](\"host[session=42, hop=writer-to-translator]: hello\")",
     "return writer → translator example:notes/translator@0.1.0.translate [session=42, hop=writer-to-translator](\"host[session=42, hop=writer-to-translator]: hello #1\")",
     "invocation end translator",
     "return host → writer example:notes/writer@0.1.0.write [session=42](\"host[session=42, hop=writer-to-translator]: hello #1\")",
     "invocation end writer",
     "invocation start writer",
-    "call host → writer example:notes/writer@0.1.0.write-async [session=42](\"async\")",
+    "call host → writer example:notes/writer@0.1.0.write-async [session=42](text=\"async\")",
     "invocation start translator",
-    "call writer → translator example:notes/translator@0.1.0.translate-async [session=42, hop=writer-to-translator](\"async\")",
-    "call translator → host example:notes/decoration@0.1.0.decorate-async [session=42, hop=writer-to-translator](\"async\")",
+    "call writer → translator example:notes/translator@0.1.0.translate-async [session=42, hop=writer-to-translator](text=\"async\")",
+    "call translator → host example:notes/decoration@0.1.0.decorate-async [session=42, hop=writer-to-translator](text=\"async\")",
     "return translator → host example:notes/decoration@0.1.0.decorate-async [session=42, hop=writer-to-translator](\"host[session=42, hop=writer-to-translator]: async\")",
     "return writer → translator example:notes/translator@0.1.0.translate-async [session=42, hop=writer-to-translator](\"host[session=42, hop=writer-to-translator]: async #1\")",
     "invocation end translator",
@@ -318,10 +327,10 @@ pub const EXPECTED_ROUTED_TRACE: &[&str] = &[
 /// Exact trace produced when the resource guest opens, uses, and drops a host session.
 pub const EXPECTED_RESOURCE_TRACE: &[&str] = &[
     "invocation start resource-client",
-    "call host → resource-client example:resources/client@1.0.0.run(false)",
-    "call resource-client → host example:resources/host@1.0.0.[constructor]session(\"Ada\")",
+    "call host → resource-client example:resources/client@1.0.0.run(trap=false)",
+    "call resource-client → host example:resources/host@1.0.0.[constructor]session(user=\"Ada\")",
     "return resource-client → host example:resources/host@1.0.0.[constructor]session(own(example:resources/host@1.0.0/session#0))",
-    "call resource-client → host example:resources/host@1.0.0.[method]session.profile(borrow(example:resources/host@1.0.0/session#0))",
+    "call resource-client → host example:resources/host@1.0.0.[method]session.profile(self=borrow(example:resources/host@1.0.0/session#0))",
     "return resource-client → host example:resources/host@1.0.0.[method]session.profile(\"profile:Ada\")",
     "resource drop example:resources/host@1.0.0/session#0",
     "return host → resource-client example:resources/client@1.0.0.run(\"profile:Ada\")",
@@ -332,9 +341,9 @@ pub const EXPECTED_RESOURCE_TRACE: &[&str] = &[
 pub const EXPECTED_RESOURCE_REFUSAL_TRACE: &[&str] = &[
     "invocation start resource-client",
     "call host → resource-client example:resources/client@1.0.0.drop-after-refusal()",
-    "call resource-client → host example:resources/host@1.0.0.[constructor]session(\"refuse\")",
+    "call resource-client → host example:resources/host@1.0.0.[constructor]session(user=\"refuse\")",
     "return resource-client → host example:resources/host@1.0.0.[constructor]session(own(example:resources/host@1.0.0/session#0))",
-    "call resource-client → host example:resources/host@1.0.0.[method]session.profile(borrow(example:resources/host@1.0.0/session#0))",
+    "call resource-client → host example:resources/host@1.0.0.[method]session.profile(self=borrow(example:resources/host@1.0.0/session#0))",
     "trap resource-client → host example:resources/host@1.0.0.[method]session.profile(resource profile refused)",
     "resource drop example:resources/host@1.0.0/session#0",
     "trap host → resource-client example:resources/client@1.0.0.drop-after-refusal(resource profile refused)",
@@ -354,7 +363,7 @@ pub const EXPECTED_STREAM_TRACE: &[&str] = &[
     "invocation start streams",
     "call host → streams example:streams/probe@0.1.0.audit()",
     "channel open stream#1 guest-to-host",
-    "call streams → host example:streams/host@0.1.0.audit(stream)",
+    "call streams → host example:streams/host@0.1.0.audit(lines=stream)",
     "channel close stream#1 guest-to-host",
     "return streams → host example:streams/host@0.1.0.audit()",
     "return host → streams example:streams/probe@0.1.0.audit()",
