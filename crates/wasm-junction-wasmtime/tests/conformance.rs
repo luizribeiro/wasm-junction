@@ -451,7 +451,7 @@ impl Provider for DuplicateResourceResults {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            match call.function.as_ref() {
+            match call.function() {
                 "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
                     RESOURCE_HOST,
                     "session",
@@ -493,7 +493,7 @@ impl Provider for WrongResourceResult {
         call: Call,
     ) -> BoxFuture<'a, Result<Vals, CallError>> {
         Box::pin(async move {
-            match call.function.as_ref() {
+            match call.function() {
                 "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
                     RESOURCE_HOST,
                     "file",
@@ -561,7 +561,7 @@ struct EnvironmentBehavior(Arc<Mutex<Vec<Call>>>);
 #[cfg(feature = "wasi")]
 impl Middleware for EnvironmentBehavior {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == WALL_CLOCK && call.function.as_ref() == "now" {
+        if call.interface() == WALL_CLOCK && call.function() == "now" {
             self.0.lock().unwrap().push(call.clone());
             next.run(call).await?;
             return Ok(vec![Val::Record(vec![
@@ -569,18 +569,16 @@ impl Middleware for EnvironmentBehavior {
                 ("nanoseconds".to_owned(), Val::U32(123_456_789)),
             ])]);
         }
-        if call.interface.as_ref() == MONOTONIC_CLOCK && call.function.as_ref() == "now" {
+        if call.interface() == MONOTONIC_CLOCK && call.function() == "now" {
             self.0.lock().unwrap().push(call.clone());
             next.run(call).await?;
             return Ok(vec![Val::U64(987_654_321)]);
         }
-        if call.interface.as_ref() == MONOTONIC_CLOCK
-            && call.function.as_ref() == "subscribe-duration"
-        {
+        if call.interface() == MONOTONIC_CLOCK && call.function() == "subscribe-duration" {
             self.0.lock().unwrap().push(call.clone());
             return next.run(call).await;
         }
-        if call.interface.as_ref() != WASI_ENVIRONMENT {
+        if call.interface() != WASI_ENVIRONMENT {
             return next.run(call).await;
         }
         let number = {
@@ -819,15 +817,15 @@ fn environment_gate_traces_refuses_and_rewrites() {
     assert!(timer.is_empty());
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 9);
-    assert_eq!(calls[0].caller, Caller::Component(Arc::from("wasi")));
-    assert_eq!(calls[0].function.as_ref(), "get-environment");
-    assert!(calls[0].args.is_empty());
-    assert_eq!(calls[4].function.as_ref(), "get-arguments");
-    assert_eq!(calls[5].function.as_ref(), "initial-cwd");
-    assert_eq!(calls[6].interface.as_ref(), WALL_CLOCK);
-    assert_eq!(calls[7].interface.as_ref(), MONOTONIC_CLOCK);
-    assert_eq!(calls[8].function.as_ref(), "subscribe-duration");
-    assert_eq!(calls[8].args, [Val::U64(0)]);
+    assert_eq!(calls[0].caller(), &Caller::Component(Arc::from("wasi")));
+    assert_eq!(calls[0].function(), "get-environment");
+    assert!(calls[0].args().values().next().is_none());
+    assert_eq!(calls[4].function(), "get-arguments");
+    assert_eq!(calls[5].function(), "initial-cwd");
+    assert_eq!(calls[6].interface(), WALL_CLOCK);
+    assert_eq!(calls[7].interface(), MONOTONIC_CLOCK);
+    assert_eq!(calls[8].function(), "subscribe-duration");
+    assert!(calls[8].args().values().eq([&Val::U64(0)]));
 }
 
 #[test]
@@ -918,7 +916,7 @@ struct AwaitTimer(Arc<AtomicBool>);
 
 impl Middleware for AwaitTimer {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.function.as_ref() == "normalize" {
+        if call.function() == "normalize" {
             timer(Duration::from_millis(10)).await;
             self.0.store(true, Ordering::Release);
         }
@@ -932,11 +930,9 @@ struct AwaitTokioTimer(Arc<AtomicUsize>);
 #[cfg(feature = "wasi")]
 impl Middleware for AwaitTokioTimer {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if (call.interface.as_ref() == WALL_CLOCK && call.function.as_ref() == "now")
-            || (call.interface.as_ref() == WASI_ENVIRONMENT
-                && call.function.as_ref() == "initial-cwd")
-            || (call.interface.as_ref() == MONOTONIC_CLOCK
-                && call.function.as_ref() == "subscribe-duration")
+        if (call.interface() == WALL_CLOCK && call.function() == "now")
+            || (call.interface() == WASI_ENVIRONMENT && call.function() == "initial-cwd")
+            || (call.interface() == MONOTONIC_CLOCK && call.function() == "subscribe-duration")
         {
             tokio::time::sleep(Duration::from_millis(10)).await;
             self.0.fetch_add(1, Ordering::Relaxed);
@@ -949,7 +945,7 @@ struct AwaitRoutedCall;
 
 impl Middleware for AwaitRoutedCall {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.callee.as_ref() == "translator" {
+        if call.callee() == "translator" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         next.run(call).await
@@ -960,7 +956,7 @@ struct RecordCalls(Arc<Mutex<Vec<String>>>);
 
 impl Middleware for RecordCalls {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        self.0.lock().unwrap().push(call.interface.to_string());
+        self.0.lock().unwrap().push(call.interface().to_owned());
         next.run(call).await
     }
 }
@@ -995,7 +991,7 @@ impl Provider for CycleBack {
             handle
                 .0
                 .within(context)
-                .call(CYCLE_A, "recurse", call.args)
+                .call(CYCLE_A, "recurse", call.args().values().cloned().collect())
                 .await
         })
     }
@@ -1005,7 +1001,7 @@ struct RefuseDecoration(Arc<AtomicUsize>);
 
 impl Middleware for RefuseDecoration {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == DECORATION {
+        if call.interface() == DECORATION {
             self.0.fetch_add(1, Ordering::Relaxed);
             Err(CallError::refused("decoration refused"))
         } else {
