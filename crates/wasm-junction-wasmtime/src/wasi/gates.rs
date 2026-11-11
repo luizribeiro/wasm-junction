@@ -51,6 +51,20 @@ where
 
 struct WasiVal(Val);
 
+fn into_val<T>(value: T) -> Val
+where
+    WasiVal: From<T>,
+{
+    WasiVal::from(value).0
+}
+
+fn try_from_val<T>(value: Val) -> Result<T, CallError>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
+    T::try_from(WasiVal(value))
+}
+
 trait WitResource: 'static {
     const INTERFACE: &'static str;
     const NAME: &'static str;
@@ -645,7 +659,10 @@ macro_rules! list_value {
         impl From<Vec<$ty>> for $crate::wasi::gates::WasiVal {
             fn from(value: Vec<$ty>) -> Self {
                 $crate::wasi::gates::WasiVal(Val::List(
-                    value.into_iter().map(ToVal::to_val).collect(),
+                    value
+                        .into_iter()
+                        .map($crate::wasi::gates::into_val)
+                        .collect(),
                 ))
             }
         }
@@ -655,7 +672,10 @@ macro_rules! list_value {
 
             fn try_from(value: $crate::wasi::gates::WasiVal) -> Result<Self, Self::Error> {
                 match value.0 {
-                    Val::List(items) => items.into_iter().map(FromVal::from_val).collect(),
+                    Val::List(items) => items
+                        .into_iter()
+                        .map($crate::wasi::gates::try_from_val)
+                        .collect(),
                     _ => Err(shape("list")),
                 }
             }
@@ -689,30 +709,43 @@ impl TryFrom<WasiVal> for Vec<u8> {
     }
 }
 
-impl<T: ToVal> From<Option<T>> for WasiVal {
+impl<T> From<Option<T>> for WasiVal
+where
+    WasiVal: From<T>,
+{
     fn from(value: Option<T>) -> Self {
-        Self(Val::Option(value.map(|value| Box::new(value.to_val()))))
+        Self(Val::Option(value.map(|value| Box::new(into_val(value)))))
     }
 }
 
-impl<T: FromVal> TryFrom<WasiVal> for Option<T> {
+impl<T> TryFrom<WasiVal> for Option<T>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     type Error = CallError;
 
     fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
         match value.0 {
-            Val::Option(value) => value.map(|value| T::from_val(*value)).transpose(),
+            Val::Option(value) => value.map(|value| try_from_val(*value)).transpose(),
             _ => Err(shape("option")),
         }
     }
 }
 
-impl<A: ToVal, B: ToVal> From<(A, B)> for WasiVal {
+impl<A, B> From<(A, B)> for WasiVal
+where
+    WasiVal: From<A> + From<B>,
+{
     fn from(value: (A, B)) -> Self {
-        Self(Val::Tuple(vec![value.0.to_val(), value.1.to_val()]))
+        Self(Val::Tuple(vec![into_val(value.0), into_val(value.1)]))
     }
 }
 
-impl<A: FromVal, B: FromVal> TryFrom<WasiVal> for (A, B) {
+impl<A, B> TryFrom<WasiVal> for (A, B)
+where
+    A: TryFrom<WasiVal, Error = CallError>,
+    B: TryFrom<WasiVal, Error = CallError>,
+{
     type Error = CallError;
 
     fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
@@ -720,21 +753,29 @@ impl<A: FromVal, B: FromVal> TryFrom<WasiVal> for (A, B) {
             return Err(shape("tuple"));
         };
         let [first, second] = <[Val; 2]>::try_from(fields).map_err(|_| shape("pair"))?;
-        Ok((A::from_val(first)?, B::from_val(second)?))
+        Ok((try_from_val(first)?, try_from_val(second)?))
     }
 }
 
-impl<A: ToVal, B: ToVal, C: ToVal> From<(A, B, C)> for WasiVal {
+impl<A, B, C> From<(A, B, C)> for WasiVal
+where
+    WasiVal: From<A> + From<B> + From<C>,
+{
     fn from(value: (A, B, C)) -> Self {
         Self(Val::Tuple(vec![
-            value.0.to_val(),
-            value.1.to_val(),
-            value.2.to_val(),
+            into_val(value.0),
+            into_val(value.1),
+            into_val(value.2),
         ]))
     }
 }
 
-impl<A: FromVal, B: FromVal, C: FromVal> TryFrom<WasiVal> for (A, B, C) {
+impl<A, B, C> TryFrom<WasiVal> for (A, B, C)
+where
+    A: TryFrom<WasiVal, Error = CallError>,
+    B: TryFrom<WasiVal, Error = CallError>,
+    C: TryFrom<WasiVal, Error = CallError>,
+{
     type Error = CallError;
 
     fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
@@ -743,9 +784,9 @@ impl<A: FromVal, B: FromVal, C: FromVal> TryFrom<WasiVal> for (A, B, C) {
         };
         let [first, second, third] = <[Val; 3]>::try_from(fields).map_err(|_| shape("triple"))?;
         Ok((
-            A::from_val(first)?,
-            B::from_val(second)?,
-            C::from_val(third)?,
+            try_from_val(first)?,
+            try_from_val(second)?,
+            try_from_val(third)?,
         ))
     }
 }
@@ -784,8 +825,8 @@ impl TryFrom<WasiVal> for Datetime {
 impl From<wasmtime_wasi::p3::bindings::clocks::system_clock::Instant> for WasiVal {
     fn from(value: wasmtime_wasi::p3::bindings::clocks::system_clock::Instant) -> Self {
         Self(Val::Record(vec![
-            ("seconds".to_owned(), value.seconds.to_val()),
-            ("nanoseconds".to_owned(), value.nanoseconds.to_val()),
+            ("seconds".to_owned(), into_val(value.seconds)),
+            ("nanoseconds".to_owned(), into_val(value.nanoseconds)),
         ]))
     }
 }
@@ -801,8 +842,8 @@ impl TryFrom<WasiVal> for wasmtime_wasi::p3::bindings::clocks::system_clock::Ins
         let [(_, seconds), (_, nanoseconds)] =
             <[(String, Val); 2]>::try_from(fields).map_err(|_| shape("instant fields"))?;
         Ok(Self {
-            seconds: i64::from_val(seconds)?,
-            nanoseconds: u32::from_val(nanoseconds)?,
+            seconds: try_from_val(seconds)?,
+            nanoseconds: try_from_val(nanoseconds)?,
         })
     }
 }
@@ -848,7 +889,7 @@ impl From<StreamError> for WasiVal {
             },
             StreamError::LastOperationFailed(error) => Val::Variant {
                 case: "last-operation-failed".to_owned(),
-                value: Some(Box::new(error.to_val())),
+                value: Some(Box::new(into_val(error))),
             },
         })
     }
@@ -864,30 +905,36 @@ impl TryFrom<WasiVal> for StreamError {
                 case,
                 value: Some(error),
             } if case == "last-operation-failed" => {
-                Resource::from_val(*error).map(Self::LastOperationFailed)
+                try_from_val(*error).map(Self::LastOperationFailed)
             }
             _ => Err(shape("stream-error")),
         }
     }
 }
 
-impl<T: ToVal> From<Result<T, StreamError>> for WasiVal {
+impl<T> From<Result<T, StreamError>> for WasiVal
+where
+    WasiVal: From<T>,
+{
     fn from(value: Result<T, StreamError>) -> Self {
         Self(Val::Result(match value {
-            Ok(value) => Ok(Some(Box::new(value.to_val()))),
-            Err(error) => Err(Some(Box::new(error.to_val()))),
+            Ok(value) => Ok(Some(Box::new(into_val(value)))),
+            Err(error) => Err(Some(Box::new(into_val::<StreamError>(error)))),
         }))
     }
 }
 
-impl<T: FromVal> TryFrom<WasiVal> for Result<T, StreamError> {
+impl<T> TryFrom<WasiVal> for Result<T, StreamError>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     type Error = CallError;
 
     fn try_from(value: WasiVal) -> Result<Self, Self::Error> {
         match value.0 {
-            Val::Result(Ok(Some(value))) => T::from_val(*value).map(Ok),
-            Val::Result(Ok(None)) => T::from_val(Val::Tuple(Vec::new())).map(Ok),
-            Val::Result(Err(Some(error))) => StreamError::from_val(*error).map(Err),
+            Val::Result(Ok(Some(value))) => try_from_val(*value).map(Ok),
+            Val::Result(Ok(None)) => try_from_val(Val::Tuple(Vec::new())).map(Ok),
+            Val::Result(Err(Some(error))) => try_from_val(*error).map(Err),
             _ => Err(shape("stream result")),
         }
     }
@@ -905,10 +952,13 @@ fn convert_stream<T>(
     }
 }
 
-fn finish<T: FromVal>(outcome: Result<Vals, CallError>) -> wasmtime::Result<T> {
+fn finish<T>(outcome: Result<Vals, CallError>) -> wasmtime::Result<T>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     let values = outcome.map_err(wasmtime::Error::new)?;
     let [value] = <[Val; 1]>::try_from(values).map_err(|_| shape("one result"))?;
-    T::from_val(value).map_err(wasmtime::Error::new)
+    try_from_val(value).map_err(wasmtime::Error::new)
 }
 
 fn finish_unit(outcome: Result<Vals, CallError>) -> wasmtime::Result<()> {
@@ -953,10 +1003,13 @@ fn decode_p3_result<T: FromVal, E: FromVal>(values: Vals) -> Result<Result<T, E>
 
 #[cfg(feature = "wasi-p3")]
 #[cfg_attr(not(feature = "wasi-http"), allow(dead_code))]
-fn p3_result_value<T: ToVal, E: ToVal>(result: Result<T, E>) -> Val {
+fn p3_result_value<T, E>(result: Result<T, E>) -> Val
+where
+    WasiVal: From<T> + From<E>,
+{
     Val::Result(match result {
-        Ok(value) => Ok(Some(Box::new(value.to_val()))),
-        Err(error) => Err(Some(Box::new(error.to_val()))),
+        Ok(value) => Ok(Some(Box::new(into_val(value)))),
+        Err(error) => Err(Some(Box::new(into_val(error)))),
     })
 }
 
@@ -977,10 +1030,13 @@ where
     }
 }
 
-fn finish_stream<T: FromVal>(
+fn finish_stream<T>(
     store: &mut StoreData,
     outcome: Result<Vals, CallError>,
-) -> wasmtime::Result<Result<T, StreamError>> {
+) -> wasmtime::Result<Result<T, StreamError>>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     let outcome = match outcome {
         Ok(values) => Ok(values),
         Err(error) if error.kind() == CallErrorKind::Refused => {
@@ -1003,12 +1059,15 @@ macro_rules! gate {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let args = scope_values(vec![$($arg.to_val()),*], invocation);
+                let args = scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let result = $method(&mut views::$view(store.data_mut()) $(, $arg)*);
@@ -1029,11 +1088,14 @@ macro_rules! gate {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let args = scope_values(vec![$($arg.to_val()),*], invocation);
+                let args = scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 let real: Real = |mut store, args| Box::pin(async move {
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let result = $method(&mut views::$view(store.data_mut()) $(, $arg)*);
@@ -1054,11 +1116,14 @@ macro_rules! gate {
             |accessor, ($($arg,)*): ($($ty,)*)| Box::pin(async move {
                 let invocation = accessor.with(|mut access| access.get().context.invocation_id())
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let args = scope_values(vec![$($arg.to_val()),*], invocation);
+                let args = scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 let real: RealConcurrent = |accessor, args| Box::pin(async move {
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let view = accessor.with_getter::<$data>($getter);
@@ -1080,11 +1145,14 @@ macro_rules! gate {
             |accessor, ($($arg,)*): ($($ty,)*)| Box::pin(async move {
                 let invocation = accessor.with(|mut access| access.get().context.invocation_id())
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let args = scope_values(vec![$($arg.to_val()),*], invocation);
+                let args = scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 let real: RealConcurrent = |accessor, args| Box::pin(async move {
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let view = accessor.with_getter::<$data>($getter);
@@ -1165,13 +1233,16 @@ macro_rules! gate {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![$($arg.to_val()),*], invocation);
+                let mut args = scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 $crate::wasi::gates::add_handle_contexts(&mut args, store.data());
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let value = $method(&mut views::$view(store.data_mut()) $(, $arg)*) $(.$await)?
@@ -1192,27 +1263,33 @@ macro_rules! gate {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![$($arg.to_val()),*], invocation);
+                let mut args = scope_values(
+                    vec![$($crate::wasi::gates::into_val($arg)),*],
+                    invocation,
+                );
                 add_handle_contexts(&mut args, store.data());
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_val(
+                    $(let $arg = $crate::wasi::gates::try_from_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let result = $method(views::io(store.data_mut()) $(, $arg)*) $(.$await)?;
                     let result = convert_stream(store.data_mut(), result)?;
                     let invocation = store.data().context.invocation_id()
                         .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
-                    Ok(scope_values(vec![result.to_val()], invocation))
+                    Ok(scope_values(
+                        vec![$crate::wasi::gates::into_val(result)],
+                        invocation,
+                    ))
                 });
                 let outcome = trampoline::gate(&mut store, $iface, $name, args, real).await;
                 Ok((finish_stream::<$ok>(store.data_mut(), outcome)?,))
             }),
         )?;
     };
-    (@values $value:ident, one) => { vec![$value.to_val()] };
+    (@values $value:ident, one) => { vec![$crate::wasi::gates::into_val($value)] };
     (@values $value:ident, unit) => {{ let _ = $value; Vec::new() }};
     (@return $outcome:ident, $ok:ty, one) => { Ok((finish::<$ok>($outcome)?,)) };
     (@return $outcome:ident, $ok:ty, unit) => {{ finish_unit($outcome)?; Ok(()) }};
@@ -1763,11 +1840,13 @@ mod tests {
 
     #[test]
     fn stream_errors_round_trip_through_middleware_values() {
-        let closed = StreamError::from_val(StreamError::Closed.to_val()).unwrap();
+        let closed: StreamError = try_from_val(into_val(StreamError::Closed)).unwrap();
         assert!(matches!(closed, StreamError::Closed));
 
-        let encoded = StreamError::LastOperationFailed(Resource::<IoError>::new_own(17)).to_val();
-        let decoded = StreamError::from_val(encoded).unwrap();
+        let encoded = into_val(StreamError::LastOperationFailed(
+            Resource::<IoError>::new_own(17),
+        ));
+        let decoded: StreamError = try_from_val(encoded).unwrap();
         let StreamError::LastOperationFailed(error) = decoded else {
             panic!("last-operation-failed changed cases");
         };
@@ -1804,7 +1883,7 @@ mod tests {
             seconds: -1,
             nanoseconds: 999_999_999,
         };
-        let decoded = Instant::from_val(instant.to_val()).unwrap();
+        let decoded: Instant = try_from_val(into_val(instant)).unwrap();
         assert_eq!(decoded.seconds, -1);
         assert_eq!(decoded.nanoseconds, 999_999_999);
     }
@@ -1812,10 +1891,10 @@ mod tests {
     #[test]
     #[cfg(all(feature = "wasi-http", feature = "wasi-p3"))]
     fn http_scalar_and_header_values_round_trip() {
-        assert_eq!(u16::from_val(418_u16.to_val()).unwrap(), 418);
+        assert_eq!(try_from_val::<u16>(into_val(418_u16)).unwrap(), 418);
         let headers = vec![("x-test".to_owned(), b"value".to_vec())];
         assert_eq!(
-            Vec::<(String, Vec<u8>)>::from_val(headers.clone().to_val()).unwrap(),
+            try_from_val::<Vec<(String, Vec<u8>)>>(into_val(headers.clone())).unwrap(),
             headers
         );
     }

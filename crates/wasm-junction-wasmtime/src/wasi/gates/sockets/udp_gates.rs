@@ -5,9 +5,7 @@ use wasmtime_wasi::p2::bindings::sockets::udp::{self, HostUdpSocket};
 use wasmtime_wasi::p2::bindings::sockets::udp_create_socket;
 use wasmtime_wasi::p2::{DynPollable, SocketError, SocketResult};
 
-use super::super::{
-    FromVal, Real, ToVal, finish, open_channel, scope_values, shape, trampoline, views,
-};
+use super::super::{Real, ToVal, finish, open_channel, scope_values, shape, trampoline, views};
 use super::gate::socket_options;
 use super::{
     StoreData, copy_context, gate_socket, validate_incoming, validate_outgoing, validate_udp,
