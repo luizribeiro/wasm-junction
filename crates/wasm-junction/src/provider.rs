@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "wasi")]
 use crate::__engine::WasiSettings;
-use crate::{BoxFuture, Call, CallContext, CallError, HostBound, Resource, Vals};
+use crate::{BoxFuture, Call, CallContext, CallError, HostBound, Resource, Signature, Vals};
 
 /// An object-safe implementation of one host or component interface.
 pub trait Provider: HostBound {
@@ -53,10 +53,22 @@ pub struct Provided {
 #[doc(hidden)]
 #[must_use]
 pub fn provided(interface: &'static str, provider: impl Provider + 'static) -> Provided {
+    provided_with_signatures(interface, provider, [])
+}
+
+/// Constructs a generated link value with its WIT function signatures.
+#[doc(hidden)]
+#[must_use]
+pub fn provided_with_signatures(
+    interface: &'static str,
+    provider: impl Provider + 'static,
+    signatures: impl IntoIterator<Item = Arc<Signature>>,
+) -> Provided {
     Provided {
         kind: ProvidedKind::Interface {
             interface,
             provider: Arc::new(provider),
+            signatures: signatures.into_iter().collect(),
         },
     }
 }
@@ -66,6 +78,7 @@ pub(crate) enum ProvidedKind {
     Interface {
         interface: &'static str,
         provider: Arc<dyn Provider>,
+        signatures: Arc<[Arc<Signature>]>,
     },
     #[cfg(feature = "wasi")]
     Engine {
@@ -127,9 +140,11 @@ impl std::fmt::Debug for Provided {
             ProvidedKind::Interface {
                 interface,
                 provider,
+                signatures,
             } => debug
                 .field("interface", interface)
-                .field("provider", &Arc::as_ptr(provider)),
+                .field("provider", &Arc::as_ptr(provider))
+                .field("signature_count", &signatures.len()),
             #[cfg(feature = "wasi")]
             ProvidedKind::Engine { name, settings } => debug
                 .field("engine_provider", name)

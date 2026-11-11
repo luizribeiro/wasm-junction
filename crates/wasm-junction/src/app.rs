@@ -1944,6 +1944,7 @@ fn provided_entries(
         ProvidedKind::Interface {
             interface,
             provider,
+            signatures: _,
         } => (
             vec![(interface.to_owned(), LinkedProvider::Host(provider))],
             None,
@@ -1972,6 +1973,7 @@ fn provided_entries(
     let ProvidedKind::Interface {
         interface,
         provider,
+        signatures: _,
     } = kind;
     (
         vec![(interface.to_owned(), LinkedProvider::Host(provider))],

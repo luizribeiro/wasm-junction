@@ -13,6 +13,7 @@ impl Generator<'_> {
         interface_id: InterfaceId,
         functions: impl Iterator<Item = &'a Function>,
     ) -> syn::Result<TokenStream> {
+        let functions = functions.collect::<Vec<_>>();
         let resources = self
             .resources(interface, interface_id)?
             .into_iter()
@@ -25,7 +26,15 @@ impl Generator<'_> {
             })
             .collect::<syn::Result<Vec<_>>>()?;
         let arms = functions
+            .iter()
             .map(|function| self.provider_arm(interface, function))
+            .collect::<syn::Result<Vec<_>>>()?;
+        let signatures = functions
+            .iter()
+            .map(|function| {
+                let call = call_ident(interface, &function.name)?;
+                Ok(quote!(::std::sync::Arc::new(#call::signature())))
+            })
             .collect::<syn::Result<Vec<_>>>()?;
         let fields = resources.iter().map(
             |(_, field, associated)| quote!(#field: ::wasm_junction::__private::ResourceTable<T::#associated>),
@@ -66,10 +75,14 @@ impl Generator<'_> {
             #[doc = concat!("Wraps a `", #interface, "` host as an opaque link value.")]
             #[must_use]
             pub fn provider(host: impl Host) -> ::wasm_junction::Provided {
-                ::wasm_junction::__private::provided(INTERFACE, HostProvider {
-                    host,
-                    #(#tables,)*
-                })
+                ::wasm_junction::__private::provided_with_signatures(
+                    INTERFACE,
+                    HostProvider {
+                        host,
+                        #(#tables,)*
+                    },
+                    [#(#signatures,)*],
+                )
             }
 
             #test_provider
