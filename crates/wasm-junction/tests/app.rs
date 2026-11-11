@@ -18,7 +18,7 @@ use wasm_junction::__engine::{
 use wasm_junction::__private::provided;
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Caller, Component, Event, InterfaceHandle,
-    LifecycleError, Loaded, LookupError, Middleware, Next, OutputStream, Resource, Val, Vals,
+    LifecycleError, Loaded, Middleware, Next, OutputStream, Resource, Val, Vals,
 };
 
 const CLOCK: &str = "example:journal/clock@0.1.0";
@@ -330,16 +330,6 @@ impl journal_bindings::notes::Host for Notebook {
         let mut reads = self.reads.lock().unwrap();
         *reads += 1;
         Ok(format!("{}:{note}:{}", self.name, *reads))
-    }
-}
-
-struct Notes;
-
-impl InterfaceHandle for Notes {
-    const INTERFACE: &'static str = NOTES;
-
-    fn from_app(_app: App, _component: Arc<str>) -> Self {
-        Self
     }
 }
 
@@ -962,34 +952,6 @@ fn component_settings_are_type_indexed_per_name_and_replace_live() {
 }
 
 #[test]
-fn explicit_link_selects_one_component_provider() {
-    let trace = Arc::new(Mutex::new(Vec::new()));
-    let app = App::builder()
-        .engine(FakeEngine)
-        .middleware(Trace(trace.clone()))
-        .build()
-        .unwrap();
-    let deepl =
-        block_on(app.load("deepl", wit_component(TRANSLATOR_WIT, "service", "deepl"))).unwrap();
-    block_on(
-        app.load("writer", writer_component("writer"))
-            .link_component(&deepl),
-    )
-    .unwrap();
-    app.link("writer", "example:translate/translator@0.1.0", "deepl")
-        .unwrap();
-    block_on(app.load("google", wit_component(TRANSLATOR_WIT, "service", "google"))).unwrap();
-    block_on(app.call(
-        "writer",
-        "example:writer/article@1.0.0",
-        "write",
-        vec!["hello".into()],
-    ))
-    .unwrap();
-    assert_eq!(trace.lock().unwrap()[1].callee.as_ref(), "deepl");
-}
-
-#[test]
 fn load_all_inserts_nothing_when_validation_fails() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let translator = wit_component(TRANSLATOR_WIT, "service", "translator");
@@ -1053,55 +1015,6 @@ fn load_all_inserts_nothing_when_a_later_compile_fails() {
         .unwrap_err();
         assert_eq!(error.kind(), CallErrorKind::Unavailable);
     }
-}
-
-#[test]
-fn typed_handle_queries_report_names_and_export_mismatches() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-    block_on(
-        app.load("work", component("work"))
-            .link(journal_bindings::notes::provider(UnusedHost))
-            .link(journal_bindings::clock::provider(UnusedHost)),
-    )
-    .unwrap();
-    block_on(
-        app.load("home", component("home"))
-            .link(journal_bindings::notes::provider(UnusedHost))
-            .link(journal_bindings::clock::provider(UnusedHost)),
-    )
-    .unwrap();
-
-    assert!(app.has::<Summaries>("work"));
-    assert!(!app.has::<Notes>("work"));
-    assert_eq!(
-        app.all::<Summaries>()
-            .into_iter()
-            .map(|(component, _)| component.name().to_owned())
-            .collect::<Vec<_>>(),
-        ["home", "work"]
-    );
-    let Err(error) = app.get::<Summaries>("missing") else {
-        panic!("expected an unknown component error");
-    };
-    assert_eq!(error, LookupError::UnknownComponent("missing".to_owned()));
-    assert_eq!(error.to_string(), "component `missing` is not loaded");
-
-    let error = app.link("missing", SUMMARIES, "work").unwrap_err();
-    assert_eq!(error, LookupError::UnknownComponent("missing".to_owned()));
-    assert_eq!(error.to_string(), "component `missing` is not loaded");
-
-    let error = app.link("home", NOTES, "work").unwrap_err();
-    assert_eq!(
-        error,
-        LookupError::MissingExport {
-            component: "work".to_owned(),
-            interface: NOTES.to_owned(),
-        }
-    );
-    assert_eq!(
-        error.to_string(),
-        format!("component `work` does not export `{NOTES}`")
-    );
 }
 
 #[test]

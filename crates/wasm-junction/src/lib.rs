@@ -39,6 +39,12 @@
 //! ```compile_fail,E0599
 //! let _ = wasm_junction::LifecycleError::WouldMakeAmbiguous;
 //! ```
+//!
+//! ```compile_fail,E0599
+//! let app = wasm_junction::App::builder().build()?;
+//! app.link("consumer", "example:translate/translator@1.0.0", "provider")?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

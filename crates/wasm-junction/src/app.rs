@@ -547,40 +547,6 @@ impl App {
             .is_some_and(|component| component.exports_interface(I::INTERFACE))
     }
 
-    /// Directs one component import to a named component provider.
-    ///
-    /// Reloading the consumer retains the link while its replacement still imports a compatible
-    /// interface, and discards the link when that import is removed.
-    ///
-    /// # Errors
-    ///
-    /// - [`LookupError::UnknownComponent`] when either `consumer` or `provider` is not loaded.
-    /// - [`LookupError::MissingExport`] when `provider` does not export a compatible `interface`.
-    pub fn link(
-        &self,
-        consumer: &str,
-        interface: impl Into<String>,
-        provider: &str,
-    ) -> Result<(), LookupError> {
-        let interface = interface.into();
-        let mut components = self.lock_components();
-        let target = components
-            .get(provider)
-            .ok_or_else(|| LookupError::UnknownComponent(provider.to_owned()))?;
-        if !target.exports_interface(&interface) {
-            return Err(LookupError::MissingExport {
-                component: provider.to_owned(),
-                interface,
-            });
-        }
-        components
-            .get_mut(consumer)
-            .ok_or_else(|| LookupError::UnknownComponent(consumer.to_owned()))?
-            .links
-            .insert(interface, provider.to_owned());
-        Ok(())
-    }
-
     fn relink_loaded(
         &self,
         name: &str,
