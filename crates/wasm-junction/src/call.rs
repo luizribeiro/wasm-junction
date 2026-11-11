@@ -205,7 +205,7 @@ impl Display for Caller {
 
 /// One engine-neutral interface invocation.
 ///
-/// Middleware uses the routing fields to identify a call and [`Call::view`] when it knows the
+/// Middleware uses the routing accessors to identify a call and [`Call::view`] when it knows the
 /// generated binding for a function. Unknown middleware can inspect or replace [`Call::args`].
 /// Cloning a call shares its [`Extensions`] until either copy mutates them, then copies their
 /// stored values so the calls remain independent.
@@ -213,25 +213,10 @@ impl Display for Caller {
 #[non_exhaustive]
 pub struct Call {
     invocation: InvocationId,
-    /// The host or component that initiated the call.
-    pub caller: Caller,
-    /// The application name of the component receiving the call.
-    pub callee: Arc<str>,
-    /// The fully qualified WIT interface name.
-    pub interface: Arc<str>,
-    /// The WIT function name.
-    pub function: Arc<str>,
+    caller: Caller,
+    callee: Arc<str>,
     signature: Arc<Signature>,
-    /// The function arguments in declaration order.
-    #[cfg_attr(
-        feature = "wasi",
-        doc = "\nWASI filesystem and socket calls append policy context as described by [`wasi::provider`](crate::wasi::provider)."
-    )]
-    #[cfg_attr(
-        feature = "wasi-http",
-        doc = "\nFor outgoing HTTP policy context, see [`wasi::http::provider`](crate::wasi::http::provider)."
-    )]
-    pub args: Vals,
+    args: Vals,
     extensions: Extensions,
 }
 
@@ -252,14 +237,10 @@ impl Call {
         signature: Arc<Signature>,
         args: Vals,
     ) -> Self {
-        let interface = signature.interface_arc();
-        let function = signature.function_arc();
         Self {
             invocation: InvocationId::__UNASSIGNED,
             caller,
             callee: callee.into(),
-            interface,
-            function,
             signature,
             args,
             extensions: Extensions::default(),
@@ -297,6 +278,14 @@ impl Call {
     }
 
     /// Returns read-only named access to this call's arguments.
+    #[cfg_attr(
+        feature = "wasi",
+        doc = "\nWASI filesystem and socket calls append policy context as described by [`wasi::provider`](crate::wasi::provider)."
+    )]
+    #[cfg_attr(
+        feature = "wasi-http",
+        doc = "\nFor outgoing HTTP policy context, see [`wasi::http::provider`](crate::wasi::http::provider)."
+    )]
     #[must_use]
     pub fn args(&self) -> Args<'_> {
         Args {
@@ -324,8 +313,6 @@ impl Call {
     /// does not match `signature`.
     pub fn reroute(&mut self, signature: Arc<Signature>) -> Result<(), TypeError> {
         signature.check_args(&self.args)?;
-        self.interface = signature.interface_arc();
-        self.function = signature.function_arc();
         self.signature = signature;
         Ok(())
     }
