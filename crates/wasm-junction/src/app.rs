@@ -2,7 +2,6 @@ use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::fmt::{self, Display};
-use std::panic::Location;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -24,7 +23,7 @@ use crate::{
 
 mod lifecycle;
 
-/// An application assembled from host providers, middleware, and WebAssembly components.
+/// An application assembled from middleware and WebAssembly components.
 #[derive(Clone)]
 pub struct App(pub(crate) Arc<AppInner>);
 
@@ -51,10 +50,6 @@ impl fmt::Debug for App {
 
 pub(crate) struct AppInner {
     engine: Arc<dyn Engine>,
-    providers: HashMap<&'static str, Arc<dyn Provider>>,
-    engine_interfaces: Vec<&'static str>,
-    wasi_provider: bool,
-    #[allow(dead_code, reason = "export dispatch runs the middleware chain")]
     middleware: Arc<[Arc<dyn ErasedMiddleware>]>,
     max_call_depth: usize,
     components: Mutex<BTreeMap<String, LoadedComponent>>,
@@ -181,13 +176,6 @@ impl App {
         AppBuilder::default()
     }
 
-    fn engine_provides(&self, requested: &str) -> bool {
-        self.0
-            .engine_interfaces
-            .iter()
-            .any(|provided| interfaces_compatible(requested, provided))
-    }
-
     #[cfg(feature = "wasi")]
     fn engine_link_provides(&self, caller: &str, requested: &str) -> bool {
         self.lock_components().get(caller).is_some_and(|component| {
@@ -204,9 +192,9 @@ impl App {
     /// same type replaces its value for the component's next invocation. Configuration never
     /// fails or checks whether an engine provider understands the setting.
     ///
-    /// [`WasiSettings`] satisfies this method's generic bound and takes effect when a WASI provider
-    /// is registered. Prefer [`App::configure_wasi`] when the application should validate that
-    /// registration immediately.
+    /// [`WasiSettings`] satisfies this method's generic bound and takes effect when the component
+    /// has a WASI provider link. Prefer [`App::configure_wasi`] after loading when the application
+    /// should validate that link immediately.
     ///
     /// ```
     /// # use wasm_junction::App;
@@ -232,16 +220,15 @@ impl App {
 
     /// Configures a component's WebAssembly System Interface capabilities.
     ///
-    /// The setting may be configured before or after the component is loaded. Reconfiguring it
-    /// replaces the value for the component's next invocation.
+    /// The component must already be loaded with [`wasi::provider`](crate::wasi::provider) or,
+    /// when enabled, [`wasi::http::provider`](crate::wasi::http::provider). Reconfiguring the
+    /// setting replaces its value for the component's next invocation.
     ///
     /// # Errors
     ///
-    /// Returns [`LookupError::ProviderNotRegistered`] when neither the application nor an already
-    /// loaded component registered [`wasi::provider`](crate::wasi::provider) or, when enabled,
-    /// [`wasi::http::provider`](crate::wasi::http::provider). Registering only the outgoing HTTP
-    /// provider is sufficient because its network policy also uses [`WasiSettings`]. Configure a
-    /// component after loading it when the provider was registered through [`Load::link`].
+    /// Returns [`LookupError::ProviderNotRegistered`] when the component is not loaded or has no
+    /// WASI link. Linking only the outgoing HTTP provider is sufficient because its network policy
+    /// also uses [`WasiSettings`].
     pub fn configure_wasi(
         &self,
         name: impl Into<String>,
@@ -259,7 +246,7 @@ impl App {
         });
         #[cfg(not(feature = "wasi"))]
         let linked = false;
-        if !self.0.wasi_provider && !linked {
+        if !linked {
             return Err(LookupError::ProviderNotRegistered {
                 provider: WASI_PROVIDER_NAME,
             });
@@ -292,6 +279,13 @@ impl App {
         }
     }
 
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "component generations use Arc so in-flight calls can retain them on every engine"
+        )
+    )]
     async fn load_inner(
         &self,
         name: String,
@@ -404,7 +398,7 @@ impl App {
                 exports,
             });
         }
-        self.validate_batch(&pending, &self.lock_components())?;
+        Self::validate_batch(&pending, &self.lock_components())?;
         let mut compiled = Vec::with_capacity(pending.len());
         for component in &pending {
             compiled.push(
@@ -416,7 +410,7 @@ impl App {
             );
         }
         let mut loaded = self.lock_components();
-        self.validate_batch(&pending, &loaded)?;
+        Self::validate_batch(&pending, &loaded)?;
         let mut events = Vec::with_capacity(pending.len());
         for (component, compiled) in pending.into_iter().zip(compiled) {
             lock_or_recover(&self.0.unloaded).remove(&component.name);
@@ -448,7 +442,6 @@ impl App {
     }
 
     fn validate_batch(
-        &self,
         pending: &[PendingComponent],
         loaded: &BTreeMap<String, LoadedComponent>,
     ) -> Result<(), LifecycleError> {
@@ -464,7 +457,7 @@ impl App {
             required.insert(component.name.clone());
             prospective.insert(component.name.clone(), component.prospective());
         }
-        let problems = self.resolve_prospective(&prospective, &required);
+        let problems = Self::resolve_prospective(&prospective, &required);
         load_resolution_result(problems.missing, problems.ambiguous)
     }
 
@@ -505,7 +498,7 @@ impl App {
             },
         );
         let required = HashSet::from([name.to_owned()]);
-        let problems = self.resolve_prospective(&prospective, &required);
+        let problems = Self::resolve_prospective(&prospective, &required);
         load_resolution_result(problems.missing, problems.ambiguous)?;
         Ok(component_links)
     }
@@ -556,7 +549,6 @@ impl App {
     }
 
     fn resolve_prospective(
-        &self,
         components: &BTreeMap<String, ProspectiveComponent>,
         required: &HashSet<String>,
     ) -> ResolutionProblems {
@@ -569,12 +561,12 @@ impl App {
                     .component_links
                     .iter()
                     .find(|(linked, _)| interfaces_compatible(import, linked));
-                let candidates = if linked || self.engine_provides(import) {
+                let candidates = if linked {
                     vec![Candidate::Host]
                 } else if let Some((_, target)) = component_link {
                     vec![Candidate::Component(target.name.to_string())]
                 } else {
-                    prospective_candidates(&self.0.providers, components, consumer, import)
+                    prospective_candidates(components, consumer, import)
                 };
                 match candidates.len() {
                     0 if required.contains(consumer) => missing.push(import.clone()),
@@ -706,7 +698,7 @@ impl App {
             ),
             LinkReplacement::Provider(&replacement),
         );
-        let problems = self.resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
+        let problems = Self::resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
         load_resolution_result(problems.missing, problems.ambiguous)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         apply_replacement(
@@ -771,7 +763,7 @@ impl App {
             ),
             LinkReplacement::Component(&replacement),
         );
-        let problems = self.resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
+        let problems = Self::resolve_prospective(&prospective, &HashSet::from([name.to_owned()]));
         load_resolution_result(problems.missing, problems.ambiguous)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         apply_replacement(
@@ -811,7 +803,7 @@ impl App {
                 let linked = self.engine_link_provides(&component, &interface);
                 #[cfg(not(feature = "wasi"))]
                 let linked = false;
-                if self.engine_provides(&interface) || linked {
+                if linked {
                     return None;
                 }
                 match self.resolve_import(&component, &interface) {
@@ -859,6 +851,13 @@ impl App {
         .await
     }
 
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "call targets use the engine-neutral Arc contract while browser calls stay on one thread"
+        )
+    )]
     async fn call_with_context(
         &self,
         component: &str,
@@ -917,6 +916,13 @@ impl App {
         .await
     }
 
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "import targets use the engine-neutral Arc contract while browser calls stay on one thread"
+        )
+    )]
     async fn call_import(
         &self,
         context: InvocationContext,
@@ -979,6 +985,13 @@ impl App {
         self.dispatch(target, call, invocation).await
     }
 
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "engine import targets use Arc on native and remain single-threaded in browsers"
+        )
+    )]
     async fn call_engine_import(
         &self,
         context: InvocationContext,
@@ -992,7 +1005,7 @@ impl App {
         let linked = self.engine_link_provides(&caller, &interface);
         #[cfg(not(feature = "wasi"))]
         let linked = false;
-        if !self.engine_provides(&interface) && !linked {
+        if !linked {
             return Err(CallError::unavailable(format!(
                 "no provider for `{interface}`"
             )));
@@ -1161,15 +1174,6 @@ impl App {
                 compiled: component.generation.compiled.clone(),
             });
         }
-        let hosts = self
-            .0
-            .providers
-            .iter()
-            .filter(|(provided, _)| interfaces_compatible(requested, provided))
-            .map(|(interface, provider)| ResolvedImport::Host {
-                interface,
-                provider: provider.clone(),
-            });
         let component_candidates = components
             .values()
             .filter(|component| component.name.as_ref() != caller)
@@ -1181,7 +1185,7 @@ impl App {
                 })
             })
             .collect::<Vec<_>>();
-        let mut matches = hosts.chain(component_candidates).collect::<Vec<_>>();
+        let mut matches = component_candidates;
         match matches.len() {
             0 => {
                 let unloaded = lock_or_recover(&self.0.unloaded);
@@ -1512,6 +1516,13 @@ impl Handle {
     /// Creates the backing state for a generated interface handle.
     #[doc(hidden)]
     #[must_use]
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "generated handles share one lease through Arc on both native and browser engines"
+        )
+    )]
     pub fn new(app: App, component: Arc<str>, interface: &'static str) -> Self {
         let key = (component.to_string(), interface);
         *lock_or_recover(&app.0.handle_counts)
@@ -2031,7 +2042,7 @@ fn sorted_resource_exports(mut interfaces: Vec<String>) -> Vec<String> {
     interfaces
 }
 
-/// A failure to find a component, export, or registered engine provider.
+/// A failure to find a loaded component, export, or required provider link.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LookupError {
@@ -2046,7 +2057,7 @@ pub enum LookupError {
         /// The requested interface.
         interface: String,
     },
-    /// A built-in setting was configured without its engine provider.
+    /// A built-in setting was configured without the required provider link.
     ProviderNotRegistered {
         /// The provider required by the setting.
         provider: &'static str,
@@ -2068,7 +2079,7 @@ impl Display for LookupError {
             Self::ProviderNotRegistered { provider } => {
                 write!(
                     formatter,
-                    "{provider} settings require the {provider} provider to be registered"
+                    "{provider} settings require the {provider} provider to be linked"
                 )
             }
         }
@@ -2161,16 +2172,10 @@ fn display_candidates(candidates: &[Candidate]) -> String {
         .join(", ")
 }
 
-struct ProviderRegistration {
-    provided: Provided,
-    location: &'static Location<'static>,
-}
-
 /// Incrementally configures an [`App`].
 #[derive(Default)]
 pub struct AppBuilder {
     engine: Option<Arc<dyn Engine>>,
-    providers: Vec<ProviderRegistration>,
     middleware: Vec<Arc<dyn ErasedMiddleware>>,
     max_call_depth: Option<usize>,
 }
@@ -2179,14 +2184,6 @@ impl fmt::Debug for AppBuilder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("AppBuilder")
-            .field(
-                "providers",
-                &self
-                    .providers
-                    .iter()
-                    .map(|registration| &registration.provided)
-                    .collect::<Vec<_>>(),
-            )
             .field("middleware_count", &self.middleware.len())
             .field("max_call_depth", &self.max_call_depth)
             .finish_non_exhaustive()
@@ -2201,17 +2198,6 @@ impl AppBuilder {
     #[must_use]
     pub fn engine(mut self, engine: impl Engine + 'static) -> Self {
         self.engine = Some(Arc::new(engine));
-        self
-    }
-
-    /// Registers one host interface provider.
-    #[track_caller]
-    #[must_use]
-    pub fn provide(mut self, provided: Provided) -> Self {
-        self.providers.push(ProviderRegistration {
-            provided,
-            location: Location::caller(),
-        });
         self
     }
 
@@ -2239,52 +2225,25 @@ impl AppBuilder {
     ///
     /// # Errors
     ///
-    /// Returns [`BuildError`] if no engine is available or an interface has multiple providers.
+    /// Returns [`BuildError`] if no engine is available.
     pub fn build(self) -> Result<App, BuildError> {
         self.build_with(default_engine)
     }
 
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "apps use Arc for cheap native and browser handles while browser state stays on one thread"
+        )
+    )]
     fn build_with(
         self,
         default: impl FnOnce() -> Result<Arc<dyn Engine>, BuildError>,
     ) -> Result<App, BuildError> {
         let engine = self.engine.map_or_else(default, Ok)?;
-        let mut providers = HashMap::new();
-        #[cfg_attr(not(feature = "wasi"), allow(unused_mut))]
-        let mut engine_interfaces = Vec::new();
-        #[cfg_attr(not(feature = "wasi"), allow(unused_mut))]
-        let mut wasi_provider = false;
-        let mut locations = HashMap::new();
-        for registration in self.providers {
-            let interfaces = registration
-                .provided
-                .interfaces(&*engine)
-                .map_err(|provider| BuildError::UnsupportedEngineProvider { provider })?;
-            for &interface in interfaces {
-                register_location(&mut locations, interface, registration.location)?;
-            }
-            #[cfg(feature = "wasi")]
-            if registration.provided.is_engine() {
-                engine_interfaces.extend_from_slice(interfaces);
-            }
-            match registration.provided.into_kind() {
-                ProvidedKind::Interface {
-                    interface,
-                    provider,
-                } => {
-                    providers.insert(interface, provider);
-                }
-                #[cfg(feature = "wasi")]
-                ProvidedKind::Engine(name) => {
-                    wasi_provider |= matches!(name, WASI_PROVIDER_NAME | WASI_HTTP_PROVIDER_NAME);
-                }
-            }
-        }
         Ok(App(Arc::new(AppInner {
             engine,
-            providers,
-            engine_interfaces,
-            wasi_provider,
             middleware: self.middleware.into(),
             max_call_depth: self.max_call_depth.unwrap_or(64),
             components: Mutex::new(BTreeMap::new()),
@@ -2304,20 +2263,6 @@ pub enum BuildError {
     MissingEngine,
     /// The target's default engine could not be initialized.
     DefaultEngine(EngineError),
-    /// The selected engine does not implement a registered built-in provider.
-    UnsupportedEngineProvider {
-        /// The provider requested by the application.
-        provider: &'static str,
-    },
-    /// More than one provider was registered for an interface.
-    DuplicateProvider {
-        /// The duplicated interface.
-        interface: &'static str,
-        /// The first registration site.
-        first: &'static Location<'static>,
-        /// The second registration site.
-        second: &'static Location<'static>,
-    },
 }
 
 impl Display for BuildError {
@@ -2329,17 +2274,6 @@ impl Display for BuildError {
                 env!("WASM_JUNCTION_TARGET")
             ),
             Self::DefaultEngine(error) => write!(formatter, "default engine failed: {error}"),
-            Self::UnsupportedEngineProvider { provider } => {
-                write!(formatter, "selected engine does not provide {provider} yet")
-            }
-            Self::DuplicateProvider {
-                interface,
-                first,
-                second,
-            } => write!(
-                formatter,
-                "provider for `{interface}` registered at {first} and again at {second}"
-            ),
         }
     }
 }
@@ -2348,26 +2282,8 @@ impl Error for BuildError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::DefaultEngine(error) => Some(error),
-            Self::MissingEngine
-            | Self::UnsupportedEngineProvider { .. }
-            | Self::DuplicateProvider { .. } => None,
+            Self::MissingEngine => None,
         }
-    }
-}
-
-fn register_location(
-    locations: &mut HashMap<&'static str, &'static Location<'static>>,
-    interface: &'static str,
-    location: &'static Location<'static>,
-) -> Result<(), BuildError> {
-    if let Some(first) = locations.insert(interface, location) {
-        Err(BuildError::DuplicateProvider {
-            interface,
-            first,
-            second: location,
-        })
-    } else {
-        Ok(())
     }
 }
 
@@ -2379,6 +2295,14 @@ fn default_engine() -> Result<Arc<dyn Engine>, BuildError> {
 }
 
 #[cfg(all(feature = "jco", target_family = "wasm", target_os = "unknown"))]
+#[allow(
+    clippy::arc_with_non_send_sync,
+    reason = "the engine-neutral builder stores its single-threaded browser engine behind Arc"
+)]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "the default-engine contract also supports fallible native engines"
+)]
 fn default_engine() -> Result<Arc<dyn Engine>, BuildError> {
     Ok(Arc::new(wasm_junction_jco::JcoEngine::new()))
 }
@@ -2428,22 +2352,15 @@ fn interfaces_compatible(requested: &str, provided: &str) -> bool {
 }
 
 fn resolution_candidates_excluding(
-    providers: &HashMap<&'static str, Arc<dyn Provider>>,
     components: &BTreeMap<String, LoadedComponent>,
     requested: &str,
     excluded: Option<&str>,
 ) -> Vec<Candidate> {
-    providers
-        .keys()
-        .filter(|provided| interfaces_compatible(requested, provided))
-        .map(|_| Candidate::Host)
-        .chain(
-            components
-                .values()
-                .filter(|component| excluded.is_none_or(|name| component.name.as_ref() != name))
-                .filter(|component| component.exports_interface(requested))
-                .map(|component| Candidate::Component(component.name.to_string())),
-        )
+    components
+        .values()
+        .filter(|component| excluded.is_none_or(|name| component.name.as_ref() != name))
+        .filter(|component| component.exports_interface(requested))
+        .map(|component| Candidate::Component(component.name.to_string()))
         .collect()
 }
 
@@ -2517,7 +2434,6 @@ fn sorted_link_interfaces<'a>(interfaces: impl Iterator<Item = &'a str>) -> Vec<
     interfaces
 }
 fn prospective_candidates(
-    providers: &HashMap<&'static str, Arc<dyn Provider>>,
     components: &BTreeMap<String, ProspectiveComponent>,
     consumer: &str,
     requested: &str,
@@ -2551,22 +2467,16 @@ fn prospective_candidates(
             })
             .map_or_else(Vec::new, |_| vec![Candidate::Component(provider.clone())]);
     }
-    providers
-        .keys()
-        .filter(|provided| interfaces_compatible(requested, provided))
-        .map(|_| Candidate::Host)
-        .chain(
-            components
+    components
+        .iter()
+        .filter(|(name, _)| name.as_str() != consumer)
+        .filter(|(_, component)| {
+            component
+                .exports
                 .iter()
-                .filter(|(name, _)| name.as_str() != consumer)
-                .filter(|(_, component)| {
-                    component
-                        .exports
-                        .iter()
-                        .any(|export| interfaces_compatible(requested, export))
-                })
-                .map(|(name, _)| Candidate::Component(name.clone())),
-        )
+                .any(|export| interfaces_compatible(requested, export))
+        })
+        .map(|(name, _)| Candidate::Component(name.clone()))
         .collect()
 }
 
@@ -2713,18 +2623,6 @@ mod tests {
 
     struct ExplicitEngine;
 
-    struct ExplicitProvider;
-
-    impl Provider for ExplicitProvider {
-        fn call<'a>(
-            &'a self,
-            _cx: &'a CallContext,
-            _call: Call,
-        ) -> BoxFuture<'a, Result<Vals, CallError>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-    }
-
     struct StreamGeneration;
 
     impl CompiledComponent for StreamGeneration {
@@ -2833,49 +2731,6 @@ mod tests {
     }
 
     #[test]
-    fn builder_debug_reports_provider_interface() {
-        let builder = App::builder().provide(crate::provider::provided(
-            "example:greet/greeter@1.0.0",
-            ExplicitProvider,
-        ));
-        assert!(format!("{builder:?}").contains("example:greet/greeter@1.0.0"));
-    }
-
-    #[test]
-    fn component_provider_precedes_the_app_fallback() {
-        const INTERFACE: &str = "example:greet/greeter@1.0.0";
-        let app = App::builder()
-            .engine(ExplicitEngine)
-            .provide(crate::provider::provided(INTERFACE, ExplicitProvider))
-            .build()
-            .unwrap();
-        let linked: Arc<dyn Provider> = Arc::new(ExplicitProvider);
-        lock_or_recover(&app.0.components).insert(
-            "greeter".into(),
-            LoadedComponent {
-                name: Arc::from("greeter"),
-                identity: Arc::new(()),
-                generation: Arc::new(Generation {
-                    imports: vec![Arc::from(INTERFACE)],
-                    exports: Vec::new(),
-                    compiled: Arc::new(StreamGeneration),
-                }),
-                links: HashMap::new(),
-                component_links: HashMap::new(),
-                provider_links: LinkTable {
-                    providers: HashMap::from([(INTERFACE, LinkedProvider::Host(linked.clone()))]),
-                },
-            },
-        );
-
-        let Ok(ResolvedImport::Host { provider, .. }) = app.resolve_import("greeter", INTERFACE)
-        else {
-            panic!("expected the linked host provider");
-        };
-        assert!(Arc::ptr_eq(&provider, &linked));
-    }
-
-    #[test]
     #[cfg(feature = "wasi")]
     fn engine_provider_link_satisfies_resolution_check() {
         const INTERFACE: &str = "system:settings/config@1.0.0";
@@ -2918,43 +2773,6 @@ mod tests {
             .unwrap();
 
         assert_eq!(default_calls.get(), 0);
-    }
-
-    #[test]
-    #[cfg(feature = "wasi")]
-    fn duplicate_engine_providers_name_both_registration_sites() {
-        let first = Provided::engine("settings");
-        let first_line = line!() + 1;
-        let builder = App::builder().engine(ExplicitEngine).provide(first);
-        let second = Provided::engine("settings");
-        let second_line = line!() + 1;
-        let error = builder.provide(second).build().err().unwrap();
-        let text = error.to_string();
-        assert!(text.contains("system:settings/config@1.0.0"));
-        assert!(text.contains(&format!("{}:{first_line}", file!())));
-        assert!(text.contains(&format!("{}:{second_line}", file!())));
-    }
-
-    #[test]
-    #[cfg(feature = "wasi")]
-    fn unsupported_engine_provider_fails_during_build() {
-        let error = App::builder()
-            .engine(ExplicitEngine)
-            .provide(Provided::engine(crate::__engine::WASI_PROVIDER_NAME))
-            .build()
-            .err()
-            .unwrap();
-
-        assert_eq!(
-            error,
-            BuildError::UnsupportedEngineProvider {
-                provider: crate::__engine::WASI_PROVIDER_NAME,
-            }
-        );
-        assert_eq!(
-            error.to_string(),
-            "selected engine does not provide WASI yet"
-        );
     }
 
     #[test]

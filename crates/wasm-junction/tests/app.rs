@@ -1114,14 +1114,19 @@ fn load_all_inserts_nothing_when_a_later_compile_fails() {
 
 #[test]
 fn typed_handle_queries_report_names_and_export_mismatches() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::notes::provider(UnusedHost))
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
-    block_on(app.load("work", component("work"))).unwrap();
-    block_on(app.load("home", component("home"))).unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    block_on(
+        app.load("work", component("work"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
+    block_on(
+        app.load("home", component("home"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
 
     assert!(app.has::<Summaries>("work"));
     assert!(!app.has::<Notes>("work"));
@@ -1285,38 +1290,14 @@ fn component_link_calls_run_middleware() {
 }
 
 #[test]
-fn component_link_precedes_an_app_wide_provider() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::notes::provider(Notebook::new("app")))
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
-    block_on(
-        app.load("tools", component("tools"))
-            .link(journal_bindings::notes::provider(Notebook::new("linked"))),
-    )
-    .unwrap();
-
-    let tools = app.get::<Summaries>("tools").unwrap();
-    assert_eq!(
-        block_on(tools.summarize("today")).unwrap(),
-        [Val::from("linked:today:1")]
-    );
-}
-
-#[test]
 fn component_link_precedes_an_implicit_guest_provider() {
-    let app = App::builder()
-        .engine(FakeEngine)
-        .provide(journal_bindings::clock::provider(UnusedHost))
-        .build()
-        .unwrap();
+    let app = App::builder().engine(FakeEngine).build().unwrap();
     let guest = wit_component(NOTES_PROVIDER_WIT, "provider", "guest-notes");
     block_on(app.load("guest-notes", guest)).unwrap();
     block_on(
         app.load("tools", component("tools"))
-            .link(journal_bindings::notes::provider(Notebook::new("linked"))),
+            .link(journal_bindings::notes::provider(Notebook::new("linked")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
     )
     .unwrap();
 

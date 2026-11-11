@@ -63,7 +63,7 @@ impl Generator<'_> {
             }
         });
         Ok(quote! {
-            #[doc = concat!("Wraps a `", #interface, "` host for registration with an app.")]
+            #[doc = concat!("Wraps a `", #interface, "` host for linking to a component.")]
             #[must_use]
             pub fn provider(host: impl Host) -> ::wasm_junction::Provided {
                 ::wasm_junction::__private::provided(INTERFACE, HostProvider {

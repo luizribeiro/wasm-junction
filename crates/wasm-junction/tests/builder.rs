@@ -12,31 +12,14 @@ use support::CountingEngine;
 use support::block_on;
 #[cfg(feature = "wasi")]
 use support::component_bytes_from;
-use support::{NOTES, UnusedHost, journal_bindings};
 #[cfg(feature = "wasi")]
 use wasm_junction::__engine::WASI_PROVIDER_NAME;
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher};
 #[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-use wasm_junction::__private::{Provider, provided};
-use wasm_junction::{App, BoxFuture, EngineError, LookupError, WasiSettings};
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-use wasm_junction::{Call, CallContext, CallError, Vals};
+use wasm_junction::WasiSettings;
+use wasm_junction::{App, BoxFuture, EngineError};
 #[cfg(feature = "wasi")]
-use wasm_junction::{Component, LifecycleError};
-
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-struct ConflictingProvider;
-
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-impl Provider for ConflictingProvider {
-    fn call<'a>(
-        &'a self,
-        _cx: &'a CallContext,
-        _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Err(CallError::trap("unused provider")) })
-    }
-}
+use wasm_junction::{Component, LifecycleError, LookupError};
 
 struct FakeEngine;
 
@@ -56,41 +39,6 @@ fn add_engine(builder: wasm_junction::AppBuilder) -> wasm_junction::AppBuilder {
 #[test]
 fn engine_and_builder_transform_are_accepted() {
     App::builder().apply(add_engine).build().unwrap();
-}
-
-#[test]
-fn wasi_settings_require_the_wasi_provider() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
-
-    let error = app
-        .configure_wasi("guest", WasiSettings::new().env("TOKEN", "secret"))
-        .unwrap_err();
-    assert_eq!(
-        error,
-        LookupError::ProviderNotRegistered { provider: "WASI" }
-    );
-    assert_eq!(
-        error.to_string(),
-        "WASI settings require the WASI provider to be registered"
-    );
-}
-
-#[cfg(feature = "wasi-http")]
-#[test]
-fn outgoing_http_provider_requires_engine_support() {
-    let error = App::builder()
-        .engine(FakeEngine)
-        .provide(wasm_junction::wasi::http::provider())
-        .build()
-        .err()
-        .unwrap();
-
-    assert_eq!(
-        error,
-        wasm_junction::BuildError::UnsupportedEngineProvider {
-            provider: "WASI HTTP"
-        }
-    );
 }
 
 #[cfg(feature = "wasi")]
@@ -133,6 +81,54 @@ fn load_rejects_a_wasi_link_the_engine_cannot_serve() {
     assert_eq!(compiles.load(Ordering::Relaxed), 0);
 }
 
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+fn empty_component() -> Component {
+    Component::from_bytes(component_bytes_from(
+        &[(
+            "fixture.wit",
+            "package test:configured@1.0.0; world plugin {}",
+        )],
+        "test:configured/plugin@1.0.0",
+    ))
+    .unwrap()
+}
+
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+#[test]
+fn configure_wasi_refuses_a_component_without_a_wasi_link() {
+    let app = App::builder().build().unwrap();
+    block_on(app.load("configured", empty_component())).unwrap();
+
+    let error = app
+        .configure_wasi("configured", WasiSettings::new())
+        .unwrap_err();
+
+    assert_eq!(
+        error,
+        LookupError::ProviderNotRegistered {
+            provider: WASI_PROVIDER_NAME,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "WASI settings require the WASI provider to be linked"
+    );
+}
+
+#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
+#[test]
+fn configure_wasi_accepts_a_loaded_component_with_a_wasi_link() {
+    let app = App::builder().build().unwrap();
+    block_on(
+        app.load("configured", empty_component())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
+
+    app.configure_wasi("configured", WasiSettings::new())
+        .unwrap();
+}
+
 #[cfg(not(any(
     all(feature = "wasmtime", not(target_family = "wasm")),
     all(feature = "jco", target_family = "wasm", target_os = "unknown")
@@ -155,45 +151,6 @@ fn build_uses_the_browser_default_engine() {
 #[test]
 fn build_uses_the_native_default_engine() {
     App::builder().build().unwrap();
-}
-
-#[test]
-fn duplicate_provider_error_names_both_registration_sites() {
-    let first = journal_bindings::notes::provider(UnusedHost);
-    let first_line = line!() + 1;
-    let builder = App::builder().engine(FakeEngine).provide(first);
-    let second = journal_bindings::notes::provider(UnusedHost);
-    let second_line = line!() + 1;
-    let error = builder.provide(second).build().err().unwrap();
-    let text = error.to_string();
-
-    assert!(text.contains(NOTES));
-    assert!(text.contains(&format!("{}:{first_line}", file!())));
-    assert!(text.contains(&format!("{}:{second_line}", file!())));
-}
-
-#[cfg(all(feature = "wasi", feature = "wasmtime", not(target_family = "wasm")))]
-#[test]
-fn wasi_provider_conflicts_with_an_app_provider() {
-    let duplicate = App::builder()
-        .provide(wasm_junction::wasi::provider())
-        .provide(wasm_junction::wasi::provider())
-        .build()
-        .err()
-        .unwrap();
-    assert!(duplicate.to_string().contains("wasi:cli/environment"));
-
-    let first = wasm_junction::wasi::provider();
-    let first_line = line!() + 1;
-    let builder = App::builder().provide(first);
-    let second = provided("wasi:cli/environment@0.2.12", ConflictingProvider);
-    let second_line = line!() + 1;
-    let error = builder.provide(second).build().err().unwrap();
-    let text = error.to_string();
-
-    assert!(text.contains("wasi:cli/environment@0.2.12"));
-    assert!(text.contains(&format!("{}:{first_line}", file!())));
-    assert!(text.contains(&format!("{}:{second_line}", file!())));
 }
 
 #[cfg(all(

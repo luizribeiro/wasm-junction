@@ -32,18 +32,19 @@ pub trait Provider: HostBound {
     }
 }
 
-/// An opaque host or built-in provider ready for app registration.
+/// An opaque host or built-in provider ready for component linking.
 ///
 /// Generated interface bindings create these values with
 /// `<interface>::provider(host)`. Built-in providers, such as `wasi::provider()`,
-/// expose their own constructors. Pass the result to [`crate::AppBuilder::provide`].
+/// expose their own constructors. Pass the result to [`crate::Load::link`],
+/// [`crate::Reload::link`], or [`crate::Loaded::relink`].
 /// Clones share the same host value and its resource tables.
 #[derive(Clone)]
 pub struct Provided {
     kind: ProvidedKind,
 }
 
-/// Constructs the opaque registration produced by generated bindings.
+/// Constructs the opaque link value produced by generated bindings.
 #[doc(hidden)]
 #[must_use]
 pub fn provided(interface: &'static str, provider: impl Provider + 'static) -> Provided {
@@ -95,11 +96,6 @@ impl Provided {
             #[cfg(feature = "wasi")]
             ProvidedKind::Engine(name) => engine.provider_interfaces(name).ok_or(name),
         }
-    }
-
-    #[cfg(feature = "wasi")]
-    pub(crate) const fn is_engine(&self) -> bool {
-        matches!(&self.kind, ProvidedKind::Engine(_))
     }
 }
 

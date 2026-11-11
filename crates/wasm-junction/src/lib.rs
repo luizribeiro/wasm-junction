@@ -5,6 +5,18 @@
 //! ```
 //! use wasm_junction as _;
 //! ```
+//!
+//! ```compile_fail,E0599
+//! wasm_junction::App::builder().provide(());
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let _ = wasm_junction::BuildError::DuplicateProvider;
+//! ```
+//!
+//! ```compile_fail,E0599
+//! let _ = wasm_junction::BuildError::UnsupportedEngineProvider;
+//! ```
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

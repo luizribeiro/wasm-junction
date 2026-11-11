@@ -78,14 +78,7 @@ impl App {
         if !force {
             let handles = lock_or_recover(&self.0.handle_counts);
             let prospective = prospective_components(&components);
-            let dependents = breaking_dependents(
-                &self.0.providers,
-                &components,
-                &prospective,
-                &handles,
-                name,
-                &[],
-            );
+            let dependents = breaking_dependents(&components, &prospective, &handles, name, &[]);
             if !dependents.is_empty() {
                 return Err(LifecycleError::InUse {
                     component: name.to_owned(),
@@ -206,6 +199,13 @@ impl App {
         self.reload_pending(vec![pending], force).await
     }
 
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "reloaded generations use Arc so in-flight calls can retain them on every engine"
+        )
+    )]
     async fn reload_pending(
         &self,
         pending: Vec<PendingReload>,
@@ -296,7 +296,6 @@ impl App {
         if !force {
             for replacement in pending {
                 let dependents = breaking_dependents(
-                    &self.0.providers,
                     components,
                     &prospective,
                     &handles,
@@ -315,7 +314,7 @@ impl App {
             .iter()
             .map(|replacement| replacement.name.clone())
             .collect();
-        let problems = self.resolve_prospective(&prospective, &required);
+        let problems = Self::resolve_prospective(&prospective, &required);
         if !problems.missing.is_empty() {
             return Err(LifecycleError::MissingImports(problems.missing));
         }
@@ -386,7 +385,6 @@ fn pending_reload(name: String, component: Component) -> Result<PendingReload, L
 }
 
 fn breaking_dependents(
-    providers: &HashMap<&'static str, Arc<dyn crate::provider::Provider>>,
     components: &std::collections::BTreeMap<String, LoadedComponent>,
     consumers: &std::collections::BTreeMap<String, ProspectiveComponent>,
     handles: &HashMap<(String, &'static str), usize>,
@@ -428,8 +426,7 @@ fn breaking_dependents(
             {
                 continue;
             }
-            let candidates =
-                resolution_candidates_excluding(providers, components, interface, Some(consumer));
+            let candidates = resolution_candidates_excluding(components, interface, Some(consumer));
             if candidates == [Candidate::Component(name.to_owned())]
                 && !exports
                     .iter()
