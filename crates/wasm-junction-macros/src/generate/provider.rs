@@ -28,10 +28,10 @@ impl Generator<'_> {
             .map(|function| self.provider_arm(interface, function))
             .collect::<syn::Result<Vec<_>>>()?;
         let fields = resources.iter().map(
-            |(_, field, associated)| quote!(#field: ::wasm_junction::ResourceTable<T::#associated>),
+            |(_, field, associated)| quote!(#field: ::wasm_junction::__private::ResourceTable<T::#associated>),
         );
         let tables = resources.iter().map(|(name, field, _)| {
-            quote!(#field: ::wasm_junction::ResourceTable::new(INTERFACE, #name))
+            quote!(#field: ::wasm_junction::__private::ResourceTable::new(INTERFACE, #name))
         });
         let test_provider = test_provider(&resources);
         let drops = resources
@@ -501,7 +501,7 @@ fn test_provider<N: quote::ToTokens>(
     (!resources.is_empty()).then(|| {
         let tables = resources.iter().map(|(name, field, _)| {
             quote!(
-                #field: ::wasm_junction::ResourceTable::__new_with_next_id(
+                #field: ::wasm_junction::__private::ResourceTable::__new_with_next_id(
                     INTERFACE,
                     #name,
                     __wasm_junction_next_resource_id,

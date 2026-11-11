@@ -19,7 +19,7 @@ impl Generator<'_> {
             #[doc = concat!("A typed handle for a component's `", #interface, "` export.")]
             #[derive(Clone, Debug)]
             pub struct #handle {
-                handle: ::wasm_junction::Handle,
+                handle: ::wasm_junction::__private::Handle,
             }
 
             impl #handle {
@@ -49,7 +49,7 @@ impl Generator<'_> {
                     component: ::std::sync::Arc<str>,
                 ) -> Self {
                     Self {
-                        handle: ::wasm_junction::Handle::new(app, component, INTERFACE),
+                        handle: ::wasm_junction::__private::Handle::new(app, component, INTERFACE),
                     }
                 }
             }

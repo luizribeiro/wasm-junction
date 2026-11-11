@@ -15,6 +15,16 @@ mod component;
 mod context;
 mod middleware;
 mod provider;
+
+/// Implementation details used by bindings generated with [`bindgen!`].
+///
+/// This module is not part of the public API and may change in any release.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::app::Handle;
+    pub use wasm_junction_core::ResourceTable;
+}
+
 #[cfg(feature = "wasi")]
 pub mod wasi;
 
