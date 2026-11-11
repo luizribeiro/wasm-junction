@@ -4,8 +4,8 @@
 )]
 use super::*;
 use codec::{
-    FromHttpVal, HttpResource, ToHttpVal, gate_http, gate_http_drop, gate_http_result,
-    gate_http_unit,
+    HttpResource, gate_http, gate_http_drop, gate_http_result, gate_http_unit, into_http_val,
+    try_from_http_val,
 };
 use wasmtime::component::{Linker, Resource};
 use wasmtime_wasi::{p2::DynInputStream, p2::DynOutputStream, p2::DynPollable, p2::IoError};

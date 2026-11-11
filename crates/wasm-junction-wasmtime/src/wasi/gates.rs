@@ -23,36 +23,6 @@ use super::trampoline::RealConcurrent;
 use super::trampoline::{self, Real};
 use crate::engine::StoreData;
 
-#[cfg(feature = "wasi-http")]
-trait ToVal {
-    fn to_val(self) -> Val;
-}
-
-#[cfg(feature = "wasi-http")]
-impl<T> ToVal for T
-where
-    WasiVal: From<T>,
-{
-    fn to_val(self) -> Val {
-        WasiVal::from(self).0
-    }
-}
-
-#[cfg(feature = "wasi-http")]
-trait FromVal: Sized {
-    fn from_val(value: Val) -> Result<Self, CallError>;
-}
-
-#[cfg(feature = "wasi-http")]
-impl<T> FromVal for T
-where
-    T: TryFrom<WasiVal, Error = CallError>,
-{
-    fn from_val(value: Val) -> Result<Self, CallError> {
-        Self::try_from(WasiVal(value))
-    }
-}
-
 struct WasiVal(Val);
 
 fn into_val<T>(value: T) -> Val

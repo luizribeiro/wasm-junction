@@ -1,6 +1,4 @@
-use super::context::{
-    Headers, apply as apply_context, read as request_context, value as context_value,
-};
+use super::context::{apply as apply_context, read as request_context, value as context_value};
 #[allow(
     clippy::wildcard_imports,
     reason = "the outgoing gate shares the parent HTTP gate machinery"
@@ -27,13 +25,13 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     request_context(store.data_mut(), &request)?;
                 let args = scope_values(
                     vec![
-                        request.to_http_val(),
-                        method.to_http_val(),
-                        scheme.to_http_val(),
-                        authority.to_http_val(),
-                        path.to_http_val(),
-                        headers.to_http_val(),
-                        options.to_http_val(),
+                        into_http_val(request),
+                        into_http_val(method),
+                        into_http_val(scheme),
+                        into_http_val(authority),
+                        into_http_val(path),
+                        into_http_val(headers),
+                        into_http_val(options),
                     ],
                     invocation,
                 );
@@ -46,8 +44,8 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             return Err(shape("outgoing-request"));
                         };
                         codec::validate_owned::<HostOutgoingRequest>(resource, store.data_mut())?;
-                        let request = Resource::from_http_val(request)?;
-                        let options = Option::<Resource<RequestOptions>>::from_http_val(options)?;
+                        let request = try_from_http_val(request)?;
+                        let options: Option<Resource<RequestOptions>> = try_from_http_val(options)?;
                         let current = store
                             .data()
                             .context
@@ -65,11 +63,11 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             )?;
                         }
                         let context = (
-                            Method::from_http_val(method)?,
-                            Option::from_http_val(scheme)?,
-                            Option::from_http_val(authority)?,
-                            Option::from_http_val(path)?,
-                            Headers::from_http_val(headers)?,
+                            try_from_http_val(method)?,
+                            try_from_http_val(scheme)?,
+                            try_from_http_val(authority)?,
+                            try_from_http_val(path)?,
+                            try_from_http_val(headers)?,
                         );
                         let enabled = store
                             .data()
@@ -92,7 +90,7 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                                 .data_mut()
                                 .set_wasi_handle_context(future.rep(), context_value(context));
                         }
-                        Ok(vec![result.to_http_val()])
+                        Ok(vec![into_http_val(result)])
                     })
                 };
                 let outcome =

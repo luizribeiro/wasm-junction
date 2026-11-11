@@ -71,10 +71,10 @@ pub(super) fn apply(
 
 pub(super) fn value(context: RequestContext) -> Val {
     Val::Tuple(vec![
-        context.0.to_http_val(),
-        context.1.to_http_val(),
-        context.2.to_http_val(),
-        context.3.to_http_val(),
-        context.4.to_http_val(),
+        into_http_val(context.0),
+        into_http_val(context.1),
+        into_http_val(context.2),
+        into_http_val(context.3),
+        into_http_val(context.4),
     ])
 }

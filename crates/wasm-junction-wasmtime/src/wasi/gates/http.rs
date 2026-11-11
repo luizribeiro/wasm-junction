@@ -313,10 +313,10 @@ fn add_request_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
                 let args = vec![
-                    scope(headers.to_val(), invocation),
+                    scope(into_val(headers), invocation),
                     lift_optional_stream_plain(&mut store, contents)?,
                     lift_future_plain(&mut store, trailers)?,
-                    scope(options.to_val(), invocation),
+                    scope(into_val(options), invocation),
                 ];
                 let real: Real = |mut store, args| {
                     Box::pin(async move {
@@ -336,12 +336,12 @@ fn add_request_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             }
                             _ => return Err(shape("option")),
                         }
-                        let headers = Resource::<Fields>::from_val(headers)?;
+                        let headers = try_from_val(headers)?;
                         let contents = lower_optional_stream_plain(&mut store, contents)
                             .map_err(|error| CallError::trap(error.to_string()))?;
                         let trailers = lower_future_plain(&mut store, trailers)
                             .map_err(|error| CallError::trap(error.to_string()))?;
-                        let options = Option::<Resource<RequestOptions>>::from_val(options)?;
+                        let options = try_from_val(options)?;
                         let access = Access::<StoreData, WasiHttp>::new(
                             store.as_context_mut(),
                             WasiHttpView::http,
@@ -355,7 +355,7 @@ fn add_request_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             .invocation_id()
                             .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
                         Ok(vec![Val::Tuple(vec![
-                            scope(request.to_val(), invocation),
+                            scope(into_val(request), invocation),
                             lift_future_plain(&mut store, transferred)
                                 .map_err(|error| CallError::trap(error.to_string()))?,
                         ])])
@@ -371,8 +371,8 @@ fn add_request_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 let [request, transferred] = values.as_slice() else {
                     return Err(wasmtime::Error::new(shape("resource and future")));
                 };
-                let request =
-                    Resource::<Request>::from_val(request.clone()).map_err(wasmtime::Error::new)?;
+                let request = try_from_val::<Resource<Request>>(request.clone())
+                    .map_err(wasmtime::Error::new)?;
                 let transferred: FutureReader<TransferResult> =
                     lower_future_plain(&mut store, transferred.clone())?;
                 Ok(((request, transferred),))
@@ -396,7 +396,7 @@ fn add_request_consume(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
                 let args = vec![
-                    scope(request.to_val(), invocation),
+                    scope(into_val(request), invocation),
                     lift_future_plain(&mut store, transferred)?,
                 ];
                 let real: Real = |mut store, args| {
@@ -407,7 +407,7 @@ fn add_request_consume(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             return Err(shape(REQUEST_NAME));
                         };
                         validate_owned::<Request>(resource, store.data_mut())?;
-                        let request = Resource::<Request>::from_val(request)?;
+                        let request = try_from_val(request)?;
                         let transferred = lower_future_plain(&mut store, transferred)
                             .map_err(|error| CallError::trap(error.to_string()))?;
                         let access = Access::<StoreData, WasiHttp>::new(
@@ -469,7 +469,7 @@ fn add_response_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
                 let args = vec![
-                    scope(headers.to_val(), invocation),
+                    scope(into_val(headers), invocation),
                     lift_optional_stream_plain(&mut store, contents)?,
                     lift_future_plain(&mut store, trailers)?,
                 ];
@@ -481,7 +481,7 @@ fn add_response_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             return Err(shape(FIELDS_NAME));
                         };
                         validate_owned::<Fields>(resource, store.data_mut())?;
-                        let headers = Resource::<Fields>::from_val(headers)?;
+                        let headers = try_from_val(headers)?;
                         let contents = lower_optional_stream_plain(&mut store, contents)
                             .map_err(|error| CallError::trap(error.to_string()))?;
                         let trailers = lower_future_plain(&mut store, trailers)
@@ -499,7 +499,7 @@ fn add_response_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             .invocation_id()
                             .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
                         Ok(vec![Val::Tuple(vec![
-                            scope(response.to_val(), invocation),
+                            scope(into_val(response), invocation),
                             lift_future_plain(&mut store, transferred)
                                 .map_err(|error| CallError::trap(error.to_string()))?,
                         ])])
@@ -515,7 +515,7 @@ fn add_response_new(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 let [response, transferred] = values.as_slice() else {
                     return Err(wasmtime::Error::new(shape("resource and future")));
                 };
-                let response = Resource::<Response>::from_val(response.clone())
+                let response = try_from_val::<Resource<Response>>(response.clone())
                     .map_err(wasmtime::Error::new)?;
                 let transferred: FutureReader<TransferResult> =
                     lower_future_plain(&mut store, transferred.clone())?;
@@ -540,7 +540,7 @@ fn add_response_consume(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> 
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
                 let args = vec![
-                    scope(response.to_val(), invocation),
+                    scope(into_val(response), invocation),
                     lift_future_plain(&mut store, transferred)?,
                 ];
                 let real: Real = |mut store, args| {
@@ -551,7 +551,7 @@ fn add_response_consume(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> 
                             return Err(shape(RESPONSE_NAME));
                         };
                         validate_owned::<Response>(resource, store.data_mut())?;
-                        let response = Resource::<Response>::from_val(response)?;
+                        let response = try_from_val(response)?;
                         let transferred = lower_future_plain(&mut store, transferred)
                             .map_err(|error| CallError::trap(error.to_string()))?;
                         let access = Access::<StoreData, WasiHttp>::new(
@@ -615,12 +615,12 @@ fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     })?;
                 let args = scope_values(
                     vec![
-                        request.to_val(),
-                        method.to_val(),
-                        scheme.to_val(),
-                        authority.to_val(),
-                        path.to_val(),
-                        headers.to_val(),
+                        into_val(request),
+                        into_val(method),
+                        into_val(scheme),
+                        into_val(authority),
+                        into_val(path),
+                        into_val(headers),
                     ],
                     invocation,
                 );
@@ -629,12 +629,12 @@ fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         let [request, method, scheme, authority, path, headers] =
                             <[Val; 6]>::try_from(args).map_err(|_| shape("send context"))?;
                         validate_owned_arg::<Request>(&request, accessor)?;
-                        let request = Resource::<Request>::from_val(request)?;
-                        let method = Method::from_val(method)?;
-                        let scheme = Option::<Scheme>::from_val(scheme)?;
-                        let authority = Option::<String>::from_val(authority)?;
-                        let path = Option::<String>::from_val(path)?;
-                        let headers = Headers::from_val(headers)?;
+                        let request = try_from_val(request)?;
+                        let method = try_from_val(method)?;
+                        let scheme = try_from_val(scheme)?;
+                        let authority = try_from_val(authority)?;
+                        let path = try_from_val(path)?;
+                        let headers = try_from_val(headers)?;
                         let enabled = accessor.with(|mut access| {
                             access
                                 .get()
@@ -700,22 +700,22 @@ mod tests {
     #[test]
     fn http_variants_round_trip() {
         assert!(matches!(
-            Method::from_val(Method::Patch.to_val()),
+            try_from_val(into_val(Method::Patch)),
             Ok(Method::Patch)
         ));
         assert!(matches!(
-            Scheme::from_val(Scheme::Https.to_val()),
+            try_from_val(into_val(Scheme::Https)),
             Ok(Scheme::Https)
         ));
         assert!(matches!(
-            HeaderError::from_val(HeaderError::Forbidden.to_val()),
+            try_from_val(into_val(HeaderError::Forbidden)),
             Ok(HeaderError::Forbidden)
         ));
     }
 
     #[test]
     fn http_error_codes_have_wit_case_names() {
-        let Val::Variant { case, value: None } = ErrorCode::HttpRequestDenied.to_val() else {
+        let Val::Variant { case, value: None } = into_val(ErrorCode::HttpRequestDenied) else {
             panic!("HTTP request denial changed shape");
         };
         assert_eq!(case, "HTTP-request-denied");
@@ -723,7 +723,7 @@ mod tests {
             rcode: Some("refused".to_owned()),
             info_code: Some(5),
         });
-        let ErrorCode::DnsError(decoded) = ErrorCode::from_val(error.to_val()).unwrap() else {
+        let ErrorCode::DnsError(decoded) = try_from_val(into_val(error)).unwrap() else {
             panic!("DNS error changed case");
         };
         assert_eq!(decoded.rcode.as_deref(), Some("refused"));
@@ -733,7 +733,7 @@ mod tests {
             field_size: Some(99),
         }));
         assert!(matches!(
-            ErrorCode::from_val(header.to_val()).unwrap(),
+            try_from_val(into_val(header)).unwrap(),
             ErrorCode::HttpRequestHeaderSize(Some(FieldSizePayload {
                 field_size: Some(99),
                 ..
@@ -741,7 +741,7 @@ mod tests {
         ));
         let body = ErrorCode::HttpResponseBodySize(Some(4_096));
         assert!(matches!(
-            ErrorCode::from_val(body.to_val()).unwrap(),
+            try_from_val(into_val(body)).unwrap(),
             ErrorCode::HttpResponseBodySize(Some(4_096))
         ));
     }

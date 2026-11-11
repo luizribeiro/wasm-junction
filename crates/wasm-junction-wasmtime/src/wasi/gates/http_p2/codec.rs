@@ -1,4 +1,4 @@
-use super::super::{FromVal, ToVal, shape};
+use super::super::{into_val, shape, try_from_val};
 use wasm_junction_core::{
     CallError, CallErrorKind, Resource as JunctionResource, ResourceOwnership, Val, Vals,
 };
@@ -12,24 +12,36 @@ pub(super) trait HttpResource: 'static {
     const NAME: &'static str;
 }
 
-pub(super) trait ToHttpVal {
-    fn to_http_val(self) -> Val;
+pub(super) struct HttpVal(Val);
+
+pub(super) fn into_http_val<T>(value: T) -> Val
+where
+    HttpVal: From<T>,
+{
+    HttpVal::from(value).0
 }
 
-pub(super) trait FromHttpVal: Sized {
-    fn from_http_val(value: Val) -> Result<Self, CallError>;
+pub(super) fn try_from_http_val<T>(value: Val) -> Result<T, CallError>
+where
+    T: TryFrom<HttpVal, Error = CallError>,
+{
+    T::try_from(HttpVal(value))
 }
 
 macro_rules! through_core_codec {
     ($($ty:ty),+ $(,)?) => {
         $(
-            impl ToHttpVal for $ty {
-                fn to_http_val(self) -> Val { self.to_val() }
+            impl From<$ty> for HttpVal {
+                fn from(value: $ty) -> Self {
+                    Self(into_val(value))
+                }
             }
 
-            impl FromHttpVal for $ty {
-                fn from_http_val(value: Val) -> Result<Self, CallError> {
-                    Self::from_val(value)
+            impl TryFrom<HttpVal> for $ty {
+                type Error = CallError;
+
+                fn try_from(value: HttpVal) -> Result<Self, Self::Error> {
+                    try_from_val(value.0)
                 }
             }
         )+
@@ -53,57 +65,78 @@ through_core_codec!(
     HeaderError,
 );
 
-impl<T: ToHttpVal> ToHttpVal for Option<T> {
-    fn to_http_val(self) -> Val {
-        Val::Option(self.map(|value| Box::new(value.to_http_val())))
+impl<T> From<Option<T>> for HttpVal
+where
+    HttpVal: From<T>,
+{
+    fn from(value: Option<T>) -> Self {
+        Self(Val::Option(
+            value.map(|value| Box::new(into_http_val(value))),
+        ))
     }
 }
 
-impl<T: FromHttpVal> FromHttpVal for Option<T> {
-    fn from_http_val(value: Val) -> Result<Self, CallError> {
-        let Val::Option(value) = value else {
+impl<T> TryFrom<HttpVal> for Option<T>
+where
+    T: TryFrom<HttpVal, Error = CallError>,
+{
+    type Error = CallError;
+
+    fn try_from(value: HttpVal) -> Result<Self, Self::Error> {
+        let Val::Option(value) = value.0 else {
             return Err(shape("option"));
         };
-        value.map(|value| T::from_http_val(*value)).transpose()
+        value.map(|value| try_from_http_val(*value)).transpose()
     }
 }
 
-impl<T: ToHttpVal, E: ToHttpVal> ToHttpVal for Result<T, E> {
-    fn to_http_val(self) -> Val {
-        Val::Result(match self {
-            Ok(value) => Ok(Some(Box::new(value.to_http_val()))),
-            Err(error) => Err(Some(Box::new(error.to_http_val()))),
-        })
+impl<T, E> From<Result<T, E>> for HttpVal
+where
+    HttpVal: From<T> + From<E>,
+{
+    fn from(result: Result<T, E>) -> Self {
+        Self(Val::Result(match result {
+            Ok(value) => Ok(Some(Box::new(into_http_val(value)))),
+            Err(error) => Err(Some(Box::new(into_http_val(error)))),
+        }))
     }
 }
 
-impl<T: FromHttpVal, E: FromHttpVal> FromHttpVal for Result<T, E> {
-    fn from_http_val(value: Val) -> Result<Self, CallError> {
-        let Val::Result(result) = value else {
+impl<T, E> TryFrom<HttpVal> for Result<T, E>
+where
+    T: TryFrom<HttpVal, Error = CallError>,
+    E: TryFrom<HttpVal, Error = CallError>,
+{
+    type Error = CallError;
+
+    fn try_from(value: HttpVal) -> Result<Self, Self::Error> {
+        let Val::Result(result) = value.0 else {
             return Err(shape("result"));
         };
         match result {
-            Ok(Some(value)) => T::from_http_val(*value).map(Ok),
-            Err(Some(value)) => E::from_http_val(*value).map(Err),
+            Ok(Some(value)) => try_from_http_val(*value).map(Ok),
+            Err(Some(value)) => try_from_http_val(*value).map(Err),
             _ => Err(shape("result payload")),
         }
     }
 }
 
-impl<T: HttpResource> ToHttpVal for Resource<T> {
-    fn to_http_val(self) -> Val {
-        let resource = if self.owned() {
-            JunctionResource::owned(T::INTERFACE, T::NAME, self.rep())
+impl<T: HttpResource> From<Resource<T>> for HttpVal {
+    fn from(value: Resource<T>) -> Self {
+        let resource = if value.owned() {
+            JunctionResource::owned(T::INTERFACE, T::NAME, value.rep())
         } else {
-            JunctionResource::borrowed(T::INTERFACE, T::NAME, self.rep())
+            JunctionResource::borrowed(T::INTERFACE, T::NAME, value.rep())
         };
-        Val::Resource(resource)
+        Self(Val::Resource(resource))
     }
 }
 
-impl<T: HttpResource> FromHttpVal for Resource<T> {
-    fn from_http_val(value: Val) -> Result<Self, CallError> {
-        let Val::Resource(resource) = value else {
+impl<T: HttpResource> TryFrom<HttpVal> for Resource<T> {
+    type Error = CallError;
+
+    fn try_from(value: HttpVal) -> Result<Self, Self::Error> {
+        let Val::Resource(resource) = value.0 else {
             return Err(shape(T::NAME));
         };
         if resource.interface() != T::INTERFACE || resource.name() != T::NAME {
@@ -163,10 +196,13 @@ pub(super) fn validate_owned<T: HttpResource>(
     Ok(())
 }
 
-pub(super) fn finish_http<T: FromHttpVal>(outcome: Result<Vals, CallError>) -> wasmtime::Result<T> {
+pub(super) fn finish_http<T>(outcome: Result<Vals, CallError>) -> wasmtime::Result<T>
+where
+    T: TryFrom<HttpVal, Error = CallError>,
+{
     let values = outcome.map_err(wasmtime::Error::new)?;
     let [value] = <[Val; 1]>::try_from(values).map_err(|_| shape("one result"))?;
-    T::from_http_val(value).map_err(wasmtime::Error::new)
+    try_from_http_val(value).map_err(wasmtime::Error::new)
 }
 
 pub(super) fn convert_header<T>(
@@ -199,10 +235,14 @@ pub(super) fn convert_plain<T, E>(
     result.map_err(|error| CallError::trap(error.to_string()))
 }
 
-pub(super) fn finish_result<T: FromHttpVal, E: FromHttpVal>(
+pub(super) fn finish_result<T, E>(
     outcome: Result<Vals, CallError>,
     denied: E,
-) -> wasmtime::Result<Result<T, E>> {
+) -> wasmtime::Result<Result<T, E>>
+where
+    T: TryFrom<HttpVal, Error = CallError>,
+    E: TryFrom<HttpVal, Error = CallError>,
+{
     match outcome {
         Err(error) if error.kind() == CallErrorKind::Refused => Ok(Err(denied)),
         other => finish_http(other),
@@ -227,20 +267,23 @@ macro_rules! gate_http {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![$($arg.to_http_val()),*], invocation);
+                let mut args = scope_values(
+                    vec![$(codec::into_http_val($arg)),*],
+                    invocation,
+                );
                 add_handle_contexts(&mut args, store.data());
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_http_val(
+                    $(let $arg = codec::try_from_http_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let value = $method(&mut views::$view(store.data_mut()) $(, $arg)*)
                         .map_err(|error| CallError::trap(error.to_string()))?;
                     let invocation = store.data().context.invocation_id()
                         .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
-                    Ok(scope_values(vec![value.to_http_val()], invocation))
+                    Ok(scope_values(vec![codec::into_http_val(value)], invocation))
                 });
                 let outcome = trampoline::gate(&mut store, TYPES, $name, args, real).await;
                 Ok((codec::finish_http::<$ok>(outcome)?,))
@@ -259,12 +302,15 @@ macro_rules! gate_http_unit {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![$($arg.to_http_val()),*], invocation);
+                let mut args = scope_values(
+                    vec![$(codec::into_http_val($arg)),*],
+                    invocation,
+                );
                 add_handle_contexts(&mut args, store.data());
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_http_val(
+                    $(let $arg = codec::try_from_http_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     $method(&mut views::http(store.data_mut()) $(, $arg)*)
@@ -304,19 +350,22 @@ macro_rules! gate_http_result {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![$($arg.to_http_val()),*], invocation);
+                let mut args = scope_values(
+                    vec![$(codec::into_http_val($arg)),*],
+                    invocation,
+                );
                 add_handle_contexts(&mut args, store.data());
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
                     let mut args = args.into_iter();
-                    $(let $arg = <$ty>::from_http_val(
+                    $(let $arg = codec::try_from_http_val::<$ty>(
                         args.next().ok_or_else(|| shape("another argument"))?
                     )?;)*
                     let result = $convert($method(&mut views::$view(store.data_mut()) $(, $arg)*))?;
                     let invocation = store.data().context.invocation_id()
                         .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
-                    Ok(scope_values(vec![result.to_http_val()], invocation))
+                    Ok(scope_values(vec![codec::into_http_val(result)], invocation))
                 });
                 let outcome = trampoline::gate(&mut store, TYPES, $name, args, real).await;
                 Ok((codec::finish_result::<$ok, $error>(outcome, $denied)?,))

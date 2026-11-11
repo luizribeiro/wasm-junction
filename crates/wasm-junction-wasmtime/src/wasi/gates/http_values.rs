@@ -1,4 +1,4 @@
-use super::{FromVal, ToVal, WasiVal, shape};
+use super::{WasiVal, into_val, shape, try_from_val};
 use wasm_junction_core::{CallError, Val};
 use wasmtime_wasi_http::p2::bindings::http::types::{
     DnsErrorPayload as P2DnsErrorPayload, ErrorCode as P2ErrorCode,
@@ -30,10 +30,13 @@ fn record(fields: impl IntoIterator<Item = (&'static str, Val)>) -> Val {
     )
 }
 
-fn payload<T: FromVal>(value: Option<Box<Val>>, expected: &str) -> Result<T, CallError> {
+fn payload<T>(value: Option<Box<Val>>, expected: &str) -> Result<T, CallError>
+where
+    T: TryFrom<WasiVal, Error = CallError>,
+{
     value
         .ok_or_else(|| shape(expected))
-        .and_then(|value| T::from_val(*value))
+        .and_then(|value| try_from_val(*value))
 }
 
 fn fields<const N: usize>(value: Val, expected: &str) -> Result<[Val; N], CallError> {
@@ -66,7 +69,7 @@ macro_rules! error_enum {
                 type Value = $ty;
                 Self(match value {
                     $(Value::$variant => variant($case, None),)+
-                    Value::Other(value) => variant("other", Some(value.to_val())),
+                    Value::Other(value) => variant("other", Some(into_val(value))),
                 })
             }
         }
@@ -80,7 +83,7 @@ macro_rules! error_enum {
                 };
                 match (case.as_str(), value) {
                     $(($case, None) => Ok(Self::$variant),)+
-                    ("other", Some(value)) => <$other>::from_val(*value).map(Self::Other),
+                    ("other", Some(value)) => try_from_val::<$other>(*value).map(Self::Other),
                     _ => Err(shape(concat!($expected, " case"))),
                 }
             }
@@ -99,8 +102,8 @@ macro_rules! error_code {
                     ErrorCode::DnsError(value) => (
                         "DNS-error",
                         Some(record([
-                            ("rcode", value.rcode.to_val()),
-                            ("info-code", value.info_code.to_val()),
+                            ("rcode", into_val(value.rcode)),
+                            ("info-code", into_val(value.info_code)),
                         ])),
                     ),
                     ErrorCode::DestinationNotFound => ("destination-not-found", None),
@@ -118,76 +121,76 @@ macro_rules! error_code {
                     ErrorCode::TlsAlertReceived(value) => (
                         "TLS-alert-received",
                         Some(record([
-                            ("alert-id", value.alert_id.to_val()),
-                            ("alert-message", value.alert_message.to_val()),
+                            ("alert-id", into_val(value.alert_id)),
+                            ("alert-message", into_val(value.alert_message)),
                         ])),
                     ),
                     ErrorCode::HttpRequestDenied => ("HTTP-request-denied", None),
                     ErrorCode::HttpRequestLengthRequired => ("HTTP-request-length-required", None),
                     ErrorCode::HttpRequestBodySize(value) => {
-                        ("HTTP-request-body-size", Some(value.to_val()))
+                        ("HTTP-request-body-size", Some(into_val(value)))
                     }
                     ErrorCode::HttpRequestMethodInvalid => ("HTTP-request-method-invalid", None),
                     ErrorCode::HttpRequestUriInvalid => ("HTTP-request-URI-invalid", None),
                     ErrorCode::HttpRequestUriTooLong => ("HTTP-request-URI-too-long", None),
                     ErrorCode::HttpRequestHeaderSectionSize(value) => {
-                        ("HTTP-request-header-section-size", Some(value.to_val()))
+                        ("HTTP-request-header-section-size", Some(into_val(value)))
                     }
                     ErrorCode::HttpRequestHeaderSize(value) => (
                         "HTTP-request-header-size",
                         Some(Val::Option(value.map(|value| {
                             Box::new(record([
-                                ("field-name", value.field_name.to_val()),
-                                ("field-size", value.field_size.to_val()),
+                                ("field-name", into_val(value.field_name)),
+                                ("field-size", into_val(value.field_size)),
                             ]))
                         }))),
                     ),
                     ErrorCode::HttpRequestTrailerSectionSize(value) => {
-                        ("HTTP-request-trailer-section-size", Some(value.to_val()))
+                        ("HTTP-request-trailer-section-size", Some(into_val(value)))
                     }
                     ErrorCode::HttpRequestTrailerSize(value) => (
                         "HTTP-request-trailer-size",
                         Some(record([
-                            ("field-name", value.field_name.to_val()),
-                            ("field-size", value.field_size.to_val()),
+                            ("field-name", into_val(value.field_name)),
+                            ("field-size", into_val(value.field_size)),
                         ])),
                     ),
                     ErrorCode::HttpResponseIncomplete => ("HTTP-response-incomplete", None),
                     ErrorCode::HttpResponseHeaderSectionSize(value) => {
-                        ("HTTP-response-header-section-size", Some(value.to_val()))
+                        ("HTTP-response-header-section-size", Some(into_val(value)))
                     }
                     ErrorCode::HttpResponseHeaderSize(value) => (
                         "HTTP-response-header-size",
                         Some(record([
-                            ("field-name", value.field_name.to_val()),
-                            ("field-size", value.field_size.to_val()),
+                            ("field-name", into_val(value.field_name)),
+                            ("field-size", into_val(value.field_size)),
                         ])),
                     ),
                     ErrorCode::HttpResponseBodySize(value) => {
-                        ("HTTP-response-body-size", Some(value.to_val()))
+                        ("HTTP-response-body-size", Some(into_val(value)))
                     }
                     ErrorCode::HttpResponseTrailerSectionSize(value) => {
-                        ("HTTP-response-trailer-section-size", Some(value.to_val()))
+                        ("HTTP-response-trailer-section-size", Some(into_val(value)))
                     }
                     ErrorCode::HttpResponseTrailerSize(value) => (
                         "HTTP-response-trailer-size",
                         Some(record([
-                            ("field-name", value.field_name.to_val()),
-                            ("field-size", value.field_size.to_val()),
+                            ("field-name", into_val(value.field_name)),
+                            ("field-size", into_val(value.field_size)),
                         ])),
                     ),
                     ErrorCode::HttpResponseTransferCoding(value) => {
-                        ("HTTP-response-transfer-coding", Some(value.to_val()))
+                        ("HTTP-response-transfer-coding", Some(into_val(value)))
                     }
                     ErrorCode::HttpResponseContentCoding(value) => {
-                        ("HTTP-response-content-coding", Some(value.to_val()))
+                        ("HTTP-response-content-coding", Some(into_val(value)))
                     }
                     ErrorCode::HttpResponseTimeout => ("HTTP-response-timeout", None),
                     ErrorCode::HttpUpgradeFailed => ("HTTP-upgrade-failed", None),
                     ErrorCode::HttpProtocolError => ("HTTP-protocol-error", None),
                     ErrorCode::LoopDetected => ("loop-detected", None),
                     ErrorCode::ConfigurationError => ("configuration-error", None),
-                    ErrorCode::InternalError(value) => ("internal-error", Some(value.to_val())),
+                    ErrorCode::InternalError(value) => ("internal-error", Some(into_val(value))),
                 };
                 Self(variant(case, value))
             }
@@ -207,8 +210,8 @@ macro_rules! error_code {
                         let [rcode, info] =
                             fields(*value.ok_or_else(|| shape("DNS-error"))?, "DNS-error")?;
                         Ok(Self::DnsError($dns {
-                            rcode: Option::from_val(rcode)?,
-                            info_code: Option::from_val(info)?,
+                            rcode: try_from_val(rcode)?,
+                            info_code: try_from_val(info)?,
                         }))
                     }
                     "destination-not-found" => without_payload(value, Self::DestinationNotFound),
@@ -239,8 +242,8 @@ macro_rules! error_code {
                         let [id, message] =
                             fields(*value.ok_or_else(|| shape("TLS alert"))?, "TLS alert")?;
                         Ok(Self::TlsAlertReceived($tls {
-                            alert_id: Option::from_val(id)?,
-                            alert_message: Option::from_val(message)?,
+                            alert_id: try_from_val(id)?,
+                            alert_message: try_from_val(message)?,
                         }))
                     }
                     "HTTP-request-denied" => without_payload(value, Self::HttpRequestDenied),
@@ -270,8 +273,8 @@ macro_rules! error_code {
                                 .map(|value| -> Result<$field_size, CallError> {
                                     let [name, size] = fields(*value, "field-size-payload")?;
                                     Ok($field_size {
-                                        field_name: Option::from_val(name)?,
-                                        field_size: Option::from_val(size)?,
+                                        field_name: try_from_val(name)?,
+                                        field_size: try_from_val(size)?,
                                     })
                                 })
                                 .transpose()?,
@@ -285,8 +288,8 @@ macro_rules! error_code {
                             "field-size-payload",
                         )?;
                         Ok(Self::HttpRequestTrailerSize($field_size {
-                            field_name: Option::from_val(name)?,
-                            field_size: Option::from_val(size)?,
+                            field_name: try_from_val(name)?,
+                            field_size: try_from_val(size)?,
                         }))
                     }
                     "HTTP-response-incomplete" => {
@@ -300,8 +303,8 @@ macro_rules! error_code {
                             "field-size-payload",
                         )?;
                         Ok(Self::HttpResponseHeaderSize($field_size {
-                            field_name: Option::from_val(name)?,
-                            field_size: Option::from_val(size)?,
+                            field_name: try_from_val(name)?,
+                            field_size: try_from_val(size)?,
                         }))
                     }
                     "HTTP-response-body-size" => {
@@ -315,8 +318,8 @@ macro_rules! error_code {
                             "field-size-payload",
                         )?;
                         Ok(Self::HttpResponseTrailerSize($field_size {
-                            field_name: Option::from_val(name)?,
-                            field_size: Option::from_val(size)?,
+                            field_name: try_from_val(name)?,
+                            field_size: try_from_val(size)?,
                         }))
                     }
                     "HTTP-response-transfer-coding" => {
