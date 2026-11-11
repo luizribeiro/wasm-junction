@@ -16,17 +16,19 @@ const CLOCK: &str = "example:clock/clock@0.1.0";
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn Error>> {
     let app = App::builder()
-        .provide(wasi::provider())
         .middleware(Trace)
         .middleware(FixedClock)
         .build()?;
+    let clock = app
+        .load("clock", Component::from_bytes(COMPONENT)?)
+        .link(wasi::provider())
+        .await?;
     app.configure_wasi(
         "clock",
         WasiSettings::new().env("GREETING", "Hello from WASI"),
     )?;
-    app.load("clock", Component::from_bytes(COMPONENT)?).await?;
 
-    let values = app.call("clock", CLOCK, "run", Vec::new()).await?;
+    let values = clock.call(CLOCK, "run", Vec::new()).await?;
     let [Val::String(output)] = values.as_slice() else {
         return Err("clock guest returned the wrong shape".into());
     };
