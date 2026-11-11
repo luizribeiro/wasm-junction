@@ -14,7 +14,7 @@ struct Reached {
 
 impl Middleware for Reached {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        if call.interface.as_ref() == "example:assistant/notes-tools@0.1.0" {
+        if call.interface() == "example:assistant/notes-tools@0.1.0" {
             self.notes_tools.store(true, Ordering::Relaxed);
         }
         next.run(call).await

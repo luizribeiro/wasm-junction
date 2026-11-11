@@ -16,7 +16,19 @@ fn test_call(
     function: &str,
     args: Vec<Val>,
 ) -> Call {
-    let params = (0..args.len())
+    test_call_with_appended(origin, destination, interface, function, args, 0)
+}
+
+fn test_call_with_appended(
+    origin: Caller,
+    destination: impl Into<Arc<str>>,
+    interface: &str,
+    function: &str,
+    args: Vec<Val>,
+    appended: usize,
+) -> Call {
+    let declared = args.len() - appended;
+    let params = (0..declared)
         .map(|index| (Arc::from(format!("arg-{index}")), ValType::String))
         .collect::<Vec<_>>();
     Call::new(
@@ -59,7 +71,7 @@ fn builds_filesystem_events_with_resolved_paths() {
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(base.join("notes/private")).unwrap();
     fs::write(base.join("notes/private/diary.md"), "private").unwrap();
-    let call = test_call(
+    let call = test_call_with_appended(
         Caller::Component("notes-tools".into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
@@ -72,6 +84,7 @@ fn builds_filesystem_events_with_resolved_paths() {
             Val::Flags(vec!["read".into()]),
             Val::String("/notes".into()),
         ],
+        1,
     );
     let event = Event::from_call(&call, &base).unwrap();
     assert_eq!(event.arguments[2], "private/diary.md");
@@ -1036,7 +1049,7 @@ async fn consent_result(answer: Option<bool>) -> Result<Vec<Val>, wasm_junction:
 }
 
 async fn stub_next(call: Call) -> Result<Vec<Val>, wasm_junction::CallError> {
-    Ok(call.args)
+    Ok(call.args().values().cloned().collect())
 }
 
 fn filesystem_call(caller: &str, path: &str, flags: &[&str]) -> Call {
@@ -1049,12 +1062,21 @@ fn filesystem_event(caller: &str, function: &str, arguments: Vec<Val>) -> Event 
 }
 
 fn filesystem_call_for(caller: &str, function: &str, arguments: Vec<Val>) -> Call {
-    test_call(
+    let appended = if matches!(
+        function,
+        "[method]descriptor.rename-at" | "[method]descriptor.link-at"
+    ) {
+        2
+    } else {
+        1
+    };
+    test_call_with_appended(
         Caller::Component(caller.into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
         function,
         arguments,
+        appended,
     )
 }
 
@@ -1195,7 +1217,7 @@ fn filesystem_call_with_directory(
     open_flags: &[&str],
     descriptor_flags: &[&str],
 ) -> Call {
-    test_call(
+    test_call_with_appended(
         Caller::Component(caller.into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
@@ -1213,6 +1235,7 @@ fn filesystem_call_with_directory(
             ),
             Val::String(directory.into()),
         ],
+        1,
     )
 }
 
@@ -1221,7 +1244,7 @@ fn http_call(caller: &str, host: &str) -> Call {
 }
 
 fn http_call_to(caller: &str, host: &str, path: &str) -> Call {
-    test_call(
+    test_call_with_appended(
         Caller::Component(caller.into()),
         "wasi:http/client@0.3.0",
         "wasi:http/client@0.3.0",
@@ -1240,6 +1263,7 @@ fn http_call_to(caller: &str, host: &str, path: &str) -> Call {
             Val::Option(Some(Box::new(Val::String(path.into())))),
             Val::List(Vec::new()),
         ],
+        5,
     )
 }
 

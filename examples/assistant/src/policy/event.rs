@@ -8,9 +8,19 @@ const FILESYSTEM: &str = "wasi:filesystem/types@0.3.0";
 
 impl Event {
     pub(super) fn from_call(call: &Call, base: &Path) -> Result<Self, String> {
-        let mut arguments = call.args.iter().map(value_text).collect::<Vec<_>>();
-        if call.interface.as_ref() == FILESYSTEM {
-            let paths: &[(usize, usize)] = match call.function.as_ref() {
+        let mut arguments = call
+            .args()
+            .iter()
+            .map(|(_, value)| value_text(value))
+            .collect::<Vec<_>>();
+        let mut appended = call
+            .args()
+            .appended()
+            .iter()
+            .map(value_text)
+            .collect::<Vec<_>>();
+        if call.interface() == FILESYSTEM {
+            let paths: &[(usize, usize)] = match call.function() {
                 "[method]descriptor.open-at"
                 | "[method]descriptor.stat-at"
                 | "[method]descriptor.metadata-hash-at"
@@ -34,22 +44,22 @@ impl Event {
                 )?;
             }
             if matches!(
-                call.function.as_ref(),
+                call.function(),
                 "[method]descriptor.set-size" | "[method]descriptor.set-times"
             ) {
-                let position = from_end(call, 1)?;
-                let guest_path = string_arg(call.args.get(position), "filesystem guest path")?;
-                let argument = arguments
-                    .get_mut(position)
+                let guest_path = string_arg(Some(from_end(call, 1)?), "filesystem guest path")?;
+                let argument = appended
+                    .last_mut()
                     .ok_or_else(|| "filesystem guest path is missing".to_owned())?;
                 *argument = crate::path::resolve(base, guest_path, ".")?;
             }
         }
+        arguments.append(&mut appended);
         Ok(Self {
-            caller: call.caller.to_string(),
-            callee: call.callee.to_string(),
-            interface: call.interface.to_string(),
-            function: call.function.to_string(),
+            caller: call.caller().to_string(),
+            callee: call.callee().to_string(),
+            interface: call.interface().to_owned(),
+            function: call.function().to_owned(),
             arguments,
         })
     }
@@ -65,10 +75,10 @@ impl Event {
     }
 }
 
-fn from_end(call: &Call, offset: usize) -> Result<usize, String> {
-    call.args
-        .len()
-        .checked_sub(offset)
+fn from_end(call: &Call, offset: usize) -> Result<&Val, String> {
+    offset
+        .checked_sub(1)
+        .and_then(|offset| call.args().appended().iter().rev().nth(offset))
         .ok_or_else(|| "filesystem guest path is missing".to_owned())
 }
 
@@ -77,13 +87,16 @@ fn resolve_path(
     call: &Call,
     base: &Path,
     path_position: usize,
-    directory_position: usize,
+    directory: &Val,
 ) -> Result<(), String> {
-    let path = string_arg(call.args.get(path_position), "filesystem path")?;
-    let directory = string_arg(
-        call.args.get(directory_position),
-        "filesystem guest directory",
+    let path = string_arg(
+        call.args()
+            .iter()
+            .nth(path_position)
+            .map(|(_, value)| value),
+        "filesystem path",
     )?;
+    let directory = string_arg(Some(directory), "filesystem guest directory")?;
     let argument = arguments
         .get_mut(path_position)
         .ok_or_else(|| "filesystem path is missing".to_owned())?;
