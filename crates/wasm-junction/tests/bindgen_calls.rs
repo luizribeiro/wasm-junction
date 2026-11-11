@@ -214,7 +214,11 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
     .unwrap();
 
     let invoke = |name| {
-        support::block_on(component.call(SUMMARIES, "summarize", notes::Read { name }.into_vals()))
+        support::block_on(component.call(
+            SUMMARIES,
+            "summarize",
+            notes::call::Read { name }.into_vals(),
+        ))
     };
     let note = notes::call::Read::decode_output(&invoke("daily".into()).unwrap())
         .unwrap()
@@ -235,7 +239,7 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
         component.call(
             SUMMARIES,
             "search",
-            notes::Search {
+            notes::call::Search {
                 query: "provider-trap".into(),
                 limit: 1,
             }

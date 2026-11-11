@@ -104,7 +104,7 @@ fn generated_names_do_not_clash_with_the_host_surface() {
     assert_eq!(provider, "call");
     assert_eq!(super_::Host::super_(&Names, &context).unwrap(), "super");
 
-    let call = super_::Call {
+    let call = super_::call::Call {
         call: "call".into(),
         args: "args".into(),
         value: "value".into(),

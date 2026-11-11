@@ -213,7 +213,7 @@ fn host_resources_use_associated_values_and_arc_forwarding() {
 #[test]
 fn typed_surfaces_keep_resource_ids() {
     let resource = Resource::__owned(resources::INTERFACE, "session", 7);
-    let call = resources::Consume {
+    let call = resources::call::Consume {
         value: resource.clone(),
     };
     assert_eq!(call.into_vals(), [Val::Resource(resource.clone())]);

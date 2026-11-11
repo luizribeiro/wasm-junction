@@ -152,7 +152,7 @@ fn generated_handles_and_hosts_convert_record_streams() {
 fn typed_call_views_keep_opaque_stream_handles() {
     let stream = StreamHandle::from(OutputStream::from_bytes(b"opaque"));
     let id = stream.id();
-    let values = guest::Top { value: stream }.into_vals();
+    let values = guest::call::Top { value: stream }.into_vals();
     let decoded = guest::call::Top::from_vals(&values).unwrap();
     assert_eq!(decoded.value.id(), id);
 }

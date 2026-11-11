@@ -11,7 +11,7 @@ wasm_junction::bindgen!({ path: "tests/fixtures/bytes/wit" });
 #[test]
 fn byte_lists_use_the_canonical_bytes_value() {
     let bytes = vec![0, 127, 255];
-    let values = codec::Echo {
+    let values = codec::call::Echo {
         value: bytes.clone(),
     }
     .into_vals();
