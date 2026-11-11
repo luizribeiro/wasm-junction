@@ -98,13 +98,17 @@ fn writer() -> Component {
     .unwrap()
 }
 
-struct Translator(wasm_junction::Handle);
+struct Translator(wasm_junction::__private::Handle);
 
 impl InterfaceHandle for Translator {
     const INTERFACE: &'static str = "example:translate/translator@0.1.0";
 
     fn from_app(app: App, component: Arc<str>) -> Self {
-        Self(wasm_junction::Handle::new(app, component, Self::INTERFACE))
+        Self(wasm_junction::__private::Handle::new(
+            app,
+            component,
+            Self::INTERFACE,
+        ))
     }
 }
 

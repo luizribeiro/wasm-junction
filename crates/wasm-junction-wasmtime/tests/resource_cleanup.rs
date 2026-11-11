@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
+use wasm_junction::__private::{Handle, ResourceTable};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, Handle, Provided,
-    Provider, Resource, ResourceTable, TrapCode, Val, Vals,
+    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, Provided, Provider,
+    Resource, TrapCode, Val, Vals,
 };
 use wasm_junction_conformance::{RESOURCE_CLIENT, RESOURCE_HOST, resource_component};
 use wasm_junction_wasmtime::WasmtimeEngine;

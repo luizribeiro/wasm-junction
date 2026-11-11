@@ -2,9 +2,9 @@ use std::future::poll_fn;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
+use wasm_junction::__private::Handle;
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, Handle, InterfaceHandle, Provided, Provider, Val,
-    Vals,
+    App, BoxFuture, Call, CallContext, CallError, InterfaceHandle, Provided, Provider, Val, Vals,
 };
 
 use crate::RELOAD_GATE;

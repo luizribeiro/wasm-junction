@@ -70,13 +70,17 @@ impl Middleware for InvocationEvents {
 }
 
 #[derive(Clone)]
-struct Target(wasm_junction::Handle);
+struct Target(wasm_junction::__private::Handle);
 
 impl InterfaceHandle for Target {
     const INTERFACE: &'static str = SETTINGS_TARGET;
 
     fn from_app(app: App, component: Arc<str>) -> Self {
-        Self(wasm_junction::Handle::new(app, component, Self::INTERFACE))
+        Self(wasm_junction::__private::Handle::new(
+            app,
+            component,
+            Self::INTERFACE,
+        ))
     }
 }
 

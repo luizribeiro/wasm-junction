@@ -7,9 +7,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
+use wasm_junction::__private::{Handle, ResourceTable};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, Handle, Provided,
-    Provider, Resource, ResourceTable, TrapCode, Val, Vals,
+    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, Provided, Provider,
+    Resource, TrapCode, Val, Vals,
 };
 use wasm_junction_conformance::{RESOURCE_CLIENT, RESOURCE_HOST, resource_component};
 use wasm_junction_jco::JcoEngine;
