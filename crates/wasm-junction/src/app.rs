@@ -568,7 +568,7 @@ impl App {
     ) -> Result<Vals, CallError> {
         self.check_call_depth(&context)?;
         let context = context.with_invocation_id(self.next_invocation_id()?);
-        let (compiled, component_name, signature) = {
+        let (imports, signature) = {
             let components = self.lock_components();
             let loaded = components
                 .get(component)
@@ -608,12 +608,9 @@ impl App {
                     "function `{resolved}.{function}` changed signature after reload"
                 )));
             }
-            (
-                loaded.generation.compiled.clone(),
-                loaded.name.clone(),
-                signature,
-            )
+            (GenerationImports::new(self, loaded), signature)
         };
+        let component_name = imports.component.clone();
         let context = context.with_wasi(Self::wasi_for(self, &component_name));
         let call = call_for_invocation(
             &context,
@@ -622,13 +619,10 @@ impl App {
         let invocation = context.invocation_id();
         self.dispatch(
             Arc::new(ComponentTarget {
-                imports: Arc::new(GenerationImports {
-                    app: self.clone(),
-                    compiled: compiled.clone(),
-                }),
-                compiled,
+                compiled: imports.compiled.clone(),
+                imports: Arc::new(imports),
                 context,
-                component: component_name.clone(),
+                component: component_name,
                 component_boundary: false,
                 received_signature: ReceivedSignature::default(),
             }),
@@ -647,16 +641,15 @@ impl App {
     )]
     async fn call_import(
         &self,
-        caller_compiled: &dyn CompiledComponent,
+        caller: &GenerationImports,
         context: InvocationContext,
-        caller: Arc<str>,
         interface: Arc<str>,
         function: Arc<str>,
         args: Vals,
     ) -> Result<Vals, CallError> {
         let context = self.ensure_invocation_id(context)?;
         let (destination, signature, target, invocation): (_, _, Arc<dyn CallTarget>, _) =
-            match self.resolve_call_import(&caller, &interface, &function, caller_compiled)? {
+            match self.resolve_call_import(caller, &interface, &function)? {
                 (
                     ResolvedImport::Host {
                         provider,
@@ -680,13 +673,13 @@ impl App {
                 ),
                 (
                     ResolvedImport::Component {
-                        name,
+                        callee,
                         interface,
-                        compiled,
                         generation_changed,
                     },
                     expected,
                 ) => {
+                    let name = callee.component.clone();
                     let expected =
                         expected.ok_or_else(|| missing_signature(&interface, &function))?;
                     let context = context
@@ -695,7 +688,8 @@ impl App {
                         .with_invocation_id(self.next_invocation_id()?);
                     self.check_call_depth(&context)?;
                     let invocation = context.invocation_id();
-                    let provided = compiled
+                    let provided = callee
+                        .compiled
                         .export_signature(&interface, &function)
                         .ok_or_else(|| linked_function_unavailable(&name, &interface, &function))?;
                     if generation_changed
@@ -709,11 +703,8 @@ impl App {
                         name.clone(),
                         provided,
                         Arc::new(ComponentTarget {
-                            compiled: compiled.clone(),
-                            imports: Arc::new(GenerationImports {
-                                app: self.clone(),
-                                compiled,
-                            }),
+                            compiled: callee.compiled.clone(),
+                            imports: Arc::new(callee),
                             context,
                             component: name,
                             component_boundary: true,
@@ -725,7 +716,12 @@ impl App {
             };
         let call = call_for_invocation(
             &context,
-            Call::new(Caller::Component(caller), destination, signature, args),
+            Call::new(
+                Caller::Component(caller.component.clone()),
+                destination,
+                signature,
+                args,
+            ),
         );
         self.dispatch(target, call, invocation).await
     }
@@ -769,20 +765,32 @@ impl App {
         .await
     }
 
-    fn drop_host_resource(&self, cx: &CallContext, resource: Resource) -> Result<(), CallError> {
-        let caller = match cx.caller() {
-            Caller::Component(caller) => caller.as_ref(),
-            Caller::Host => "host",
-        };
-        let provider = match self.resolve_import(caller, resource.interface()) {
-            Ok(ResolvedImport::Host { provider, .. }) => provider,
-            Ok(ResolvedImport::Component { name, .. }) => {
-                return Err(CallError::unavailable(format!(
-                    "component `{name}` cannot own host resource interface `{}`",
-                    resource.interface()
-                )));
+    fn drop_host_resource(
+        &self,
+        cx: &CallContext,
+        caller: &GenerationImports,
+        resource: Resource,
+    ) -> Result<(), CallError> {
+        let provider = {
+            let components = self.lock_components();
+            match linked_provider(&components, caller, resource.interface()) {
+                Ok((_, LinkedProvider::Host { provider, .. })) => provider.clone(),
+                Ok((_, LinkedProvider::Component(target))) => {
+                    return Err(CallError::unavailable(format!(
+                        "component `{}` cannot own host resource interface `{}`",
+                        target.name,
+                        resource.interface()
+                    )));
+                }
+                #[cfg(feature = "wasi")]
+                Ok((_, LinkedProvider::Engine { .. })) => {
+                    return Err(resolution_call_error(
+                        resource.interface(),
+                        ResolveError::Missing,
+                    ));
+                }
+                Err(error) => return Err(resolution_call_error(resource.interface(), error)),
             }
-            Err(error) => return Err(resolution_call_error(resource.interface(), error)),
         };
         self.emit_resource_drop(
             cx.invocation_id()
@@ -990,24 +998,14 @@ impl App {
         }
     }
 
-    fn resolve_import(
-        &self,
-        caller: &str,
-        requested: &str,
-    ) -> Result<ResolvedImport, ResolveError> {
-        let components = self.lock_components();
-        Self::resolve_import_from(&components, caller, requested)
-    }
-
     fn resolve_call_import(
         &self,
-        caller: &str,
+        caller: &GenerationImports,
         requested: &str,
         function: &str,
-        caller_compiled: &dyn CompiledComponent,
     ) -> Result<(ResolvedImport, Option<Arc<Signature>>), CallError> {
         let components = self.lock_components();
-        let expected = caller_compiled.import_signature(requested, function);
+        let expected = caller.compiled.import_signature(requested, function);
         let resolved = Self::resolve_import_from(&components, caller, requested)
             .map_err(|error| resolution_call_error(requested, error))?;
         Ok((resolved, expected))
@@ -1015,15 +1013,10 @@ impl App {
 
     fn resolve_import_from(
         components: &BTreeMap<String, LoadedComponent>,
-        caller: &str,
+        caller: &GenerationImports,
         requested: &str,
     ) -> Result<ResolvedImport, ResolveError> {
-        let Some((linked_interface, provider)) = components
-            .get(caller)
-            .and_then(|component| component.links.serves(requested))
-        else {
-            return Err(ResolveError::Missing);
-        };
+        let (linked_interface, provider) = linked_provider(components, caller, requested)?;
         match provider {
             LinkedProvider::Host {
                 provider,
@@ -1038,14 +1031,13 @@ impl App {
                     .filter(|component| Arc::ptr_eq(&component.identity, &target.identity))
                     .ok_or_else(|| ResolveError::ComponentUnloaded(target.name.to_string()))?;
                 Ok(ResolvedImport::Component {
-                    name: component.name.clone(),
                     interface: component.export_name(linked_interface).ok_or_else(|| {
                         ResolveError::MissingLinkedExport {
                             component: target.name.to_string(),
                             interface: linked_interface.to_owned(),
                         }
                     })?,
-                    compiled: component.generation.compiled.clone(),
+                    callee: GenerationImports::new(&caller.app, component),
                     generation_changed: !Arc::ptr_eq(
                         &component.generation.validation_identity,
                         &target.validated_generation,
@@ -1095,15 +1087,28 @@ enum ResolveError {
     ComponentUnloaded(String),
 }
 
+fn linked_provider<'a>(
+    components: &'a BTreeMap<String, LoadedComponent>,
+    caller: &GenerationImports,
+    requested: &str,
+) -> Result<(&'a str, &'a LinkedProvider), ResolveError> {
+    components
+        .get(caller.component.as_ref())
+        .filter(|component| Arc::ptr_eq(&component.identity, &caller.identity))
+        .ok_or_else(|| ResolveError::ComponentUnloaded(caller.component.to_string()))?
+        .links
+        .serves(requested)
+        .ok_or(ResolveError::Missing)
+}
+
 enum ResolvedImport {
     Host {
         provider: Arc<dyn Provider>,
         signatures: Arc<[Arc<Signature>]>,
     },
     Component {
-        name: Arc<str>,
+        callee: GenerationImports,
         interface: Arc<str>,
-        compiled: Arc<dyn CompiledComponent>,
         generation_changed: bool,
     },
 }
@@ -1158,21 +1163,34 @@ fn linked_function_unavailable(component: &str, interface: &str, function: &str)
 
 struct GenerationImports {
     app: App,
+    component: Arc<str>,
+    identity: Arc<()>,
     compiled: Arc<dyn CompiledComponent>,
+}
+
+impl GenerationImports {
+    fn new(app: &App, component: &LoadedComponent) -> Self {
+        Self {
+            app: app.clone(),
+            component: component.name.clone(),
+            identity: component.identity.clone(),
+            compiled: component.generation.compiled.clone(),
+        }
+    }
 }
 
 impl ImportDispatcher for GenerationImports {
     fn call(
         &self,
         context: InvocationContext,
-        caller: Arc<str>,
+        _caller: Arc<str>,
         interface: Arc<str>,
         function: Arc<str>,
         args: Vals,
     ) -> BoxFuture<'_, Result<Vals, CallError>> {
         Box::pin(
             self.app
-                .call_import(&*self.compiled, context, caller, interface, function, args),
+                .call_import(self, context, interface, function, args),
         )
     }
 
@@ -1183,13 +1201,13 @@ impl ImportDispatcher for GenerationImports {
     fn drop_resource(
         &self,
         context: InvocationContext,
-        caller: Arc<str>,
+        _caller: Arc<str>,
         resource: Resource,
     ) -> BoxFuture<'_, Result<(), CallError>> {
         Box::pin(async move {
             let context = self.app.ensure_invocation_id(context)?;
-            let context = CallContext::new(Caller::Component(caller), context);
-            self.app.drop_host_resource(&context, resource)
+            let context = CallContext::new(Caller::Component(self.component.clone()), context);
+            self.app.drop_host_resource(&context, self, resource)
         })
     }
 
@@ -1738,10 +1756,7 @@ impl Loaded {
     pub(crate) fn import_dispatcher(&self) -> Result<Arc<dyn ImportDispatcher>, LookupError> {
         let components = self.app.lock_components();
         let component = self.current(&components)?;
-        Ok(Arc::new(GenerationImports {
-            app: self.app.clone(),
-            compiled: component.generation.compiled.clone(),
-        }))
+        Ok(Arc::new(GenerationImports::new(&self.app, component)))
     }
 
     /// Calls an exported function without generated bindings.
@@ -3043,7 +3058,9 @@ mod tests {
             ),
         ]);
 
-        let Ok(resolved) = App::resolve_import_from(&components, "consumer", INTERFACE) else {
+        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let consumer = GenerationImports::new(&app, &components["consumer"]);
+        let Ok(resolved) = App::resolve_import_from(&components, &consumer, INTERFACE) else {
             panic!("component link did not resolve");
         };
         assert!(matches!(
@@ -3060,7 +3077,7 @@ mod tests {
             exports: vec![Arc::from(INTERFACE)],
             compiled,
         });
-        let Ok(resolved) = App::resolve_import_from(&components, "consumer", INTERFACE) else {
+        let Ok(resolved) = App::resolve_import_from(&components, &consumer, INTERFACE) else {
             panic!("component link did not resolve");
         };
         assert!(matches!(
@@ -3272,10 +3289,7 @@ mod tests {
                 },
             },
         );
-        let imports = GenerationImports {
-            app,
-            compiled: Arc::new(StreamGeneration),
-        };
+        let imports = GenerationImports::new(&app, &lock_or_recover(&app.0.components)["guest"]);
         let values = ready(imports.call_engine(EngineCall::new(
             InvocationContext::default(),
             Arc::from("guest"),
@@ -3365,10 +3379,10 @@ mod tests {
         let app = App::builder().engine(ExplicitEngine).build().unwrap();
         let target = ComponentTarget {
             compiled: Arc::new(StreamGeneration),
-            imports: Arc::new(GenerationImports {
-                app,
-                compiled: Arc::new(StreamGeneration),
-            }),
+            imports: Arc::new(GenerationImports::new(
+                &app,
+                &stream_component("destination", Arc::new(())),
+            )),
             context: InvocationContext::default(),
             component: Arc::from("destination"),
             component_boundary: true,
