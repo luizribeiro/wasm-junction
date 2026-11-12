@@ -12,10 +12,11 @@ use wasm_junction::{
 
 use crate::host::summary;
 use crate::{
-    EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,
-    EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, FixtureHost, RELOAD_GREETER,
-    RELOAD_WRITER, RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost,
-    ResourceHost, RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, component,
+    ConsentGate, EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,
+    EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, FixtureHost, KEY_STORE,
+    KEY_SUMMARIES, KeyStore, OpenGate, RELOAD_GREETER, RELOAD_WRITER, RESOURCE_CLIENT,
+    RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedHost,
+    STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, component, relink_summariser_component,
     reload_breaking_component, reload_v1_component, reload_v2_component, reload_writer_component,
     resource_component, resource_forger_component, stream_component, summarizer,
     translator_component, writer, writer_component,
@@ -731,6 +732,119 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
         )));
     }
     Ok(())
+}
+
+/// Runs live provider relinks across guest and middleware suspension points.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] when a relink changes an in-flight hop, misses a later hop, or fails
+/// to revoke the provider.
+pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let guest_gate = ConsentGate::new("example:keys/gate@0.1.0", "wait");
+    let sign_gate = ConsentGate::new(KEY_STORE, "sign");
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(guest_gate.clone())
+        .middleware(sign_gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let key_1 = KeyStore::new("key-1");
+    let key_2 = KeyStore::new("key-2");
+    let summariser = app
+        .load(
+            "summariser",
+            Component::from_bytes(relink_summariser_component()).map_err(FixtureError::source)?,
+        )
+        .link(OpenGate.provided())
+        .link(key_1.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+
+    guest_gate.park_next().map_err(FixtureError::source)?;
+    let first = summariser.call(KEY_SUMMARIES, "summarize", vec![Val::from("note")]);
+    let mut first = std::pin::pin!(first);
+    expect_pending(first.as_mut(), "guest gate").await?;
+    guest_gate.wait_until_entered().await;
+    summariser
+        .relink(key_2.clone().provided())
+        .map_err(FixtureError::source)?;
+    guest_gate.release();
+    expect_values(first.await, "key-1:note,key-2:note")?;
+
+    sign_gate.park_next().map_err(FixtureError::source)?;
+    let parked = summariser.call(KEY_SUMMARIES, "summarize", vec![Val::from("note")]);
+    let mut parked = std::pin::pin!(parked);
+    expect_pending(parked.as_mut(), "signing hop").await?;
+    sign_gate.wait_until_entered().await;
+    summariser
+        .relink(key_1.clone().provided())
+        .map_err(FixtureError::source)?;
+    sign_gate.release();
+    expect_values(parked.await, "key-2:note,key-1:note")?;
+
+    let denied = KeyStore::deny_all();
+    guest_gate.park_next().map_err(FixtureError::source)?;
+    let revoked = summariser.call(KEY_SUMMARIES, "summarize", vec![Val::from("note")]);
+    let mut revoked = std::pin::pin!(revoked);
+    expect_pending(revoked.as_mut(), "revocation gate").await?;
+    summariser
+        .relink(denied.clone().provided())
+        .map_err(FixtureError::source)?;
+    guest_gate.release();
+    expect_refused(revoked.await)?;
+    expect_refused(
+        summariser
+            .call(KEY_SUMMARIES, "summarize", vec![Val::from("later")])
+            .await,
+    )?;
+    if denied.calls() != 2 {
+        return Err(FixtureError::new(format!(
+            "revoked provider observed {} calls instead of 2",
+            denied.calls()
+        )));
+    }
+    if !trace
+        .entries()
+        .iter()
+        .any(|entry| entry == "relink summariser [example:keys/store@0.1.0]")
+    {
+        return Err(FixtureError::new("relink trace entry was missing"));
+    }
+    Ok(())
+}
+
+async fn expect_pending<F: Future<Output = Result<Vals, CallError>>>(
+    mut future: std::pin::Pin<&mut F>,
+    point: &str,
+) -> Result<(), FixtureError> {
+    poll_fn(|context| match future.as_mut().poll(context) {
+        Poll::Pending => Poll::Ready(Ok(())),
+        Poll::Ready(result) => Poll::Ready(Err(FixtureError::new(format!(
+            "call completed before {point}: {result:?}"
+        )))),
+    })
+    .await
+}
+
+fn expect_values(result: Result<Vals, CallError>, expected: &str) -> Result<(), FixtureError> {
+    let values = result.map_err(FixtureError::source)?;
+    if values == [Val::from(expected)] {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!("unexpected output: {values:?}")))
+    }
+}
+
+fn expect_refused(result: Result<Vals, CallError>) -> Result<(), FixtureError> {
+    match result {
+        Err(error) if error.kind() == CallErrorKind::Refused => Ok(()),
+        other => Err(FixtureError::new(format!(
+            "revoked signing call was not refused: {other:?}"
+        ))),
+    }
 }
 
 fn reload_component(bytes: &'static [u8]) -> Result<Component, FixtureError> {

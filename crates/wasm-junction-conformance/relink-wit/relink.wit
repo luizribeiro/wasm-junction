@@ -1,0 +1,19 @@
+package example:keys@0.1.0;
+
+interface gate {
+  wait: async func();
+}
+
+interface store {
+  sign: func(value: string) -> string;
+}
+
+interface summaries {
+  summarize: async func(value: string) -> string;
+}
+
+world summariser-component {
+  import gate;
+  import store;
+  export summaries;
+}

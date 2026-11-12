@@ -21,8 +21,8 @@ use wasm_junction_conformance::{
     RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
     TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
     reload_v2_component, resource_component, run, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
-    sample_note, translator_component, trap_component, writer_component,
+    run_host_owned_resource_lending, run_relink, run_reload, run_resource_refusal, run_resources,
+    run_routed, sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -150,6 +150,16 @@ fn real_component_signature_mismatch_is_refused_at_load() {
 #[test]
 fn routed_scenario_matches_the_engine_neutral_trace() {
     block_on(run_routed(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn conformance_relink_scenario_with_trace() {
+    block_on(run_relink(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn revoke_with_deny_all_provider_mid_call() {
+    block_on(run_relink(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

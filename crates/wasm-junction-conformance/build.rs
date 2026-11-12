@@ -13,6 +13,7 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=resource-wit");
     println!("cargo::rerun-if-changed=resource-stream-wit");
     println!("cargo::rerun-if-changed=reload-wit");
+    println!("cargo::rerun-if-changed=relink-wit");
     println!("cargo::rerun-if-changed=stream-wit");
     println!("cargo::rerun-if-changed=value-stream-wit");
     println!("cargo::rerun-if-changed=named-value-stream-wit");
@@ -58,6 +59,7 @@ fn main() -> io::Result<()> {
         "resource-stream.wasm",
     )?;
     for (binary, output) in [
+        ("relink_summariser_guest.wasm", "relink-summariser.wasm"),
         ("reload_v1_guest.wasm", "reload-v1.wasm"),
         ("reload_v2_guest.wasm", "reload-v2.wasm"),
         ("reload_breaking_guest.wasm", "reload-breaking.wasm"),

@@ -32,8 +32,8 @@ use wasm_junction_conformance::{
     TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
     cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
     reload_v2_component, resource_component, resource_stream_component, run_default,
-    run_host_owned_resource_lending, run_reload, run_resource_refusal, run_resources, run_routed,
-    run_streams, sample_note, sample_summary, stream_component, translator_component,
+    run_host_owned_resource_lending, run_relink, run_reload, run_resource_refusal, run_resources,
+    run_routed, run_streams, sample_note, sample_summary, stream_component, translator_component,
     trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
@@ -402,6 +402,16 @@ async fn default_engine_matches_the_engine_neutral_trace() {
 #[wasm_bindgen_test]
 async fn routed_scenario_matches_the_engine_neutral_trace() {
     run_routed(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn conformance_relink_scenario_with_trace() {
+    run_relink(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn revoke_with_deny_all_provider_mid_call() {
+    run_relink(JcoEngine::new()).await.unwrap();
 }
 
 #[wasm_bindgen_test]

@@ -5,6 +5,7 @@
 
 mod consent;
 mod host;
+mod relink;
 mod reload;
 mod resources;
 mod runner;
@@ -29,14 +30,22 @@ mod reload_bindings {
     wasm_junction::bindgen!({ path: "reload-wit", interfaces: ["example:reload/gate@0.1.0"] });
 }
 
+mod relink_bindings {
+    wasm_junction::bindgen!({
+        path: "relink-wit",
+        interfaces: ["example:keys/gate@0.1.0", "example:keys/store@0.1.0"]
+    });
+}
+
 pub use consent::ConsentGate;
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
+pub use relink::{KeyStore, OpenGate};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
 pub use runner::{
     Fixture, FixtureError, ResourceFixture, RoutedFixture, StreamFixture, run, run_default,
-    run_guest_resource_forgery, run_host_owned_resource_lending, run_reload, run_resource_refusal,
-    run_resources, run_routed, run_streams,
+    run_guest_resource_forgery, run_host_owned_resource_lending, run_relink, run_reload,
+    run_resource_refusal, run_resources, run_routed, run_streams,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
@@ -83,6 +92,10 @@ pub const RELOAD_GATE: &str = "example:reload/gate@0.1.0";
 pub const RELOAD_GREETER: &str = "example:reload/greeter@0.1.0";
 /// The reload fixture's routed caller interface.
 pub const RELOAD_WRITER: &str = "example:reload/writer@0.1.0";
+/// The interface imported by the relink fixture.
+pub const KEY_STORE: &str = "example:keys/store@0.1.0";
+/// The interface exported by the relink fixture.
+pub const KEY_SUMMARIES: &str = "example:keys/summaries@0.1.0";
 /// The dispatch fixture's imported host interface.
 pub const DISPATCH_PINGER: &str = "example:dispatch/pinger@0.1.0";
 /// The dispatch fixture's exported loop interface.
@@ -197,6 +210,12 @@ pub fn reload_writer_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/reload-writer.wasm"))
 }
 
+/// Returns the relink fixture's summariser.
+#[must_use]
+pub fn relink_summariser_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/relink-summariser.wasm"))
+}
+
 #[cfg(test)]
 mod tests {
     use wasm_junction::Component;
@@ -239,6 +258,13 @@ mod tests {
         let b = Component::from_bytes(cycle_b_component()).unwrap();
         assert_eq!(b.imports(), [CYCLE_A]);
         assert_eq!(b.exports(), [CYCLE_B]);
+    }
+
+    #[test]
+    fn relink_summariser_imports_the_gate_and_key_store() {
+        let component = Component::from_bytes(relink_summariser_component()).unwrap();
+        assert_eq!(component.imports(), ["example:keys/gate@0.1.0", KEY_STORE]);
+        assert_eq!(component.exports(), [KEY_SUMMARIES]);
     }
 
     #[test]
