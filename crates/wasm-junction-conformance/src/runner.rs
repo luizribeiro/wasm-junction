@@ -17,7 +17,7 @@ use wasm_junction::{
 };
 
 use crate::host::summary;
-use crate::relink::{mismatched_store, store_signature};
+use crate::relink::{RecordingStore, mismatched_store, store_signature};
 use crate::{
     CYCLE_A, CYCLE_B, ConsentGate, EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE,
     EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
@@ -25,10 +25,10 @@ use crate::{
     RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
     RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, WRITER, component,
     cycle_a_component, cycle_a_v2_component, cycle_b_component, relink_summariser_component,
-    reload_breaking_component, reload_shape_component, reload_shape_writer_component,
-    reload_v1_component, reload_v2_component, reload_writer_component, resource_component,
-    resource_forger_component, stream_component, summarizer, translator_component,
-    translator_v2_component, writer, writer_component,
+    relink_summariser_v2_component, reload_breaking_component, reload_shape_component,
+    reload_shape_writer_component, reload_v1_component, reload_v2_component,
+    reload_writer_component, resource_component, resource_forger_component, stream_component,
+    summarizer, translator_component, translator_v2_component, writer, writer_component,
 };
 
 struct CycleStub;
@@ -1733,6 +1733,63 @@ pub async fn run_chain_relink_then_unload(
         return Err(FixtureError::new(format!(
             "unexpected chain relink trace: {:#?}",
             trace.entries()
+        )));
+    }
+    Ok(())
+}
+
+/// Reloads a summariser whose raw-provider import changes signature while an old call is parked.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the parked call imports with the new generation's signature, or the
+/// new generation imports with the old one.
+pub async fn run_pinned_import_signature(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let guest_gate = ConsentGate::new("example:keys/gate@0.1.0", "wait");
+    let app = App::builder()
+        .engine(engine)
+        .middleware(guest_gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let store = RecordingStore::default();
+    let summariser = app
+        .load(
+            "summariser",
+            reload_component(relink_summariser_component())?,
+        )
+        .link(OpenGate.provided())
+        .link(store.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+
+    guest_gate.park_next().map_err(FixtureError::source)?;
+    let pinned = summariser.call(KEY_SUMMARIES, "summarize", vec![Val::from("note")]);
+    let mut pinned = std::pin::pin!(pinned);
+    expect_pending(pinned.as_mut(), "guest gate").await?;
+    guest_gate.wait_until_entered().await;
+    summariser
+        .reload(reload_component(relink_summariser_v2_component())?)
+        .await
+        .map_err(FixtureError::source)?;
+    guest_gate.release();
+    expect_values(pinned.await, "signed:note,signed:note")?;
+    expect_values(
+        summariser
+            .call(
+                "example:keys/summaries@0.1.2",
+                "summarize",
+                vec![Val::from("note")],
+            )
+            .await,
+        "signed:note",
+    )?;
+
+    let parameters = store.parameters();
+    if parameters != ["value", "value", "value,max"] {
+        return Err(FixtureError::new(format!(
+            "signing calls used the wrong signatures: {parameters:?}"
         )));
     }
     Ok(())

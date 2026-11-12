@@ -1,9 +1,11 @@
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-use wasm_junction::__private::{Provider, provided_with_signatures};
-use wasm_junction::{BoxFuture, Call, CallContext, CallError, Provided, Signature, ValType, Vals};
+use wasm_junction::__private::{Provider, provided, provided_with_signatures};
+use wasm_junction::{
+    BoxFuture, Call, CallContext, CallError, Provided, Signature, Val, ValType, Vals,
+};
 
 use crate::relink_bindings::{gate, store};
 
@@ -75,6 +77,43 @@ impl store::Host for KeyStore {
         } else {
             Ok(format!("{}:{value}", self.key))
         }
+    }
+}
+
+/// Raw `store@0.1.2` provider that records the parameter names of each signing call.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct RecordingStore(Arc<Mutex<Vec<String>>>);
+
+impl RecordingStore {
+    pub(crate) fn provided(self) -> Provided {
+        provided("example:keys/store@0.1.2", self)
+    }
+
+    pub(crate) fn parameters(&self) -> Vec<String> {
+        self.lock().clone()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
+        match self.0.lock() {
+            Ok(calls) => calls,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+impl Provider for RecordingStore {
+    fn call<'a>(
+        &'a self,
+        _context: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        let names: Vec<&str> = call.args().iter().map(|(name, _)| name).collect();
+        self.lock().push(names.join(","));
+        let value = match call.args().iter().next() {
+            Some((_, Val::String(value))) => Ok(vec![Val::from(format!("signed:{value}"))]),
+            _ => Err(CallError::trap("signing call had no value")),
+        };
+        Box::pin(std::future::ready(value))
     }
 }
 
