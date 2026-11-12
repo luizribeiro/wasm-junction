@@ -102,24 +102,6 @@ impl<'a> Args<'a> {
             .zip(self.values)
             .map(|((name, _), value)| (name.as_ref(), value))
     }
-
-    /// Iterates read-only over every positional value for compatibility with generic tooling.
-    ///
-    /// This includes the temporary engine-appended policy context returned separately by
-    /// [`Self::appended`]. Prefer [`Self::iter`] for declared parameters.
-    pub fn values(&self) -> std::slice::Iter<'a, Val> {
-        self.values.iter()
-    }
-
-    /// Returns the temporary engine policy context after the declared parameters.
-    ///
-    /// This compatibility accessor will be renamed when gate context gets its final API.
-    #[must_use]
-    pub fn appended(&self) -> &'a [Val] {
-        self.values
-            .get(self.signature.params().len()..)
-            .unwrap_or_default()
-    }
 }
 
 /// Mutable access to a call's arguments by WIT parameter name.
@@ -367,8 +349,8 @@ impl Call {
     ///
     /// # Errors
     ///
-    /// Returns [`TypeError`] without changing the route when the current declared argument prefix
-    /// does not match `signature`.
+    /// Returns [`TypeError`] without changing the route when the current declared arguments do not
+    /// match `signature`.
     pub fn reroute(&mut self, signature: Arc<Signature>) -> Result<(), TypeError> {
         signature.check_args(&self.args)?;
         self.signature = signature;
@@ -460,7 +442,7 @@ impl Call {
         (self.interface() == T::INTERFACE && self.function() == T::FUNCTION)
             .then(|| {
                 self.signature.check_args(&self.args)?;
-                T::from_vals(&self.args[..self.signature.params().len()])
+                T::from_vals(&self.args)
             })
             .transpose()
     }
@@ -474,15 +456,8 @@ impl Call {
         if self.interface() != T::INTERFACE || self.function() != T::FUNCTION {
             return Err(TypeError::new("typed view does not match the call"));
         }
-        let mut declared = view.into_vals();
+        let declared = view.into_vals();
         self.signature.check_args(&declared)?;
-        let parameter_count = self.signature.params().len();
-        let appended = if self.args.len() >= parameter_count {
-            self.args.split_off(parameter_count)
-        } else {
-            Vec::new()
-        };
-        declared.extend(appended);
         self.args = declared;
         Ok(())
     }

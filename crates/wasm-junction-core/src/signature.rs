@@ -92,17 +92,14 @@ impl Signature {
         self.result.as_ref()
     }
 
-    /// Checks the declared argument prefix against this signature.
-    ///
-    /// Values after the declared parameters are ignored because engines temporarily append policy
-    /// context to some WASI calls.
+    /// Checks the declared arguments against this signature.
     ///
     /// # Errors
     ///
-    /// Returns [`TypeError`] when a declared argument is absent or has the wrong type.
+    /// Returns [`TypeError`] when the arity or an argument type does not match.
     #[doc(hidden)]
     pub fn check_args(&self, args: &[Val]) -> Result<(), TypeError> {
-        if args.len() < self.params.len() {
+        if args.len() != self.params.len() {
             return Err(TypeError::new(format!(
                 "{}.{}: expected {} arguments, found {}",
                 self.interface,
@@ -214,7 +211,9 @@ mod tests {
         assert_eq!(signature.check_args(&[Val::from("draft")]), Ok(()));
         assert_eq!(
             signature.check_args(&[Val::from("draft"), Val::from("/data")]),
-            Ok(())
+            Err(TypeError::new(
+                "example:notes/notes@1.0.0.read: expected 1 arguments, found 2"
+            ))
         );
         assert_eq!(signature.check_result(&[Val::from("summary")]), Ok(()));
         assert_eq!(
