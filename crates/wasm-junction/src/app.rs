@@ -733,7 +733,11 @@ impl App {
             reason = "engine import targets use Arc on native and remain single-threaded in browsers"
         )
     )]
-    async fn call_engine_import(&self, call: EngineCall) -> Result<Vals, CallError> {
+    async fn call_engine_import(
+        &self,
+        call: EngineCall,
+        caller_compiled: &dyn CompiledComponent,
+    ) -> Result<Vals, CallError> {
         let (context, caller, interface, function, args, facts, target) = call.into_parts();
         #[cfg(feature = "wasi")]
         let linked = self.engine_link_provides(&caller, &interface);
@@ -745,8 +749,8 @@ impl App {
             )));
         }
         let context = self.ensure_invocation_id(context)?;
-        let signature = self
-            .import_signature(&caller, &interface, &function)
+        let signature = caller_compiled
+            .import_signature(&interface, &function)
             .ok_or_else(|| missing_signature(&interface, &function))?;
         let call = call_for_invocation(
             &context,
@@ -870,19 +874,6 @@ impl App {
         let signature = target.received_signature().unwrap_or(fallback_signature);
         signature.check_result(&values)?;
         Ok(values)
-    }
-
-    fn import_signature(
-        &self,
-        caller: &str,
-        interface: &str,
-        function: &str,
-    ) -> Option<Arc<Signature>> {
-        self.lock_components()
-            .get(caller)?
-            .generation
-            .compiled
-            .import_signature(interface, function)
     }
 
     fn check_call_depth(&self, context: &InvocationContext) -> Result<(), CallError> {
@@ -1195,7 +1186,7 @@ impl ImportDispatcher for GenerationImports {
     }
 
     fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
-        Box::pin(self.app.call_engine_import(call))
+        Box::pin(self.app.call_engine_import(call, &*self.compiled))
     }
 
     fn drop_resource(
@@ -2885,6 +2876,11 @@ mod tests {
             vec![self.0.clone()]
         }
 
+        fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+            (self.0.interface() == interface && self.0.function() == function)
+                .then(|| self.0.clone())
+        }
+
         fn export_signatures(&self) -> Vec<Arc<Signature>> {
             Vec::new()
         }
@@ -3302,6 +3298,70 @@ mod tests {
         .unwrap();
 
         assert_eq!(values, [crate::Val::from("rewritten")]);
+    }
+
+    #[test]
+    #[cfg(feature = "wasi")]
+    fn pinned_engine_call_uses_its_own_import_signature() {
+        const INTERFACE: &str = "system:settings/config@1.0.0";
+        let signature = |params: &[(&str, crate::ValType)]| {
+            Arc::new(Signature::new(
+                INTERFACE,
+                "read",
+                false,
+                params
+                    .iter()
+                    .map(|(name, ty)| (Arc::from(*name), ty.clone())),
+                Some(crate::ValType::String),
+            ))
+        };
+        let old_signature = signature(&[("value", crate::ValType::String)]);
+        let new_signature = signature(&[
+            ("value", crate::ValType::String),
+            ("limit", crate::ValType::U32),
+        ]);
+        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let component = LoadedComponent {
+            name: Arc::from("guest"),
+            identity: Arc::new(()),
+            generation: Arc::new(Generation {
+                validation_identity: Arc::new(()),
+                imports: vec![Arc::from(INTERFACE)],
+                exports: Vec::new(),
+                compiled: Arc::new(SignatureComponent(old_signature)),
+            }),
+            links: LinkTable {
+                entries: HashMap::from([(
+                    INTERFACE.to_owned(),
+                    LinkedProvider::Engine {
+                        provider: "settings",
+                    },
+                )]),
+                wasi: None,
+            },
+        };
+        let pinned = GenerationImports::new(&app, &component);
+        let mut reloaded = component;
+        reloaded.generation = Arc::new(Generation {
+            validation_identity: Arc::new(()),
+            imports: vec![Arc::from(INTERFACE)],
+            exports: Vec::new(),
+            compiled: Arc::new(SignatureComponent(new_signature)),
+        });
+        lock_or_recover(&app.0.components).insert("guest".into(), reloaded);
+
+        let values = ready(pinned.call_engine(EngineCall::new(
+            InvocationContext::default(),
+            Arc::from("guest"),
+            Arc::from(INTERFACE),
+            Arc::from("read"),
+            vec!["pinned".into()],
+            crate::__engine::EngineFacts::none(),
+            Arc::new(EchoTarget),
+        )))
+        .unwrap();
+
+        assert_eq!(values, [crate::Val::from("pinned")]);
     }
 
     #[test]
