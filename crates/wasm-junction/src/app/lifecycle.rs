@@ -169,6 +169,15 @@ impl App {
         }
         let mut components = self.lock_components();
         let links = self.validate_reloads(&pending, &compiled, &components)?;
+        let validated_consumers = pending
+            .iter()
+            .map(|replacement| replacement.name.clone())
+            .collect::<HashSet<_>>();
+        let validated_providers = pending
+            .iter()
+            .filter(|replacement| !replacement.force)
+            .map(|replacement| replacement.name.clone())
+            .collect::<HashSet<_>>();
         let mut events = Vec::with_capacity(pending.len());
         for ((replacement, compiled), links) in pending.into_iter().zip(compiled).zip(links) {
             let loaded = components
@@ -183,6 +192,7 @@ impl App {
                 .map(Arc::from)
                 .collect::<Vec<_>>();
             loaded.generation = Arc::new(Generation {
+                validation_identity: Arc::new(()),
                 imports: replacement.imports.into_iter().map(Arc::from).collect(),
                 exports: new_exports.clone(),
                 compiled,
@@ -193,6 +203,7 @@ impl App {
                 new_exports,
             });
         }
+        refresh_validated_generations(&mut components, &validated_consumers, &validated_providers);
         drop(components);
         for event in events {
             self.emit(&event);
@@ -357,6 +368,44 @@ fn signature_view(
         );
     }
     view
+}
+
+fn refresh_validated_generations(
+    components: &mut BTreeMap<String, LoadedComponent>,
+    validated_consumers: &HashSet<String>,
+    validated_providers: &HashSet<String>,
+) {
+    let generations = components
+        .iter()
+        .map(|(name, component)| {
+            (
+                name.clone(),
+                (
+                    component.identity.clone(),
+                    component.generation.validation_identity.clone(),
+                ),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for (consumer, component) in components {
+        for provider in component.links.entries.values_mut() {
+            let LinkedProvider::Component(link) = provider else {
+                continue;
+            };
+            if !validated_consumers.contains(consumer)
+                && !validated_providers.contains(link.name.as_ref())
+            {
+                continue;
+            }
+            let Some((_identity, generation)) = generations
+                .get(link.name.as_ref())
+                .filter(|(identity, _)| Arc::ptr_eq(identity, &link.identity))
+            else {
+                continue;
+            };
+            link.validated_generation.clone_from(generation);
+        }
+    }
 }
 
 impl SignatureGeneration {

@@ -71,10 +71,12 @@ struct LoadedComponent {
 struct ComponentLink {
     name: Arc<str>,
     identity: Arc<()>,
+    validated_generation: Arc<()>,
 }
 
 #[derive(Clone)]
 struct Generation {
+    validation_identity: Arc<()>,
     imports: Vec<Arc<str>>,
     exports: Vec<Arc<str>>,
     compiled: Arc<dyn CompiledComponent>,
@@ -217,6 +219,7 @@ impl App {
                 name: Arc::from(name),
                 identity,
                 generation: Arc::new(Generation {
+                    validation_identity: Arc::new(()),
                     imports: imports.into_iter().map(Arc::from).collect(),
                     exports: exports.into_iter().map(Arc::from).collect(),
                     compiled,
@@ -295,6 +298,7 @@ impl App {
                     LinkedProvider::Component(ComponentLink {
                         name: component.name.clone(),
                         identity: component.identity.clone(),
+                        validated_generation: component.generation.validation_identity.clone(),
                     }),
                 );
             }
@@ -471,8 +475,11 @@ impl App {
         let invocation = context.invocation_id();
         self.dispatch(
             Arc::new(ComponentTarget {
+                imports: Arc::new(GenerationImports {
+                    app: self.clone(),
+                    compiled: compiled.clone(),
+                }),
                 compiled,
-                imports: Arc::new(self.clone()),
                 context,
                 component: component_name.clone(),
                 component_boundary: false,
@@ -493,6 +500,7 @@ impl App {
     )]
     async fn call_import(
         &self,
+        caller_compiled: &dyn CompiledComponent,
         context: InvocationContext,
         caller: Arc<str>,
         interface: Arc<str>,
@@ -500,20 +508,21 @@ impl App {
         args: Vals,
     ) -> Result<Vals, CallError> {
         let context = self.ensure_invocation_id(context)?;
-        let requested_interface = interface.clone();
         let (destination, signature, target, invocation): (_, _, Arc<dyn CallTarget>, _) =
-            match self.resolve_import(&caller, &interface) {
-                Ok(ResolvedImport::Host {
-                    interface,
-                    provider,
-                    signatures,
-                }) => (
+            match self.resolve_call_import(&caller, &interface, &function, caller_compiled)? {
+                (
+                    ResolvedImport::Host {
+                        provider,
+                        signatures,
+                    },
+                    expected,
+                ) => (
                     HOST.clone(),
                     signatures
                         .iter()
                         .find(|signature| signature.function() == function.as_ref())
                         .cloned()
-                        .or_else(|| self.import_signature(&caller, &requested_interface, &function))
+                        .or(expected)
                         .ok_or_else(|| missing_signature(&interface, &function))?,
                     Arc::new(HostTarget {
                         provider,
@@ -522,28 +531,42 @@ impl App {
                     }),
                     None,
                 ),
-                Ok(ResolvedImport::Component {
-                    name,
-                    interface,
-                    compiled,
-                }) => {
+                (
+                    ResolvedImport::Component {
+                        name,
+                        interface,
+                        compiled,
+                        generation_changed,
+                    },
+                    expected,
+                ) => {
+                    let expected =
+                        expected.ok_or_else(|| missing_signature(&interface, &function))?;
                     let context = context
                         .descend()
                         .with_wasi(Self::wasi_for(self, &name))
                         .with_invocation_id(self.next_invocation_id()?);
                     self.check_call_depth(&context)?;
                     let invocation = context.invocation_id();
+                    let provided = compiled
+                        .export_signature(&interface, &function)
+                        .ok_or_else(|| linked_function_unavailable(&name, &interface, &function))?;
+                    if generation_changed
+                        && expected
+                            .mismatch(&provided, interfaces_compatible)
+                            .is_some()
+                    {
+                        return Err(linked_function_unavailable(&name, &interface, &function));
+                    }
                     (
                         name.clone(),
-                        compiled
-                            .export_signature(&interface, &function)
-                            .or_else(|| {
-                                self.import_signature(&caller, &requested_interface, &function)
-                            })
-                            .ok_or_else(|| missing_signature(&interface, &function))?,
+                        provided,
                         Arc::new(ComponentTarget {
-                            compiled,
-                            imports: Arc::new(self.clone()),
+                            compiled: compiled.clone(),
+                            imports: Arc::new(GenerationImports {
+                                app: self.clone(),
+                                compiled,
+                            }),
                             context,
                             component: name,
                             component_boundary: true,
@@ -552,7 +575,6 @@ impl App {
                         invocation,
                     )
                 }
-                Err(error) => return Err(resolution_call_error(&interface, error)),
             };
         let call = call_for_invocation(
             &context,
@@ -739,6 +761,28 @@ impl App {
         requested: &str,
     ) -> Result<ResolvedImport, ResolveError> {
         let components = self.lock_components();
+        Self::resolve_import_from(&components, caller, requested)
+    }
+
+    fn resolve_call_import(
+        &self,
+        caller: &str,
+        requested: &str,
+        function: &str,
+        caller_compiled: &dyn CompiledComponent,
+    ) -> Result<(ResolvedImport, Option<Arc<Signature>>), CallError> {
+        let components = self.lock_components();
+        let expected = caller_compiled.import_signature(requested, function);
+        let resolved = Self::resolve_import_from(&components, caller, requested)
+            .map_err(|error| resolution_call_error(requested, error))?;
+        Ok((resolved, expected))
+    }
+
+    fn resolve_import_from(
+        components: &BTreeMap<String, LoadedComponent>,
+        caller: &str,
+        requested: &str,
+    ) -> Result<ResolvedImport, ResolveError> {
         let Some((linked_interface, provider)) = components
             .get(caller)
             .and_then(|component| component.links.serves(requested))
@@ -750,7 +794,6 @@ impl App {
                 provider,
                 signatures,
             } => Ok(ResolvedImport::Host {
-                interface: Arc::from(linked_interface),
                 provider: provider.clone(),
                 signatures: signatures.clone(),
             }),
@@ -768,6 +811,10 @@ impl App {
                         }
                     })?,
                     compiled: component.generation.compiled.clone(),
+                    generation_changed: !Arc::ptr_eq(
+                        &component.generation.validation_identity,
+                        &target.validated_generation,
+                    ),
                 })
             }
             #[cfg(feature = "wasi")]
@@ -815,7 +862,6 @@ enum ResolveError {
 
 enum ResolvedImport {
     Host {
-        interface: Arc<str>,
         provider: Arc<dyn Provider>,
         signatures: Arc<[Arc<Signature>]>,
     },
@@ -823,6 +869,7 @@ enum ResolvedImport {
         name: Arc<str>,
         interface: Arc<str>,
         compiled: Arc<dyn CompiledComponent>,
+        generation_changed: bool,
     },
 }
 
@@ -847,6 +894,50 @@ fn missing_signature(interface: &str, function: &str) -> CallError {
     ))
 }
 
+fn linked_function_unavailable(component: &str, interface: &str, function: &str) -> CallError {
+    CallError::unavailable(format!(
+        "linked component `{component}` no longer provides `{interface}.{function}`"
+    ))
+}
+
+struct GenerationImports {
+    app: App,
+    compiled: Arc<dyn CompiledComponent>,
+}
+
+impl ImportDispatcher for GenerationImports {
+    fn call(
+        &self,
+        context: InvocationContext,
+        caller: Arc<str>,
+        interface: Arc<str>,
+        function: Arc<str>,
+        args: Vals,
+    ) -> BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(
+            self.app
+                .call_import(&*self.compiled, context, caller, interface, function, args),
+        )
+    }
+
+    fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(self.app.call_engine_import(call))
+    }
+
+    fn drop_resource(
+        &self,
+        context: InvocationContext,
+        caller: Arc<str>,
+        resource: Resource,
+    ) -> BoxFuture<'_, Result<(), CallError>> {
+        ImportDispatcher::drop_resource(&self.app, context, caller, resource)
+    }
+
+    fn emit(&self, event: EngineEvent) {
+        ImportDispatcher::emit(&self.app, event);
+    }
+}
+
 impl ImportDispatcher for App {
     fn call(
         &self,
@@ -856,7 +947,15 @@ impl ImportDispatcher for App {
         function: Arc<str>,
         args: Vals,
     ) -> BoxFuture<'_, Result<Vals, CallError>> {
-        Box::pin(self.call_import(context, caller, interface, function, args))
+        Box::pin(async move {
+            let compiled = self
+                .lock_components()
+                .get(caller.as_ref())
+                .map(|component| component.generation.compiled.clone())
+                .ok_or_else(|| self.component_unavailable(&caller))?;
+            self.call_import(&*compiled, context, caller, interface, function, args)
+                .await
+        })
     }
 
     fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
@@ -2523,6 +2622,7 @@ mod tests {
                 name: Arc::from("greeter"),
                 identity: Arc::new(()),
                 generation: Arc::new(Generation {
+                    validation_identity: Arc::new(()),
                     imports: Vec::new(),
                     exports: Vec::new(),
                     compiled: Arc::new(StreamGeneration),
@@ -2540,6 +2640,83 @@ mod tests {
         let _components = lock_or_recover(&app.0.components);
 
         assert!(format!("{app:?}").contains("<locked>"));
+    }
+
+    #[test]
+    fn component_links_track_the_validated_provider_generation() {
+        const INTERFACE: &str = "example:greet/api@1.0.0";
+        let provider_identity = Arc::new(());
+        let validated_generation = Arc::new(());
+        let compiled: Arc<dyn CompiledComponent> = Arc::new(StreamGeneration);
+        let mut components = BTreeMap::from([
+            (
+                "consumer".to_owned(),
+                LoadedComponent {
+                    name: Arc::from("consumer"),
+                    identity: Arc::new(()),
+                    generation: Arc::new(Generation {
+                        validation_identity: Arc::new(()),
+                        imports: vec![Arc::from(INTERFACE)],
+                        exports: Vec::new(),
+                        compiled: compiled.clone(),
+                    }),
+                    links: LinkTable {
+                        entries: HashMap::from([(
+                            INTERFACE.to_owned(),
+                            LinkedProvider::Component(ComponentLink {
+                                name: Arc::from("provider"),
+                                identity: provider_identity.clone(),
+                                validated_generation: validated_generation.clone(),
+                            }),
+                        )]),
+                        #[cfg(feature = "wasi")]
+                        wasi: None,
+                    },
+                },
+            ),
+            (
+                "provider".to_owned(),
+                LoadedComponent {
+                    name: Arc::from("provider"),
+                    identity: provider_identity,
+                    generation: Arc::new(Generation {
+                        validation_identity: validated_generation,
+                        imports: Vec::new(),
+                        exports: vec![Arc::from(INTERFACE)],
+                        compiled: compiled.clone(),
+                    }),
+                    links: LinkTable::default(),
+                },
+            ),
+        ]);
+
+        let Ok(resolved) = App::resolve_import_from(&components, "consumer", INTERFACE) else {
+            panic!("component link did not resolve");
+        };
+        assert!(matches!(
+            resolved,
+            ResolvedImport::Component {
+                generation_changed: false,
+                ..
+            }
+        ));
+
+        components.get_mut("provider").unwrap().generation = Arc::new(Generation {
+            validation_identity: Arc::new(()),
+            imports: Vec::new(),
+            exports: vec![Arc::from(INTERFACE)],
+            compiled,
+        });
+        let Ok(resolved) = App::resolve_import_from(&components, "consumer", INTERFACE) else {
+            panic!("component link did not resolve");
+        };
+        assert!(matches!(
+            resolved,
+            ResolvedImport::Component {
+                generation_changed: true,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -2703,6 +2880,7 @@ mod tests {
                 name: Arc::from("guest"),
                 identity: Arc::new(()),
                 generation: Arc::new(Generation {
+                    validation_identity: Arc::new(()),
                     imports: vec![Arc::from(INTERFACE)],
                     exports: Vec::new(),
                     compiled: Arc::new(StreamGeneration),

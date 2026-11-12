@@ -293,6 +293,57 @@ impl CompiledComponent for ImportsWithoutDeclaring {
     }
 }
 
+struct CallCountingEngine(Arc<AtomicUsize>);
+
+impl Engine for CallCountingEngine {
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        let calls = Arc::clone(&self.0);
+        Box::pin(async move {
+            Ok(support::signed_component(
+                &bytes,
+                Arc::new(CallCounter(calls)) as Arc<dyn CompiledComponent>,
+            ))
+        })
+    }
+}
+
+struct CallCounter(Arc<AtomicUsize>);
+
+impl CompiledComponent for CallCounter {
+    crate::empty_export_signatures!();
+
+    fn call(
+        &self,
+        imports: Arc<dyn ImportDispatcher>,
+        context: InvocationContext,
+        component: Arc<str>,
+        interface: Arc<str>,
+        _function: Arc<str>,
+        args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        let calls = Arc::clone(&self.0);
+        Box::pin(async move {
+            if interface.as_ref() == "example:writer/article@1.0.0" {
+                return imports
+                    .call(
+                        context,
+                        component,
+                        Arc::from("example:translate/translator@0.1.0"),
+                        Arc::from("translate"),
+                        args,
+                    )
+                    .await;
+            }
+            calls.fetch_add(1, Ordering::Relaxed);
+            Err(CallError::trap("unexpected provider engine call"))
+        })
+    }
+}
+
 struct UnusedEngineTarget;
 
 impl ImportTarget for UnusedEngineTarget {
@@ -759,7 +810,11 @@ fn relink_with_incompatible_version_is_refused() {
 
 #[test]
 fn component_link_signature_mismatch() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let app = App::builder()
+        .engine(CallCountingEngine(Arc::clone(&calls)))
+        .build()
+        .unwrap();
     let current = block_on(app.load(
         "current",
         wit_component(TRANSLATOR_WIT, "service", "current"),
@@ -802,6 +857,26 @@ fn component_link_signature_mismatch() {
         reload_error,
         LifecycleError::InUse { ref dependents, .. } if dependents == &["writer"]
     ));
+
+    block_on(
+        current
+            .reload(wit_component(
+                TRANSLATOR_MISMATCH_WIT,
+                "service",
+                "replacement",
+            ))
+            .force(),
+    )
+    .unwrap();
+    let call_error = block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("draft")],
+    ))
+    .unwrap_err();
+    assert_eq!(call_error.kind(), CallErrorKind::Unavailable);
+    assert!(call_error.to_string().contains("translate"));
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
 #[test]
