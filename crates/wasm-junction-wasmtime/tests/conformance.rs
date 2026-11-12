@@ -979,6 +979,61 @@ fn relinking_does_not_change_an_in_flight_invocation() {
 
 #[test]
 #[cfg(feature = "wasi")]
+fn unloaded_wasi_caller_rejects_reused_name_settings() {
+    #[derive(Clone)]
+    struct PauseFirstCall {
+        first: Arc<AtomicBool>,
+        barrier: Arc<Barrier>,
+    }
+
+    impl Middleware for PauseFirstCall {
+        async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+            if self.first.swap(false, Ordering::Relaxed) {
+                self.barrier.wait();
+                self.barrier.wait();
+            }
+            next.run(call).await
+        }
+    }
+
+    let pause = PauseFirstCall {
+        first: Arc::new(AtomicBool::new(true)),
+        barrier: Arc::new(Barrier::new(2)),
+    };
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .middleware(pause.clone())
+        .build()
+        .unwrap();
+    let old = block_on(
+        app.load("live", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider().env("GREETING", "alice")),
+    )
+    .unwrap();
+    let calling = old.clone();
+    let call = std::thread::spawn(move || {
+        block_on(calling.call(ENVIRONMENT, "read", vec![Val::from("GREETING")]))
+    });
+    pause.barrier.wait();
+    block_on(old.unload().force()).unwrap();
+    let replacement = block_on(
+        app.load("live", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider().env("GREETING", "bob")),
+    )
+    .unwrap();
+    pause.barrier.wait();
+
+    let error = call.join().unwrap().unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("was unloaded"));
+    assert_eq!(
+        block_on(replacement.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap(),
+        [Val::Option(Some(Box::new(Val::from("bob"))))]
+    );
+}
+
+#[test]
+#[cfg(feature = "wasi")]
 fn wasi_relink_captured_per_hop() {
     let gate = ConsentGate::new(ROUTE_GATE, "wait");
     let app = App::builder()

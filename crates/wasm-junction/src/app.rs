@@ -212,16 +212,6 @@ impl App {
         AppBuilder::default()
     }
 
-    #[cfg(feature = "wasi")]
-    fn engine_link_provides(&self, caller: &str, requested: &str) -> bool {
-        self.lock_components().get(caller).is_some_and(|component| {
-            component
-                .links
-                .serves(requested)
-                .is_some_and(|(_, provider)| matches!(provider, LinkedProvider::Engine { .. }))
-        })
-    }
-
     /// Starts an explicit, per-component load.
     ///
     /// Nothing is linked by default. Add host providers with [`Load::link`] and loaded component
@@ -743,26 +733,25 @@ impl App {
     async fn call_engine_import(
         &self,
         call: EngineCall,
-        caller_compiled: &dyn CompiledComponent,
+        caller: &GenerationImports,
     ) -> Result<Vals, CallError> {
-        let (context, caller, interface, function, args, facts, target) = call.into_parts();
-        #[cfg(feature = "wasi")]
-        let linked = self.engine_link_provides(&caller, &interface);
-        #[cfg(not(feature = "wasi"))]
-        let linked = false;
-        if !linked {
-            return Err(CallError::unavailable(format!(
-                "no provider for `{interface}`"
-            )));
-        }
+        let (context, _caller, interface, function, args, facts, target) = call.into_parts();
+        self.validate_engine_import(caller, &interface)
+            .map_err(|error| resolution_call_error(&interface, error))?;
         let context = self.ensure_invocation_id(context)?;
-        let signature = caller_compiled
+        let signature = caller
+            .compiled
             .import_signature(&interface, &function)
             .ok_or_else(|| missing_signature(&interface, &function))?;
         let call = call_for_invocation(
             &context,
-            Call::new(Caller::Component(caller), HOST.clone(), signature, args)
-                .with_engine_facts(facts),
+            Call::new(
+                Caller::Component(caller.component.clone()),
+                HOST.clone(),
+                signature,
+                args,
+            )
+            .with_engine_facts(facts),
         );
         self.dispatch(
             Arc::new(EngineTarget {
@@ -774,6 +763,19 @@ impl App {
             None,
         )
         .await
+    }
+
+    fn validate_engine_import(
+        &self,
+        caller: &GenerationImports,
+        interface: &str,
+    ) -> Result<(), ResolveError> {
+        let components = self.lock_components();
+        match linked_provider(&components, caller, interface)? {
+            #[cfg(feature = "wasi")]
+            (_, LinkedProvider::Engine { .. }) => Ok(()),
+            _ => Err(ResolveError::Missing),
+        }
     }
 
     fn drop_host_resource(
@@ -1212,7 +1214,7 @@ impl ImportDispatcher for GenerationImports {
     }
 
     fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
-        Box::pin(self.app.call_engine_import(call, &*self.compiled))
+        Box::pin(self.app.call_engine_import(call, self))
     }
 
     fn drop_resource(
