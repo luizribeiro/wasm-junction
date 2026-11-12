@@ -23,6 +23,9 @@ use crate::{
 };
 
 mod lifecycle;
+mod nested;
+
+use nested::{find_leaf, try_for_each_leaf_mut};
 
 static HOST: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("host"));
 static DEFAULT_WASI: LazyLock<Arc<WasiSettings>> =
@@ -1315,65 +1318,35 @@ impl CallTarget for ComponentTarget {
 }
 
 fn pin_streams(values: &mut [Val], compiled: &Arc<dyn CompiledComponent>) -> Result<(), CallError> {
-    for value in values {
-        match value {
-            Val::Stream(stream) => stream.pin_generation(compiled.clone())?,
-            Val::List(values) | Val::Tuple(values) => pin_streams(values, compiled)?,
-            Val::Record(fields) => {
-                for (_, value) in fields {
-                    pin_streams(std::slice::from_mut(value), compiled)?;
-                }
-            }
-            Val::Variant { value, .. } | Val::Option(value) => {
-                if let Some(value) = value {
-                    pin_streams(std::slice::from_mut(value), compiled)?;
-                }
-            }
-            Val::Result(result) => {
-                if let Some(value) = result
-                    .as_mut()
-                    .map_or_else(|error| error.as_deref_mut(), |ok| ok.as_deref_mut())
-                {
-                    pin_streams(std::slice::from_mut(value), compiled)?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
+    try_for_each_leaf_mut(values, &mut |value| match value {
+        Val::Stream(stream) => stream.pin_generation(compiled.clone()),
+        _ => Ok(()),
+    })
 }
 
 fn values_are_plain(values: &[Val]) -> bool {
-    values.iter().all(|value| match value {
-        Val::List(values) | Val::Tuple(values) => values_are_plain(values),
-        Val::Record(fields) => fields
-            .iter()
-            .all(|(_, value)| values_are_plain(std::slice::from_ref(value))),
-        Val::Variant { value, .. } | Val::Option(value) => value
-            .as_deref()
-            .is_none_or(|value| values_are_plain(std::slice::from_ref(value))),
-        Val::Result(result) => result
-            .as_ref()
-            .map_or_else(|error| error.as_deref(), |ok| ok.as_deref())
-            .is_none_or(|value| values_are_plain(std::slice::from_ref(value))),
-        Val::Bool(_)
-        | Val::S8(_)
-        | Val::U8(_)
-        | Val::S16(_)
-        | Val::U16(_)
-        | Val::S32(_)
-        | Val::U32(_)
-        | Val::S64(_)
-        | Val::U64(_)
-        | Val::F32(_)
-        | Val::F64(_)
-        | Val::Char(_)
-        | Val::String(_)
-        | Val::Bytes(_)
-        | Val::Enum(_)
-        | Val::Flags(_) => true,
-        _ => false,
+    find_leaf(values, &|value| {
+        !matches!(
+            value,
+            Val::Bool(_)
+                | Val::S8(_)
+                | Val::U8(_)
+                | Val::S16(_)
+                | Val::U16(_)
+                | Val::S32(_)
+                | Val::U32(_)
+                | Val::S64(_)
+                | Val::U64(_)
+                | Val::F32(_)
+                | Val::F64(_)
+                | Val::Char(_)
+                | Val::String(_)
+                | Val::Bytes(_)
+                | Val::Enum(_)
+                | Val::Flags(_)
+        )
     })
+    .is_none()
 }
 
 fn call_for_invocation(context: &InvocationContext, mut call: Call) -> Call {
