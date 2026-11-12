@@ -333,7 +333,7 @@ impl App {
         targets: &[Loaded],
         components: &BTreeMap<String, LoadedComponent>,
     ) -> Result<LinkTable, LifecycleError> {
-        if components.contains_key(name) {
+        if name == HOST.as_ref() || components.contains_key(name) {
             return Err(LifecycleError::DuplicateName(name.to_owned()));
         }
         let additions = self.linked_components(

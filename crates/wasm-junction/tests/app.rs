@@ -1227,6 +1227,18 @@ fn stale_typed_handle_does_not_bind_or_lease_reused_name() {
 }
 
 #[test]
+fn component_name_host_is_reserved() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let error = block_on(app.load(
+        "host",
+        wit_component(TRANSLATOR_WIT, "service", "translator"),
+    ))
+    .unwrap_err();
+
+    assert_eq!(error, LifecycleError::DuplicateName("host".to_owned()));
+}
+
+#[test]
 fn relink_semver_compatible_replacement() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
