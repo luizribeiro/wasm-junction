@@ -7,6 +7,17 @@ fn main() -> std::io::Result<()> {
         "wasi_test_guest.wasm",
         "wasi-test.wasm",
     )?;
+    println!("cargo::rerun-if-changed=test-fixtures/wasi-reload");
+    wasm_junction_guest_build::build(
+        "test-fixtures/wasi-reload/Cargo.toml",
+        "wasi_reload_environment_guest.wasm",
+        "wasi-reload-environment.wasm",
+    )?;
+    wasm_junction_guest_build::build(
+        "test-fixtures/wasi-reload/Cargo.toml",
+        "wasi_reload_filesystem_guest.wasm",
+        "wasi-reload-filesystem.wasm",
+    )?;
     println!("cargo::rerun-if-changed=test-fixtures/wasi-http-p2");
     wasm_junction_guest_build::build_wasi(
         "test-fixtures/wasi-http-p2/Cargo.toml",

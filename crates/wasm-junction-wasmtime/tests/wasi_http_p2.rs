@@ -18,6 +18,7 @@ use wasm_junction::{
 use wasm_junction_wasmtime::WasmtimeEngine;
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_HTTP_P2_TEST;
+const NON_HTTP_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi-http-p2/probe@0.1.0";
 #[cfg(feature = "wasi-p3")]
 const P3_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_HTTP_TEST;
@@ -67,6 +68,79 @@ fn http_imports_are_missing_without_the_http_provider() {
             "wasi:http/types@0.2.12"
         ]
     );
+}
+
+#[test]
+fn http_grant_across_reload() {
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let loaded = block_on(
+        app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
+
+    block_on(
+        loaded
+            .reload(Component::from_bytes(NON_HTTP_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap();
+    let error = block_on(
+        loaded
+            .reload(Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider()),
+    )
+    .unwrap_err();
+    let LifecycleError::MissingImports(missing) = error else {
+        panic!("expected the removed HTTP grant to stay removed")
+    };
+    assert_eq!(
+        missing,
+        [
+            "wasi:http/outgoing-handler@0.2.12",
+            "wasi:http/types@0.2.12"
+        ]
+    );
+
+    let error = block_on(
+        app.load(
+            "http-only-wasi",
+            Component::from_bytes(NON_HTTP_COMPONENT).unwrap(),
+        )
+        .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap_err();
+    let LifecycleError::MissingImports(missing) = error else {
+        panic!("expected the HTTP link not to supply WASI settings")
+    };
+    assert!(
+        missing
+            .iter()
+            .any(|import| import.starts_with("wasi:cli/environment@"))
+    );
+    assert!(
+        missing
+            .iter()
+            .any(|import| import.starts_with("wasi:filesystem/preopens@"))
+    );
+
+    block_on(
+        loaded
+            .reload(Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
+    let server = HttpServer::start(b"restored");
+    assert_eq!(
+        request(&loaded, server.authority(), "/restored"),
+        [Val::from("200:restored")]
+    );
+    server.finish();
 }
 
 fn request(app: &Loaded, authority: String, path: &str) -> Vals {

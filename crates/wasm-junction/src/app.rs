@@ -2252,17 +2252,10 @@ impl LinkTable {
             .map(|(interface, provider)| (interface.as_str(), provider))
     }
 
-    fn merged(&self, additions: &Self, imports: &[String]) -> Result<Self, LifecycleError> {
+    fn merged(&self, additions: &Self) -> Self {
         let mut merged = self.clone();
-        for (interface, provider) in &additions.entries {
-            register_link(&merged, imports, &[interface.as_str()])?;
-            merged.entries.insert(interface.clone(), provider.clone());
-        }
-        #[cfg(feature = "wasi")]
-        if additions.wasi.is_some() {
-            merged.wasi.clone_from(&additions.wasi);
-        }
-        Ok(merged)
+        merged.replace_with(additions);
+        merged
     }
 
     fn replace_with(&mut self, replacement: &Self) {

@@ -1,0 +1,17 @@
+package test:wasi-reload@0.1.0;
+
+interface probe {
+  read: func() -> string;
+}
+
+world environment-fixture {
+  import wasi:cli/environment@0.2.12;
+  export probe;
+}
+
+world filesystem-fixture {
+  import wasi:cli/environment@0.2.12;
+  import wasi:filesystem/types@0.2.12;
+  import wasi:filesystem/preopens@0.2.12;
+  export probe;
+}

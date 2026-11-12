@@ -612,7 +612,7 @@ fn reload_prunes_stale_component_link_before_merging_a_host_link() {
 }
 
 #[test]
-fn reload_host_link_conflicts_with_a_retained_component_link() {
+fn reload_host_link_replaces_a_retained_component_link() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let notes = block_on(app.load(
         "notes",
@@ -626,19 +626,70 @@ fn reload_host_link_conflicts_with_a_retained_component_link() {
     )
     .unwrap();
 
-    let error = block_on(
+    block_on(
         loaded
             .reload(component("service"))
-            .link(journal_bindings::notes::provider(UnusedHost)),
+            .link(journal_bindings::notes::provider(Notebook::new(
+                "replacement",
+            ))),
     )
-    .unwrap_err();
+    .unwrap();
 
     assert_eq!(
-        error,
-        LifecycleError::LinkConflict {
-            interface: NOTES.to_owned(),
-        }
+        block_on(loaded.get::<Summaries>().unwrap().summarize("today")).unwrap(),
+        [Val::from("replacement:today:1")]
     );
+}
+
+#[test]
+fn reload_refuses_link_to_force_unloaded_target() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let notes = block_on(app.load(
+        "notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
+    ))
+    .unwrap();
+    let loaded = block_on(
+        app.load("service", component("service"))
+            .link(journal_bindings::clock::provider(UnusedHost))
+            .link_component(&notes),
+    )
+    .unwrap();
+
+    block_on(notes.unload().force()).unwrap();
+    let replacement = block_on(app.load(
+        "notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "replacement"),
+    ))
+    .unwrap();
+    assert_eq!(
+        block_on(loaded.reload(component("service"))).unwrap_err(),
+        LifecycleError::MissingImports(vec![NOTES.to_owned()])
+    );
+
+    loaded.relink_component(&replacement).unwrap();
+    block_on(loaded.reload(component("service"))).unwrap();
+}
+
+#[test]
+fn dangling_link_does_not_block_an_unrelated_reload() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let notes = block_on(app.load(
+        "notes",
+        wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
+    ))
+    .unwrap();
+    let _service = block_on(
+        app.load("service", component("service"))
+            .link(journal_bindings::clock::provider(UnusedHost))
+            .link_component(&notes),
+    )
+    .unwrap();
+    let other =
+        block_on(app.load("other", wit_component(TRANSLATOR_WIT, "service", "other"))).unwrap();
+
+    block_on(notes.unload().force()).unwrap();
+    block_on(other.reload(wit_component(TRANSLATOR_WIT, "service", "replacement"))).unwrap();
 }
 
 #[test]

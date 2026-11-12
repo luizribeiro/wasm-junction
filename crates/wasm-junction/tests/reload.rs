@@ -623,6 +623,28 @@ fn reload_builder_links_an_import_added_by_the_replacement() {
 }
 
 #[test]
+fn reload_component_link_replaces_a_retained_link() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(CallLog(calls.clone()))
+        .build()
+        .unwrap();
+    let old = block_on(app.load("old", v0_component())).unwrap();
+    let new = block_on(app.load("new", v0_component())).unwrap();
+    let loaded_writer = block_on(app.load("writer", writer()).link_component(&old)).unwrap();
+
+    block_on(loaded_writer.reload(writer()).link_component(&new)).unwrap();
+    block_on(loaded_writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("draft")],
+    ))
+    .unwrap();
+    assert_eq!(calls.lock().unwrap().last().unwrap().callee(), "new");
+}
+
+#[test]
 fn reload_refuses_unsatisfied_replacement_imports() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let service = block_on(app.load(
@@ -1033,20 +1055,6 @@ fn relink_during_reload_compile_is_kept() {
     let third = block_on(app.load("third", v0_component())).unwrap();
     let loaded_writer = block_on(app.load("writer", writer()).link_component(&first)).unwrap();
     events.lock().unwrap().clear();
-
-    let mut conflicting = Box::pin(
-        loaded_writer
-            .clone()
-            .reload(writer())
-            .link_component(&second)
-            .into_future(),
-    );
-    assert_eq!(
-        poll_once(conflicting.as_mut()),
-        Poll::Ready(Err(LifecycleError::LinkConflict {
-            interface: TRANSLATOR_IMPORT.to_owned(),
-        }))
-    );
 
     let reloading = loaded_writer.clone();
     let reload = std::thread::spawn(move || block_on(reloading.reload(writer())));

@@ -6,6 +6,14 @@
 /// A WASI Preview 2 component used to exercise host capabilities.
 pub const WASI_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
 
+/// A component that imports only the WASI Preview 2 environment interface.
+pub const WASI_RELOAD_ENVIRONMENT: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/wasi-reload-environment.wasm"));
+
+/// A compatible component that also imports WASI Preview 2 filesystem interfaces.
+pub const WASI_RELOAD_FILESYSTEM: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/wasi-reload-filesystem.wasm"));
+
 /// A WASI HTTP Preview 2 component used to exercise outgoing requests.
 pub const WASI_HTTP_P2_TEST: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-p2-test.wasm"));

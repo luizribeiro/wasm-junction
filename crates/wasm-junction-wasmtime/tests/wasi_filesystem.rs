@@ -13,6 +13,7 @@ use wasm_junction::{
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
+const RELOAD_EXPORT: &str = "test:wasi-reload/probe@0.1.0";
 
 struct TestDirectory(PathBuf);
 
@@ -198,6 +199,57 @@ fn preopens_default_empty_and_live_configuration_is_readable() {
         [Val::Result(Ok(Some(Box::new(Val::from(
             "a filesystem note"
         )))))]
+    );
+}
+
+#[test]
+fn reload_can_add_filesystem_imports_with_a_fresh_wasi_provider() {
+    let directory = TestDirectory::with_contents("filesystem-reload", "reloaded note");
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .build()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let component = runtime
+        .block_on(
+            app.load(
+                "files",
+                Component::from_bytes(wasm_junction_test_guests::WASI_RELOAD_ENVIRONMENT).unwrap(),
+            )
+            .link(wasi::provider().env("NOTE", "environment only"))
+            .into_future(),
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .block_on(component.call(RELOAD_EXPORT, "read", Vec::new()))
+            .unwrap(),
+        [Val::from("environment only")]
+    );
+
+    runtime
+        .block_on(
+            component
+                .reload(
+                    Component::from_bytes(wasm_junction_test_guests::WASI_RELOAD_FILESYSTEM)
+                        .unwrap(),
+                )
+                .link(wasi::provider().env("NOTE", "filesystem").preopen(
+                    &directory.0,
+                    "/notes",
+                    Access::ReadOnly,
+                ))
+                .into_future(),
+        )
+        .unwrap();
+
+    assert_eq!(
+        runtime
+            .block_on(component.call(RELOAD_EXPORT, "read", Vec::new()))
+            .unwrap(),
+        [Val::from("reloaded note")]
     );
 }
 

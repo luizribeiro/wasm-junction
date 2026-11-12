@@ -7,7 +7,6 @@ use super::{
     App, ClaimedLinks, Generation, LifecycleError, LinkTable, LinkedImports, LinkedProvider,
     LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
     lock_or_recover, sorted_resource_exports, validate_link_signatures_with,
-    validate_linked_imports,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -265,8 +264,11 @@ impl App {
             next.imports.clone_from(&replacement.imports);
             reload_links.push(links);
         }
-        for links in links_by_component.values() {
-            validate_linked_imports(&links.imports, &links.links)?;
+        for replacement in pending {
+            let links = links_by_component
+                .get(&replacement.name)
+                .ok_or(LifecycleError::Unloaded)?;
+            validate_reload_links(links, components)?;
         }
         Ok((reload_links, links_by_component))
     }
@@ -278,19 +280,19 @@ impl App {
         components: &std::collections::BTreeMap<String, LoadedComponent>,
     ) -> Result<LinkTable, LifecycleError> {
         let retained = retained_links(&loaded.links, &replacement.imports);
-        let mut links = retained.merged(&replacement.links, &replacement.imports)?;
+        let mut links = retained.merged(&replacement.links);
         let additions = self.linked_components(
             &replacement.name,
             Some(&loaded.identity),
             &replacement.imports,
             ClaimedLinks {
-                links: &links,
+                links: &replacement.links,
                 additions: LinkTable::default(),
             },
             &replacement.component_links,
             components,
         )?;
-        links.entries.extend(additions.entries);
+        links.replace_with(&additions);
         Ok(links)
     }
 }
@@ -590,4 +592,26 @@ fn retained_links(links: &LinkTable, imports: &[String]) -> LinkTable {
         #[cfg(feature = "wasi")]
         wasi,
     }
+}
+
+fn validate_reload_links(
+    linked: &LinkedImports,
+    components: &BTreeMap<String, LoadedComponent>,
+) -> Result<(), LifecycleError> {
+    let missing = linked
+        .imports
+        .iter()
+        .filter(|import| {
+            linked.links.serves(import).is_none_or(|(_, provider)| {
+                let LinkedProvider::Component(target) = provider else {
+                    return false;
+                };
+                !components
+                    .get(target.name.as_ref())
+                    .is_some_and(|component| Arc::ptr_eq(&component.identity, &target.identity))
+            })
+        })
+        .cloned()
+        .collect();
+    super::missing_imports_result(missing)
 }
