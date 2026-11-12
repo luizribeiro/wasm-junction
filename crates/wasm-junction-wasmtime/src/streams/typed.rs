@@ -15,7 +15,7 @@ fn restore_owned_resources(values: &[Val], store: &mut StoreData) {
     for value in values {
         match value {
             Val::Resource(resource) if resource.ownership() == ResourceOwnership::Own => {
-                store.owned_resources.insert(resource.clone());
+                store.held_resources.insert_owned(resource.clone());
             }
             Val::List(items) => restore_owned_resources(items, store),
             Val::Option(Some(item)) => restore_owned_resources(std::slice::from_ref(item), store),

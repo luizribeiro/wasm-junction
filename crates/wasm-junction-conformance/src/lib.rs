@@ -56,7 +56,8 @@ pub use runner::{
     run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
     run_reload, run_reload_all_atomicity, run_reload_between_imports,
     run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed,
-    run_session_signing, run_streams, run_typed_handles,
+    run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
+    run_session_refusals_drop_at_issuer, run_session_signing, run_streams, run_typed_handles,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
@@ -104,6 +105,8 @@ pub const RELOAD_GATE: &str = "example:reload/gate@0.1.0";
 pub const RELOAD_GREETER: &str = "example:reload/greeter@0.1.0";
 /// The reload fixture's routed caller interface.
 pub const RELOAD_WRITER: &str = "example:reload/writer@0.1.0";
+/// The gate interface imported by the relink fixtures.
+pub const KEY_GATE: &str = "example:keys/gate@0.1.0";
 /// The interface imported by the relink fixture.
 pub const KEY_STORE: &str = "example:keys/store@0.1.0";
 /// The interface exported by the relink fixture.

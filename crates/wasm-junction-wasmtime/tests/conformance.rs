@@ -39,8 +39,9 @@ use wasm_junction_conformance::{
     run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
     run_reload, run_reload_all_atomicity, run_reload_between_imports,
     run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed,
-    run_session_signing, run_typed_handles, sample_note, translator_component, trap_component,
-    writer_component,
+    run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
+    run_session_refusals_drop_at_issuer, run_session_signing, run_typed_handles, sample_note,
+    translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -275,6 +276,27 @@ fn in_flight_caller_rejects_links_from_reused_name() {
 #[test]
 fn host_sessions_reach_their_provider_across_a_gate() {
     block_on(run_session_signing(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn resource_handle_bound_to_issuing_provider_after_relink() {
+    block_on(run_session_bound_to_issuer(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn refused_sessions_are_dropped_at_their_issuer() {
+    block_on(run_session_refusals_drop_at_issuer(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn resource_cleanup_after_reload_or_unload_removes_the_link() {
+    block_on(run_session_cleanup_after_link_removed(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]

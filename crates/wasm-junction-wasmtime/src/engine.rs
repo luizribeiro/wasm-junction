@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -13,7 +13,7 @@ use wasm_junction_core::WASI_HTTP_PROVIDER_NAME;
 use wasm_junction_core::{Access, WASI_PROVIDER_NAME, WasiSettings};
 use wasm_junction_core::{
     BoxFuture, CallError, CompiledComponent, Engine, EngineError, FutureHandle, GuestBacktrace,
-    GuestFrame, ImportDispatcher, InvocationContext, Resource, TrapCode, Val, Vals,
+    GuestFrame, HeldResources, ImportDispatcher, InvocationContext, Resource, TrapCode, Val, Vals,
     validate_resource_lowering,
 };
 use wasmtime::component::{
@@ -46,7 +46,7 @@ pub(crate) struct StoreData {
     #[cfg(feature = "wasi")]
     wasi: WasiState,
     pub(crate) resources: Arc<[ResourceDefinition]>,
-    pub(crate) owned_resources: HashSet<Resource>,
+    pub(crate) held_resources: HeldResources,
     pub(crate) active_streams: crate::streams::ActiveStreams,
     pub(crate) active_futures: ActiveFutures<FutureAny>,
 }
@@ -65,7 +65,7 @@ impl StoreData {
             #[cfg(feature = "wasi")]
             wasi,
             resources: Arc::from([]),
-            owned_resources: HashSet::new(),
+            held_resources: HeldResources::default(),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             active_futures: ActiveFutures::default(),
         })
@@ -107,7 +107,7 @@ impl StoreData {
             component: Arc::from("test"),
             wasi,
             resources: Arc::from([]),
-            owned_resources: HashSet::new(),
+            held_resources: HeldResources::default(),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             active_futures: ActiveFutures::default(),
         }
@@ -485,7 +485,7 @@ impl Compiled {
                 #[cfg(feature = "wasi")]
                 wasi: wasi_context(&wasi)?,
                 resources: self.resources.clone(),
-                owned_resources: HashSet::new(),
+                held_resources: HeldResources::default(),
                 active_streams: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 active_futures: ActiveFutures::default(),
             },
@@ -609,38 +609,28 @@ pub(crate) fn lift_resource(
 ) -> Result<Resource, wasmtime::Error> {
     let owned = resource.owned();
     let resource = resource.try_into_resource_dynamic(store.as_context_mut())?;
-    let definition = store
+    let (interface, name) = store
         .as_context()
         .data()
         .resources
         .get(resource.ty() as usize)
         .filter(|definition| definition.runtime_type == resource.ty())
+        .map(|definition| (definition.interface.clone(), definition.name.clone()))
         .ok_or_else(|| wasmtime::Error::msg("unknown host resource type"))?;
-    let make = if owned {
-        Resource::__owned
-    } else {
-        Resource::__borrowed
-    };
-    let resource = make(
-        definition.interface.clone(),
-        definition.name.clone(),
-        resource.rep(),
-    );
-    if owned
-        && !store
-            .as_context_mut()
-            .data_mut()
-            .owned_resources
-            .remove(&resource)
-    {
-        return Err(wasmtime::Error::new(CallError::refused(format!(
-            "resource `{}/{}#{}` is no longer owned by this invocation",
-            resource.interface(),
-            resource.name(),
-            resource.id()
-        ))));
+    let mut store = store.as_context_mut();
+    let held = &mut store.data_mut().held_resources;
+    if !owned {
+        return Ok(held.borrow(Resource::__borrowed(interface, name, resource.rep())));
     }
-    Ok(resource)
+    let released = Resource::__owned(interface, name, resource.rep());
+    held.take_owned(&released).ok_or_else(|| {
+        wasmtime::Error::new(CallError::refused(format!(
+            "resource `{}/{}#{}` is no longer owned by this invocation",
+            released.interface(),
+            released.name(),
+            released.id()
+        )))
+    })
 }
 
 pub(crate) fn lower_resource(
@@ -688,37 +678,30 @@ pub(crate) fn lower_resource(
         expected.ownership,
     )
     .map_err(wasmtime::Error::new)?;
-    // Constructing a Wasmtime borrow is valid here, but registering it in the host table requires
-    // a canonical call scope that does not exist until Wasmtime lowers the declared borrow.
-    let dynamic = ResourceDynamic::new_own(resource.id(), runtime_type);
-    let dynamic = dynamic.try_into_resource_any(store.as_context_mut())?;
     if retain {
         store
             .as_context_mut()
             .data_mut()
-            .owned_resources
-            .insert(resource.clone());
+            .held_resources
+            .retain_lowered(resource.clone())
+            .map_err(wasmtime::Error::new)?;
     }
-    Ok(dynamic)
+    // Constructing a Wasmtime borrow is valid here, but registering it in the host table requires
+    // a canonical call scope that does not exist until Wasmtime lowers the declared borrow.
+    let dynamic = ResourceDynamic::new_own(resource.id(), runtime_type);
+    dynamic.try_into_resource_any(store.as_context_mut())
 }
 
 async fn cleanup_resources(store: &mut Store<StoreData>) -> Result<(), wasmtime::Error> {
-    let (imports, context, caller, mut resources) = {
+    let (imports, context, caller, resources) = {
         let data = store.data_mut();
         (
             data.imports.clone(),
             data.context.clone(),
             data.component.clone(),
-            data.owned_resources.drain().collect::<Vec<_>>(),
+            data.held_resources.drain(),
         )
     };
-    resources.sort_by(|left, right| {
-        (left.interface(), left.name(), left.id()).cmp(&(
-            right.interface(),
-            right.name(),
-            right.id(),
-        ))
-    });
     let mut failures = Vec::new();
     for resource in resources {
         #[cfg(feature = "wasi-p3")]

@@ -111,7 +111,10 @@ impl crate::stream_values::StreamValue for Resource<TcpSocket> {
         let resource = wasm_junction_core::Resource::__owned_for_invocation(
             INTERFACE, TCP_SOCKET, id, invocation,
         );
-        store.data_mut().owned_resources.insert(resource.clone());
+        store
+            .data_mut()
+            .held_resources
+            .insert_owned(resource.clone());
         Ok(Some(Val::Resource(resource)))
     }
 
@@ -132,7 +135,12 @@ impl crate::stream_values::StreamValue for Resource<TcpSocket> {
             store.data_mut(),
         )
         .map_err(wasmtime::Error::new)?;
-        if !store.data_mut().owned_resources.remove(&resource) {
+        if store
+            .data_mut()
+            .held_resources
+            .take_owned(&resource)
+            .is_none()
+        {
             return Err(wasmtime::Error::new(CallError::refused(format!(
                 "resource `{}/{}` id {} is no longer owned by this invocation",
                 resource.interface(),

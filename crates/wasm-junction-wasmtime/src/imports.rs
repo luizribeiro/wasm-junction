@@ -73,26 +73,21 @@ pub(crate) fn define_imports(
                 move |accessor, id| {
                     let definition = definition.clone();
                     Box::pin(async move {
-                        let (imports, context, caller) = accessor.with(|mut store| {
+                        let (imports, context, caller, resource) = accessor.with(|mut store| {
                             let data = store.get();
-                            let resource = Resource::__owned(
-                                definition.interface.clone(),
-                                definition.name.clone(),
-                                id,
-                            );
-                            data.owned_resources.remove(&resource);
+                            let released =
+                                Resource::__owned(definition.interface, definition.name, id);
                             (
                                 data.imports.clone(),
                                 data.context.clone(),
                                 data.component.clone(),
+                                data.held_resources
+                                    .take_owned(&released)
+                                    .unwrap_or(released),
                             )
                         });
                         imports
-                            .drop_resource(
-                                context,
-                                caller,
-                                Resource::__owned(definition.interface, definition.name, id),
-                            )
+                            .drop_resource(context, caller, resource)
                             .await
                             .map_err(wasmtime::Error::new)
                     })

@@ -21,15 +21,15 @@ use crate::relink::{RecordingStore, mismatched_store, store_signature};
 use crate::{
     CYCLE_A, CYCLE_B, ConsentGate, EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE,
     EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
-    FixtureHost, KEY_STORE, KEY_SUMMARIES, KeyStore, OpenGate, RELOAD_GREETER, RELOAD_WRITER,
-    RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
-    RoutedHost, SESSION_CLIENT, STREAM_PROBE, SUMMARIZER, SessionId, SessionKeys, StreamHost,
-    Trace, WRITER, component, cycle_a_component, cycle_a_v2_component, cycle_b_component,
-    relink_summariser_component, relink_summariser_v2_component, reload_breaking_component,
-    reload_shape_component, reload_shape_writer_component, reload_v1_component,
-    reload_v2_component, reload_writer_component, resource_component, resource_forger_component,
-    session_signer_component, stream_component, summarizer, translator_component,
-    translator_v2_component, writer, writer_component,
+    FixtureHost, KEY_GATE, KEY_STORE, KEY_SUMMARIES, KeyStore, OpenGate, RELOAD_GREETER,
+    RELOAD_WRITER, RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost,
+    ResourceHost, RoutedHost, SESSION_CLIENT, STREAM_PROBE, SUMMARIZER, SessionId, SessionKeys,
+    StreamHost, Trace, WRITER, component, cycle_a_component, cycle_a_v2_component,
+    cycle_b_component, relink_summariser_component, relink_summariser_v2_component,
+    reload_breaking_component, reload_shape_component, reload_shape_writer_component,
+    reload_v1_component, reload_v2_component, reload_writer_component, resource_component,
+    resource_forger_component, session_signer_component, stream_component, summarizer,
+    translator_component, translator_v2_component, writer, writer_component,
 };
 
 struct CycleStub;
@@ -1703,6 +1703,186 @@ pub async fn run_session_signing(engine: impl Engine + 'static) -> Result<(), Fi
     }
     expect_sessions(&keys, [5, 2, 5])?;
     expect_resource_drops(&trace, 5)
+}
+
+/// Relinks a signer's session keys while it and another component hold sessions with equal ids.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a held session's method or drop reaches the new provider, a drop is
+/// lost or repeated, or the other component's session is touched.
+pub async fn run_session_bound_to_issuer(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let signer_gate = ConsentGate::new(KEY_GATE, "wait");
+    let other_gate = ConsentGate::new(KEY_GATE, "wait");
+    let trace = Trace::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(signer_gate.clone())
+        .middleware(other_gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let (key_1, key_2) = (SessionKeys::new("key-1"), SessionKeys::new("key-2"));
+    let (key_1_link, key_2_link) = (key_1.clone().provided(), key_2.clone().provided());
+    let signer = app
+        .load("signer", reload_component(session_signer_component())?)
+        .link(OpenGate.provided())
+        .link(key_1_link.clone())
+        .await
+        .map_err(FixtureError::source)?;
+    let other = load_session_signer(&app, "other", &key_2).await?;
+    other
+        .relink(key_2_link.clone())
+        .map_err(FixtureError::source)?;
+
+    for (function, args) in [
+        ("sign-across-gate", vec![Val::from("note")]),
+        ("drop-across-gate", Vec::new()),
+        ("keep-across-gate", Vec::new()),
+    ] {
+        signer_gate.park_next().map_err(FixtureError::source)?;
+        let held = signer.call(SESSION_CLIENT, function, args);
+        let mut held = std::pin::pin!(held);
+        expect_pending(held.as_mut(), "signer gate").await?;
+        signer_gate.wait_until_entered().await;
+        other_gate.park_next().map_err(FixtureError::source)?;
+        let kept = other.call(SESSION_CLIENT, "keep-across-gate", Vec::new());
+        let mut kept = std::pin::pin!(kept);
+        expect_pending(kept.as_mut(), "other gate").await?;
+        other_gate.wait_until_entered().await;
+
+        signer
+            .relink(key_2_link.clone())
+            .map_err(FixtureError::source)?;
+        signer_gate.release();
+        let result = held.await;
+        if function == "sign-across-gate" {
+            expect_unavailable(result, &["session#0", "not issued by the provider"])?;
+        } else {
+            result.map_err(FixtureError::source)?;
+        }
+        other_gate.release();
+        kept.await.map_err(FixtureError::source)?;
+        signer
+            .relink(key_1_link.clone())
+            .map_err(FixtureError::source)?;
+    }
+
+    expect_sessions(&key_1, [3, 0, 3])?;
+    expect_sessions(&key_2, [3, 0, 3])?;
+    expect_resource_drops(&trace, 6)
+}
+
+/// Removes a signer's session link by reload or forced unload while its session is held.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the held call fails, or its session is not closed exactly once at
+/// the provider that opened it.
+pub async fn run_session_cleanup_after_link_removed(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let gate = ConsentGate::new(KEY_GATE, "wait");
+    let trace = Trace::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let keys = SessionKeys::new("key-1");
+
+    for function in ["keep-across-gate", "drop-across-gate"] {
+        for reload in [true, false] {
+            let signer = load_session_signer(&app, "signer", &keys).await?;
+            gate.park_next().map_err(FixtureError::source)?;
+            let held = signer.call(SESSION_CLIENT, function, Vec::new());
+            let mut held = std::pin::pin!(held);
+            expect_pending(held.as_mut(), "signer gate").await?;
+            gate.wait_until_entered().await;
+            if reload {
+                signer
+                    .reload(reload_component(relink_summariser_component())?)
+                    .link(KeyStore::new("key-2").provided())
+                    .await
+                    .map_err(FixtureError::source)?;
+            } else {
+                signer
+                    .unload()
+                    .force()
+                    .await
+                    .map_err(FixtureError::source)?;
+            }
+            gate.release();
+            held.await.map_err(FixtureError::source)?;
+            if reload {
+                signer.unload().await.map_err(FixtureError::source)?;
+            }
+        }
+    }
+
+    expect_sessions(&keys, [4, 0, 4])?;
+    expect_resource_drops(&trace, 4)
+}
+
+/// Relinks a signer while it holds a session, then opens or closes a session on the new link.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a session that cannot reach the guest, or that the guest passes to
+/// the wrong provider, is not dropped exactly once at the provider that opened it.
+pub async fn run_session_refusals_drop_at_issuer(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let gate = ConsentGate::new(KEY_GATE, "wait");
+    let trace = Trace::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let signer = SessionKeys::new("key-1");
+    let signer = load_session_signer(&app, "signer", &signer).await?;
+    expect_values(
+        signer
+            .call(SESSION_CLIENT, "close-across-gate", Vec::new())
+            .await,
+        "key-1 closed",
+    )?;
+
+    for (function, args, reason) in [
+        ("reopen-across-gate", vec![Val::from("note")], "collides"),
+        (
+            "close-across-gate",
+            Vec::new(),
+            "not issued by the provider",
+        ),
+    ] {
+        let (key_1, key_2) = (SessionKeys::new("key-1"), SessionKeys::new("key-2"));
+        signer
+            .relink(key_1.clone().provided())
+            .map_err(FixtureError::source)?;
+        trace.clear();
+        gate.park_next().map_err(FixtureError::source)?;
+        let held = signer.call(SESSION_CLIENT, function, args);
+        let mut held = std::pin::pin!(held);
+        expect_pending(held.as_mut(), "signer gate").await?;
+        gate.wait_until_entered().await;
+        signer
+            .relink(key_2.clone().provided())
+            .map_err(FixtureError::source)?;
+        gate.release();
+        expect_unavailable(held.await, &["session#0", reason])?;
+
+        expect_sessions(&key_1, [1, 0, 1])?;
+        let opened = usize::from(function == "reopen-across-gate");
+        expect_sessions(&key_2, [opened, 0, opened])?;
+        expect_resource_drops(&trace, 1 + opened)?;
+    }
+    Ok(())
 }
 
 async fn load_session_signer(
