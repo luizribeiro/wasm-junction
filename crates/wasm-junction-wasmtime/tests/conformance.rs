@@ -34,9 +34,9 @@ use wasm_junction_conformance::{
     RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
     RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE, Trace, WRITER, component, cycle_a_component,
     cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
-    resource_component, run, run_component_link_signature_mismatch, run_consent_gate,
-    run_consumer_reload_signature_mismatch, run_cycle, run_dropped_reload, run_failed_relinks,
-    run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
+    resource_component, run, run_chain_relink_then_unload, run_component_link_signature_mismatch,
+    run_consent_gate, run_consumer_reload_signature_mismatch, run_cycle, run_dropped_reload,
+    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
     run_host_owned_resource_lending, run_name_reuse_during_call, run_pinned_caller_imports,
     run_relink, run_relink_refusal, run_relink_signature_validation, run_reload,
     run_reload_all_atomicity, run_reload_between_imports, run_reload_function_shape_change,
@@ -266,6 +266,11 @@ fn pinned_caller_imports_after_own_reload_drops_import() {
 #[test]
 fn in_flight_caller_rejects_links_from_reused_name() {
     block_on(run_name_reuse_during_call(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn chain_relink_middle_while_in_flight() {
+    block_on(run_chain_relink_then_unload(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

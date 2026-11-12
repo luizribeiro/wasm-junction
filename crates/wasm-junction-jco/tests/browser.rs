@@ -36,12 +36,12 @@ use wasm_junction_conformance::{
     StreamHost, TRANSLATOR, TRAP_PROBE, Trace, VALUE_STREAM_PROBE, ValueStreamHost, WRITER,
     component, cycle_a_component, cycle_b_component, dispatch_component,
     named_value_stream_component, reload_v1_component, reload_v2_component, reload_v3_component,
-    resource_component, resource_stream_component, run_component_link_signature_mismatch,
-    run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_reload,
-    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
-    run_host_owned_resource_lending, run_name_reuse_during_call, run_pinned_caller_imports,
-    run_relink, run_relink_refusal, run_relink_signature_validation, run_reload,
-    run_reload_between_imports, run_reload_function_shape_change, run_resource_refusal,
+    resource_component, resource_stream_component, run_chain_relink_then_unload,
+    run_component_link_signature_mismatch, run_consumer_reload_signature_mismatch, run_cycle,
+    run_default, run_dropped_reload, run_failed_relinks, run_failed_reloads,
+    run_forced_break_and_heal, run_host_owned_resource_lending, run_name_reuse_during_call,
+    run_pinned_caller_imports, run_relink, run_relink_refusal, run_relink_signature_validation,
+    run_reload, run_reload_between_imports, run_reload_function_shape_change, run_resource_refusal,
     run_resources, run_routed, run_streams, run_typed_handles, sample_note, sample_summary,
     stream_component, translator_component, trap_component, value_stream_component,
     writer_component,
@@ -767,6 +767,13 @@ async fn reload_scenario_matches_the_engine_neutral_trace() {
 #[wasm_bindgen_test]
 async fn later_import_sees_target_reload_mid_call() {
     run_reload_between_imports(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn chain_relink_middle_while_in_flight() {
+    run_chain_relink_then_unload(JcoEngine::new())
+        .await
+        .unwrap();
 }
 
 #[wasm_bindgen_test]

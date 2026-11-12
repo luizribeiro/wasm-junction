@@ -1664,6 +1664,80 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
     Ok(())
 }
 
+/// Relinks the middle of a writer → translator → host chain and unloads the old translator while
+/// its import is parked.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the running translator's later import is not reported unloaded,
+/// the writer's next call misses the replacement, or the trace is malformed.
+pub async fn run_chain_relink_then_unload(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let gate = ConsentGate::new(crate::DECORATION, "decorate");
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let host = RoutedHost::default();
+    let translator = app
+        .load("translator", reload_component(translator_component())?)
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let replacement = app
+        .load("replacement", reload_component(translator_component())?)
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let writer = app
+        .load("writer", reload_component(writer_component())?)
+        .link_component(&translator)
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
+
+    gate.park_next().map_err(FixtureError::source)?;
+    let in_flight = writer.call(WRITER, "write-twice", vec![Val::from("draft")]);
+    let mut in_flight = std::pin::pin!(in_flight);
+    expect_pending(in_flight.as_mut(), "translator's first import").await?;
+    gate.wait_until_entered().await;
+    writer
+        .relink_component(&replacement)
+        .map_err(FixtureError::source)?;
+    translator.unload().await.map_err(FixtureError::source)?;
+    gate.release();
+    expect_unavailable(
+        in_flight.await,
+        &[crate::DECORATION, "`translator`", "was unloaded"],
+    )?;
+
+    expect_values(
+        writer.call(WRITER, "write", vec![Val::from("draft")]).await,
+        "host: draft #1",
+    )?;
+    let callers = [
+        wasm_junction::Caller::Component(Arc::from("translator")),
+        wasm_junction::Caller::Component(Arc::from("replacement")),
+    ];
+    if host.callers() != callers {
+        return Err(FixtureError::new(format!(
+            "unexpected decoration callers: {:?}",
+            host.callers()
+        )));
+    }
+    if trace.entries() != crate::EXPECTED_CHAIN_RELINK_TRACE {
+        return Err(FixtureError::new(format!(
+            "unexpected chain relink trace: {:#?}",
+            trace.entries()
+        )));
+    }
+    Ok(())
+}
+
 /// Checks that provider relinks preserve a working link when a function signature differs.
 ///
 /// # Errors

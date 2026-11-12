@@ -371,6 +371,32 @@ pub const EXPECTED_RELINK_TRACE: &[&str] = &[
     "invocation end writer",
 ];
 
+/// Exact trace produced by relinking and unloading the middle of a call chain.
+pub const EXPECTED_CHAIN_RELINK_TRACE: &[&str] = &[
+    "invocation start writer",
+    "call host → writer example:notes/writer@0.1.0.write-twice(text=\"draft\")",
+    "invocation start translator",
+    "call writer → translator example:notes/translator@0.1.0.translate-twice [hop=writer-to-translator](text=\"draft\")",
+    "call translator → host example:notes/decoration@0.1.0.decorate [hop=writer-to-translator](text=\"draft\")",
+    "relink writer [example:notes/translator@0.1.0]",
+    "unload translator",
+    "return translator → host example:notes/decoration@0.1.0.decorate [hop=writer-to-translator](\"host[session=missing, hop=writer-to-translator]: draft\")",
+    "trap writer → translator example:notes/translator@0.1.0.translate-twice [hop=writer-to-translator](import `example:notes/decoration@0.1.0` of component `translator` is unavailable because the component was unloaded)",
+    "invocation end translator",
+    "trap host → writer example:notes/writer@0.1.0.write-twice(import `example:notes/decoration@0.1.0` of component `translator` is unavailable because the component was unloaded)",
+    "invocation end writer",
+    "invocation start writer",
+    "call host → writer example:notes/writer@0.1.0.write(text=\"draft\")",
+    "invocation start replacement",
+    "call writer → replacement example:notes/translator@0.1.0.translate(text=\"draft\")",
+    "call replacement → host example:notes/decoration@0.1.0.decorate(text=\"draft\")",
+    "return replacement → host example:notes/decoration@0.1.0.decorate(\"host: draft\")",
+    "return writer → replacement example:notes/translator@0.1.0.translate(\"host: draft #1\")",
+    "invocation end replacement",
+    "return host → writer example:notes/writer@0.1.0.write(\"host: draft #1\")",
+    "invocation end writer",
+];
+
 /// Exact trace produced by the successful routed-call scenario.
 pub const EXPECTED_ROUTED_TRACE: &[&str] = &[
     "invocation start writer",

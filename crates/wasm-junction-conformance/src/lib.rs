@@ -45,7 +45,7 @@ pub use resources::ResourceHost;
 pub use runner::run_lifecycle_stress;
 pub use runner::{
     Fixture, FixtureError, LifecycleStressShape, ResourceFixture, RoutedFixture, StreamFixture,
-    run, run_component_link_signature_mismatch, run_consent_gate,
+    run, run_chain_relink_then_unload, run_component_link_signature_mismatch, run_consent_gate,
     run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_reload,
     run_failed_relinks, run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
     run_host_owned_resource_lending, run_name_reuse_during_call, run_pinned_caller_imports,
@@ -55,9 +55,9 @@ pub use runner::{
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
-    EXPECTED_PINNED_RELOAD_TRACE, EXPECTED_RELINK_TRACE, EXPECTED_RELOAD_TRACE,
-    EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE,
-    EXPECTED_STREAM_TRACE, EXPECTED_TRACE, Trace,
+    EXPECTED_CHAIN_RELINK_TRACE, EXPECTED_PINNED_RELOAD_TRACE, EXPECTED_RELINK_TRACE,
+    EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,
+    EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, Trace,
 };
 pub use value_stream_host::ValueStreamHost;
 
