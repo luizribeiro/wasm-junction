@@ -739,7 +739,7 @@ impl CompiledComponent for UnusedComponent {
                         )
                         .await
                 }
-                "example:translate/translator@0.1.7" => {
+                interface if interface.starts_with("example:translate/translator@") => {
                     let [wasm_junction::Val::String(text)] = args.as_slice() else {
                         return Err(CallError::trap("translator expected one string"));
                     };

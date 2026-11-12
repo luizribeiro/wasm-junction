@@ -5,7 +5,7 @@ mod support;
 use std::future::{Future, IntoFuture};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -113,6 +113,72 @@ impl CompiledComponent for FixedTranslator {
         _args: Vals,
     ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
         Box::pin(async move { Ok(vec![Val::from(self.0)]) })
+    }
+}
+
+#[derive(Default)]
+struct StressState {
+    next: AtomicUsize,
+    generations: Mutex<Vec<Weak<StressTranslator>>>,
+}
+
+impl StressState {
+    fn generations(&self) -> Vec<Weak<StressTranslator>> {
+        self.generations.lock().unwrap().clone()
+    }
+}
+
+struct StressEngine(Arc<StressState>);
+
+impl Engine for StressEngine {
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        if bytes
+            .windows(b"example:writer/article".len())
+            .any(|window| window == b"example:writer/article")
+        {
+            return Box::pin(async move {
+                Ok(signed_component(
+                    &bytes,
+                    Arc::new(DoubleWriter) as Arc<dyn CompiledComponent>,
+                ))
+            });
+        }
+        let component = Arc::new(StressTranslator {
+            generation: self.0.next.fetch_add(1, Ordering::SeqCst),
+        });
+        self.0
+            .generations
+            .lock()
+            .unwrap()
+            .push(Arc::downgrade(&component));
+        Box::pin(async move {
+            Ok(signed_component(
+                &bytes,
+                component as Arc<dyn CompiledComponent>,
+            ))
+        })
+    }
+}
+
+struct StressTranslator {
+    generation: usize,
+}
+
+impl CompiledComponent for StressTranslator {
+    fn call(
+        &self,
+        _imports: Arc<dyn ImportDispatcher>,
+        _context: InvocationContext,
+        _component: Arc<str>,
+        _interface: Arc<str>,
+        _function: Arc<str>,
+        _args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(async move { Ok(vec![Val::from(self.generation.to_string())]) })
     }
 }
 
@@ -1126,4 +1192,126 @@ fn relink_vs_unload_linearizable() {
             assert_eq!(error.kind(), CallErrorKind::Unavailable);
         }
     }
+}
+
+#[test]
+fn concurrent_calls_reloads_and_relinks_stress() {
+    const WORKERS: usize = 32;
+    const CALLS: usize = 200;
+    const CHANGES: usize = 50;
+
+    let state = Arc::new(StressState::default());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(StressEngine(state.clone()))
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let deepl = block_on(app.load("deepl", v0_component())).unwrap();
+    let google = block_on(app.load("google", v0_component())).unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+    events.lock().unwrap().clear();
+    let start = Arc::new(Barrier::new(WORKERS + 1));
+    let (completed, outcomes) = std::sync::mpsc::channel();
+    let workers = (0..WORKERS)
+        .map(|_| {
+            let start = start.clone();
+            let writer = writer.clone();
+            let completed = completed.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                let mut previous = 0;
+                for _ in 0..CALLS {
+                    let values = block_on(writer.call(
+                        "example:writer/article@1.0.0",
+                        "write",
+                        vec![Val::from("draft")],
+                    ))
+                    .unwrap();
+                    let (first, second) = stress_generations(&values);
+                    assert!(first <= second, "versions went backwards within a call");
+                    assert!(first >= previous, "versions went backwards between calls");
+                    previous = second;
+                }
+                completed.send(()).unwrap();
+            })
+        })
+        .collect::<Vec<_>>();
+    drop(completed);
+    start.wait();
+    for change in 0..CHANGES {
+        let target = if change % 2 == 0 { &deepl } else { &google };
+        block_on(target.reload(v0_component())).unwrap();
+        writer.relink_component(target).unwrap();
+    }
+    for _ in 0..WORKERS {
+        outcomes
+            .recv_timeout(Duration::from_secs(30))
+            .expect("lifecycle stress worker deadlocked");
+    }
+    for worker in workers {
+        worker.join().unwrap();
+    }
+
+    block_on(app.reload_all([deepl.reload(v0_component()), google.reload(v0_component())]))
+        .unwrap();
+    writer.relink_component(&deepl).unwrap();
+    assert_eq!(stress_generations(&stress_call(&writer)), (52, 52));
+    writer.relink_component(&google).unwrap();
+    assert_eq!(stress_generations(&stress_call(&writer)), (53, 53));
+
+    let events = events.lock().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Reload { .. }))
+            .count(),
+        CHANGES + 2
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Relink { .. }))
+            .count(),
+        CHANGES + 2
+    );
+    drop(events);
+    let generations = state.generations();
+    assert_eq!(generations.len(), CHANGES + 4);
+    assert!(
+        generations[..CHANGES + 2]
+            .iter()
+            .all(|generation| generation.upgrade().is_none())
+    );
+    assert!(
+        generations[CHANGES + 2..]
+            .iter()
+            .all(|generation| generation.upgrade().is_some())
+    );
+    drop(writer);
+    drop(deepl);
+    drop(google);
+    drop(app);
+    assert!(
+        generations
+            .iter()
+            .all(|generation| generation.upgrade().is_none())
+    );
+}
+
+fn stress_call(writer: &wasm_junction::Loaded) -> Vals {
+    block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("draft")],
+    ))
+    .unwrap()
+}
+
+fn stress_generations(values: &[Val]) -> (usize, usize) {
+    let [Val::String(values)] = values else {
+        panic!("stress call returned the wrong shape: {values:?}");
+    };
+    let (first, second) = values.split_once(',').unwrap();
+    (first.parse().unwrap(), second.parse().unwrap())
 }
