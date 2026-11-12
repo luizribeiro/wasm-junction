@@ -2364,6 +2364,10 @@ mod tests {
     struct StreamGeneration;
 
     impl CompiledComponent for StreamGeneration {
+        fn export_signatures(&self) -> Vec<Arc<Signature>> {
+            Vec::new()
+        }
+
         fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
             (interface == "system:settings/config@1.0.0" && function == "read").then(|| {
                 Arc::new(Signature::new(
@@ -2452,6 +2456,10 @@ mod tests {
     impl CompiledComponent for SignatureComponent {
         fn import_signatures(&self) -> Vec<Arc<Signature>> {
             vec![self.0.clone()]
+        }
+
+        fn export_signatures(&self) -> Vec<Arc<Signature>> {
+            Vec::new()
         }
 
         fn call(

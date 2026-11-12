@@ -136,6 +136,10 @@ impl CompiledComponent for BrowserCompiled {
         self.signatures.import_signatures()
     }
 
+    fn export_signatures(&self) -> Vec<Arc<wasm_junction_core::Signature>> {
+        self.signatures.export_signatures()
+    }
+
     fn import_signature(
         &self,
         interface: &str,

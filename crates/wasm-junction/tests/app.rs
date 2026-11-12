@@ -266,6 +266,8 @@ impl Engine for UndeclaredEngineImport {
 struct ImportsWithoutDeclaring;
 
 impl CompiledComponent for ImportsWithoutDeclaring {
+    crate::empty_export_signatures!();
+
     fn call(
         &self,
         imports: Arc<dyn ImportDispatcher>,

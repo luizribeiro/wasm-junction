@@ -144,6 +144,14 @@ impl Signatures {
             .collect()
     }
 
+    pub(crate) fn export_signatures(&self) -> Vec<Arc<Signature>> {
+        self.shared_exports
+            .values()
+            .flat_map(BTreeMap::values)
+            .cloned()
+            .collect()
+    }
+
     #[cfg(all(test, target_family = "wasm"))]
     pub(crate) fn for_test_import(
         interface: &str,

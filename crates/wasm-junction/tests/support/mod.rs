@@ -21,6 +21,16 @@ use wit_component::{
 };
 use wit_parser::{Handle, ManglingAndAbi, Resolve, Type, TypeDefKind, TypeOwner, WorldItem};
 
+/// Implements an empty exported-signature list for handwritten compiled-component fakes.
+#[macro_export]
+macro_rules! empty_export_signatures {
+    () => {
+        fn export_signatures(&self) -> Vec<std::sync::Arc<wasm_junction::Signature>> {
+            Vec::new()
+        }
+    };
+}
+
 pub mod journal_bindings {
     wasm_junction::bindgen!({ path: "tests/fixtures/app-journal/wit" });
 }
@@ -111,6 +121,14 @@ type SignatureMap = BTreeMap<String, BTreeMap<String, Arc<Signature>>>;
 impl CompiledComponent for SignedComponent {
     fn import_signatures(&self) -> Vec<Arc<Signature>> {
         self.imports
+            .values()
+            .flat_map(BTreeMap::values)
+            .cloned()
+            .collect()
+    }
+
+    fn export_signatures(&self) -> Vec<Arc<Signature>> {
+        self.exports
             .values()
             .flat_map(BTreeMap::values)
             .cloned()
@@ -615,6 +633,8 @@ impl Engine for ConcurrentCompileEngine {
 struct WriterComponent;
 
 impl CompiledComponent for WriterComponent {
+    empty_export_signatures!();
+
     fn call(
         &self,
         imports: Arc<dyn ImportDispatcher>,
@@ -674,6 +694,8 @@ pub struct GenerationComponent {
 }
 
 impl CompiledComponent for GenerationComponent {
+    empty_export_signatures!();
+
     fn call(
         &self,
         _imports: Arc<dyn ImportDispatcher>,
@@ -695,6 +717,8 @@ impl CompiledComponent for GenerationComponent {
 struct UnusedComponent;
 
 impl CompiledComponent for UnusedComponent {
+    empty_export_signatures!();
+
     fn call(
         &self,
         imports: Arc<dyn ImportDispatcher>,

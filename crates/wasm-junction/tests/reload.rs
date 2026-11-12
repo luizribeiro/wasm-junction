@@ -64,6 +64,8 @@ impl Engine for RelinkDuringCallEngine {
 struct DoubleWriter;
 
 impl CompiledComponent for DoubleWriter {
+    crate::empty_export_signatures!();
+
     fn call(
         &self,
         imports: Arc<dyn ImportDispatcher>,
@@ -103,6 +105,8 @@ impl CompiledComponent for DoubleWriter {
 struct FixedTranslator(&'static str);
 
 impl CompiledComponent for FixedTranslator {
+    crate::empty_export_signatures!();
+
     fn call(
         &self,
         _imports: Arc<dyn ImportDispatcher>,
@@ -169,6 +173,8 @@ struct StressTranslator {
 }
 
 impl CompiledComponent for StressTranslator {
+    crate::empty_export_signatures!();
+
     fn call(
         &self,
         _imports: Arc<dyn ImportDispatcher>,

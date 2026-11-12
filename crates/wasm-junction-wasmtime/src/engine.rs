@@ -374,6 +374,10 @@ impl CompiledComponent for Compiled {
         all_signatures(&self.import_signatures)
     }
 
+    fn export_signatures(&self) -> Vec<Arc<wasm_junction_core::Signature>> {
+        all_signatures(&self.signatures)
+    }
+
     fn import_signature(
         &self,
         interface: &str,

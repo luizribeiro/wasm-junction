@@ -330,6 +330,9 @@ pub trait CompiledComponent: HostBound {
         Vec::new()
     }
 
+    /// Returns every shared exported function signature.
+    fn export_signatures(&self) -> Vec<Arc<Signature>>;
+
     /// Returns the shared signature of an imported function.
     fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
         let _ = (interface, function);
