@@ -900,7 +900,7 @@ fn reload_all_rejects_duplicate_targets() {
 }
 
 #[test]
-fn reload_all_changes_linked_function_shape_atomically() {
+fn reload_all_is_atomic_on_signature_mismatch() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(FakeEngine)
@@ -917,6 +917,33 @@ fn reload_all_changes_linked_function_shape_atomically() {
         block_on(translator.reload(replacement())),
         Err(LifecycleError::InUse { ref dependents, .. }) if dependents == &["writer"]
     ));
+    assert_eq!(
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+        .unwrap(),
+        [Val::from("translated: draft")]
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::Reload { .. }))
+    );
+    events.lock().unwrap().clear();
+
+    let error = block_on(app.reload_all([
+        translator.reload(v0_component()),
+        writer.reload(shape_writer()),
+    ]))
+    .unwrap_err();
+    assert!(
+        matches!(error, LifecycleError::SignatureMismatch { .. }),
+        "unexpected batch error: {error:?}"
+    );
     assert_eq!(
         block_on(writer.call(
             "example:writer/article@1.0.0",

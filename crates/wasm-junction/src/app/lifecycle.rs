@@ -177,11 +177,26 @@ impl App {
             .filter(|replacement| !replacement.force)
             .map(|replacement| replacement.name.clone())
             .collect::<HashSet<_>>();
+        let target_order = pending
+            .iter()
+            .enumerate()
+            .map(|(index, replacement)| (replacement.name.as_str(), index))
+            .collect::<HashMap<_, _>>();
+        let mut loaded = components
+            .values_mut()
+            .filter_map(|component| {
+                target_order
+                    .get(component.name.as_ref())
+                    .map(|index| (*index, component))
+            })
+            .collect::<Vec<_>>();
+        loaded.sort_by_key(|(index, _)| *index);
+        debug_assert_eq!(loaded.len(), pending.len());
+        drop(target_order);
         let mut events = Vec::with_capacity(pending.len());
-        for ((replacement, compiled), links) in pending.into_iter().zip(compiled).zip(links) {
-            let loaded = components
-                .get_mut(&replacement.name)
-                .ok_or(LifecycleError::Unloaded)?;
+        for (((replacement, compiled), links), (_, loaded)) in
+            pending.into_iter().zip(compiled).zip(links).zip(loaded)
+        {
             loaded.links = links;
             let old_exports = loaded.generation.exports.clone();
             let new_exports = replacement
@@ -219,10 +234,12 @@ impl App {
         let (reload_links, links_by_component) = self.reload_link_view(pending, components)?;
         let signatures = signature_view(components, pending, compiled);
         let handles = lock_or_recover(&self.0.handle_counts);
-        for ((replacement, compiled), links) in pending.iter().zip(compiled).zip(&reload_links) {
+        for (compiled, links) in compiled.iter().zip(&reload_links) {
             validate_link_signatures_with(&**compiled, links, |link, interface, function| {
                 signatures.export_signature(link, interface, function)
             })?;
+        }
+        for replacement in pending {
             if !replacement.force {
                 let dependents = breaking_dependents(
                     components,
@@ -256,13 +273,15 @@ impl App {
             let loaded = components
                 .get(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
+            let links = self.reload_links(replacement, loaded, components)?;
+            reload_links.push(links);
+        }
+        for (replacement, links) in pending.iter().zip(&reload_links) {
             let next = links_by_component
                 .get_mut(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
-            let links = self.reload_links(replacement, loaded, components)?;
-            next.links.clone_from(&links);
+            next.links.clone_from(links);
             next.imports.clone_from(&replacement.imports);
-            reload_links.push(links);
         }
         for replacement in pending {
             let links = links_by_component

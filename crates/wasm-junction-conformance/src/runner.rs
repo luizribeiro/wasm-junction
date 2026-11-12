@@ -890,6 +890,76 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     Ok(())
 }
 
+/// Checks that a failed reload batch changes no target before a corrected batch succeeds.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] when the mismatch is misclassified, either old generation changes,
+/// a reload event escapes, or the corrected batch fails.
+pub async fn run_reload_all_atomicity(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let fixture = load_reload_pair(engine, trace.clone()).await?;
+    trace.clear();
+
+    let Err(error) = fixture
+        .app
+        .reload_all([
+            fixture
+                .greeter
+                .reload(reload_component(reload_v2_component())?),
+            fixture
+                .writer
+                .reload(reload_component(reload_shape_writer_component())?),
+        ])
+        .await
+    else {
+        return Err(FixtureError::new(
+            "mismatched reload batch unexpectedly succeeded",
+        ));
+    };
+    if !matches!(error, LifecycleError::SignatureMismatch { .. }) {
+        return Err(FixtureError::new(format!(
+            "mismatched reload batch returned the wrong error: {error}"
+        )));
+    }
+    expect_call(
+        &fixture.greeter,
+        RELOAD_GREETER,
+        "greet",
+        "Ada",
+        "v1: hello, Ada",
+    )
+    .await?;
+    expect_call(
+        &fixture.writer,
+        RELOAD_WRITER,
+        "write",
+        "Lin",
+        "v1: hello, Lin",
+    )
+    .await?;
+    if trace
+        .entries()
+        .iter()
+        .any(|entry| entry.starts_with("reload "))
+    {
+        return Err(FixtureError::new("failed reload batch emitted an event"));
+    }
+
+    fixture
+        .app
+        .reload_all([
+            fixture
+                .greeter
+                .reload(reload_component(reload_shape_component())?),
+            fixture
+                .writer
+                .reload(reload_component(reload_shape_writer_component())?),
+        ])
+        .await
+        .map_err(FixtureError::source)
+}
+
 /// Reloads a routed target while its caller is between two imported calls.
 ///
 /// # Errors
@@ -1195,6 +1265,7 @@ async fn assert_reload_unchanged(greeter: &Loaded, trace: &Trace) -> Result<(), 
 }
 
 struct ReloadFixture {
+    app: App,
     host: ReloadHost,
     greeter: Loaded,
     writer: Loaded,
@@ -1222,6 +1293,7 @@ async fn load_reload_pair(
         .await
         .map_err(|error| FixtureError::new(format!("writer load failed: {error}")))?;
     Ok(ReloadFixture {
+        app,
         host,
         greeter,
         writer,
