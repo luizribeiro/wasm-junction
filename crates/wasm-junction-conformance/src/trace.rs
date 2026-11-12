@@ -66,7 +66,9 @@ impl Middleware for Trace {
 
     fn event(&self, event: &Event) {
         match event {
-            Event::Load { component, exports } if self.1 => {
+            Event::Load {
+                component, exports, ..
+            } if self.1 => {
                 self.record(format!("load {component} [{}]", interfaces(exports)));
             }
             Event::Reload {

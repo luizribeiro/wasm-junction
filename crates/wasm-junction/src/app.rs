@@ -16,8 +16,9 @@ use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{ProvidedKind, Provider};
 use crate::{
-    BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, HostBound,
-    InvocationId, Middleware, Provided, Resource, Signature, Val, Vals, interfaces_compatible,
+    BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, EventLink,
+    HostBound, InvocationId, LinkTarget, Middleware, Provided, Resource, Signature, Val, Vals,
+    interfaces_compatible,
 };
 
 mod lifecycle;
@@ -272,6 +273,7 @@ impl App {
         let event = Event::Load {
             component: Arc::from(name.clone()),
             exports: exports.iter().cloned().map(Arc::from).collect(),
+            links: links.event_links(imports.iter().map(String::as_str)),
         };
         let identity = Arc::new(());
         let loaded = Loaded {
@@ -2493,9 +2495,35 @@ impl LinkTable {
         }
     }
 
+    fn event_links<'a>(&self, imports: impl Iterator<Item = &'a str>) -> Vec<EventLink> {
+        let mut links = imports
+            .filter_map(|import| {
+                self.serves(import)
+                    .map(|(_, provider)| EventLink::new(import, provider.event_target()))
+            })
+            .collect::<Vec<_>>();
+        links.sort();
+        links
+    }
+
     #[cfg(feature = "wasi")]
     fn wasi_settings(&self) -> Option<&WasiSettings> {
         self.wasi.as_ref()
+    }
+}
+
+impl LinkedProvider {
+    fn event_target(&self) -> LinkTarget {
+        match self {
+            Self::Host { .. } => LinkTarget::Host,
+            Self::Component(component) => LinkTarget::Component {
+                component: component.name.clone(),
+            },
+            #[cfg(feature = "wasi")]
+            Self::Engine { provider } => LinkTarget::BuiltIn {
+                provider: Arc::from(*provider),
+            },
+        }
     }
 }
 

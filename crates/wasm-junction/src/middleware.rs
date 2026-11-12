@@ -7,6 +7,47 @@ use crate::{
     Vals,
 };
 
+/// A component import and the kind of link that serves it.
+///
+/// Lifecycle events use this summary instead of retaining provider configuration.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EventLink {
+    /// The versioned interface imported by the component.
+    pub interface: Arc<str>,
+    /// The application target selected for the import.
+    pub target: LinkTarget,
+}
+
+impl EventLink {
+    /// Describes one imported interface and the target serving it.
+    #[must_use]
+    pub fn new(interface: impl Into<Arc<str>>, target: LinkTarget) -> Self {
+        Self {
+            interface: interface.into(),
+            target,
+        }
+    }
+}
+
+/// A secret-free target named by a lifecycle event.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LinkTarget {
+    /// A host provider value.
+    Host,
+    /// A built-in provider implemented by the selected engine.
+    BuiltIn {
+        /// The stable provider name, such as `WASI` or `WASI HTTP`.
+        provider: Arc<str>,
+    },
+    /// Another component loaded in the same application.
+    Component {
+        /// The application component name.
+        component: Arc<str>,
+    },
+}
+
 /// A lifecycle notification observed by middleware.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +58,8 @@ pub enum Event {
         component: Arc<str>,
         /// The versioned interfaces exported by the component.
         exports: Vec<Arc<str>>,
+        /// The component's imports and the links serving them.
+        links: Vec<EventLink>,
     },
     /// A loaded component was removed.
     Unload {

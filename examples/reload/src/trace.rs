@@ -29,7 +29,9 @@ impl Middleware for Trace {
 
     fn event(&self, event: &Event) {
         match event {
-            Event::Load { component, exports } => {
+            Event::Load {
+                component, exports, ..
+            } => {
                 self.0(format!("load {component} [{}]", interfaces(exports)));
             }
             Event::Reload {
