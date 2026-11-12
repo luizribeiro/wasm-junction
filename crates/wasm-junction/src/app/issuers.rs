@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_junction_core::{InvocationContext, ResourceIssuer, StreamHandle};
 
@@ -9,8 +10,22 @@ use super::nested::{find_leaf, try_for_each_leaf_mut};
 use crate::provider::HostProvider;
 use crate::{CallContext, CallError, Caller, Resource, ResourceOwnership, Val, ValType};
 
-/// Returns the owned handles in `values`, which a refused value must drop.
-fn owned_resources(values: &[Val]) -> Vec<Resource> {
+/// Whether an imported call reached its host provider, which then owns the call's handles.
+#[derive(Clone, Default)]
+pub(super) struct Delivery(Arc<AtomicBool>);
+
+impl Delivery {
+    pub(super) fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(super) fn happened(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Returns the owned handles in `values`, which must be dropped if they never reach a provider.
+pub(super) fn owned_resources(values: &[Val]) -> Vec<Resource> {
     let owned = RefCell::new(Vec::new());
     find_leaf(values, &|value| {
         if let Val::Resource(resource) = value

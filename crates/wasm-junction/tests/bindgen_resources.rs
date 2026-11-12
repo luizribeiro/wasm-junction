@@ -584,6 +584,22 @@ fn streamed_handles_from_a_relinked_provider_are_refused() {
 }
 
 #[test]
+fn owned_handle_refused_after_relink_is_dropped_at_its_issuer() {
+    let relinked = relinked_plugin();
+
+    let error = call_plugin(
+        &relinked.plugin,
+        "consume",
+        vec![Val::Resource(relinked.session)],
+    )
+    .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert_eq!(*relinked.first.dropped.lock().unwrap(), ["Ada"]);
+    assert!(relinked.second.dropped.lock().unwrap().is_empty());
+}
+
+#[test]
 fn resource_cleanup_after_reload_or_unload_reaches_its_issuer() {
     const BARE_WIT: &str = r"
         package test:bare-plugin@1.0.0;

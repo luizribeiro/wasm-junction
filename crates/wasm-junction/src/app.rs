@@ -26,7 +26,7 @@ mod issuers;
 mod lifecycle;
 mod nested;
 
-use issuers::{IssuerCheck, record_issuer};
+use issuers::{Delivery, IssuerCheck, owned_resources, record_issuer};
 
 use nested::{find_leaf, try_for_each_leaf_mut};
 
@@ -646,6 +646,43 @@ impl App {
         args: Vals,
     ) -> Result<Vals, CallError> {
         let context = self.ensure_invocation_id(context)?;
+        let owned = owned_resources(&args);
+        let delivery = Delivery::default();
+        let result = self
+            .route_import(
+                caller,
+                context.clone(),
+                interface,
+                function,
+                args,
+                &delivery,
+            )
+            .await;
+        match result {
+            Err(error) if !delivery.happened() => {
+                let cx = CallContext::new(Caller::Component(caller.component.clone()), context);
+                Err(self.release_resources(&cx, owned, error))
+            }
+            result => result,
+        }
+    }
+
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "import targets use the engine-neutral Arc contract while browser calls stay on one thread"
+        )
+    )]
+    async fn route_import(
+        &self,
+        caller: &GenerationImports,
+        context: InvocationContext,
+        interface: Arc<str>,
+        function: Arc<str>,
+        args: Vals,
+        delivery: &Delivery,
+    ) -> Result<Vals, CallError> {
         let (destination, signature, target, invocation): (_, _, Arc<dyn CallTarget>, _) =
             match self.resolve_call_import(caller, &interface, &function)? {
                 (
@@ -669,6 +706,7 @@ impl App {
                             caller: Caller::Component(caller.component.clone()),
                             invocation: context.clone(),
                         },
+                        delivery: delivery.clone(),
                         context: context.clone(),
                         received_signature: ReceivedSignature::default(),
                     }),
@@ -812,7 +850,7 @@ impl App {
         provider.drop_resource(cx, resource)
     }
 
-    /// Drops owned handles that a provider refused, at their issuers.
+    /// Drops owned handles that never reached a provider, at their issuers.
     fn release_resources(
         &self,
         cx: &CallContext,
@@ -1265,6 +1303,7 @@ impl ImportDispatcher for GenerationImports {
 
 struct HostTarget {
     check: IssuerCheck,
+    delivery: Delivery,
     context: InvocationContext,
     received_signature: ReceivedSignature,
 }
@@ -1273,6 +1312,7 @@ impl CallTarget for HostTarget {
     fn call(&self, mut call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
         self.received_signature.record(&call);
         let check = self.check.clone();
+        let delivery = self.delivery.clone();
         let invocation = self.context.with_extensions(call.extensions().clone());
         Box::pin(async move {
             let signature = call.shared_signature();
@@ -1282,6 +1322,7 @@ impl CallTarget for HostTarget {
                 call.raw_args_mut(),
                 signature.params().iter().map(|(_, ty)| ty),
             );
+            delivery.mark();
             let context = CallContext::new(call.caller().clone(), invocation);
             let mut values = check.host.get().call(&context, call).await?;
             record_issuer(&mut values, signature.result(), check.host.issuer());
