@@ -336,7 +336,7 @@ impl Engine for CountingEngine {
     }
 }
 
-/// An engine that succeeds a configured number of times before failing.
+/// An engine that succeeds a configured number of times before failing once.
 pub struct FailingEngine {
     successes: AtomicUsize,
     fallback: FakeEngine,
@@ -366,6 +366,7 @@ impl Engine for FailingEngine {
         {
             self.fallback.compile(bytes)
         } else {
+            self.successes.store(usize::MAX, Ordering::Relaxed);
             Box::pin(async { Err(EngineError::new("invalid adapter")) })
         }
     }

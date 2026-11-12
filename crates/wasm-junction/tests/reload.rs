@@ -221,6 +221,11 @@ const MARKER_WIT: &str = r"
     interface marker { mark: func(); }
     world service { export marker; }
 ";
+const RESOURCE_WIT: &str = r"
+    package example:owned@1.0.0;
+    interface sessions { resource session; open: func() -> session; }
+    world service { export sessions; }
+";
 fn component() -> Component {
     Component::from_bytes(component_bytes(TRANSLATOR_WIT, "service")).unwrap()
 }
@@ -482,6 +487,76 @@ fn reload_refuses_unsatisfied_replacement_imports() {
         block_on(service.reload(writer())).unwrap_err(),
         LifecycleError::MissingImports(_)
     ));
+}
+
+#[test]
+fn failed_reload_leaves_old_version_and_emits_nothing() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FailingEngine::after(1))
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let service = block_on(app.load("service", component())).unwrap();
+    events.lock().unwrap().clear();
+
+    assert!(matches!(
+        block_on(service.reload(component())),
+        Err(LifecycleError::Compile(error)) if error.to_string() == "invalid adapter"
+    ));
+    assert_failed_reload_unchanged(&service, &events);
+
+    assert!(matches!(
+        block_on(service.reload(writer())),
+        Err(LifecycleError::MissingImports(missing)) if missing == [TRANSLATOR_IMPORT]
+    ));
+    assert_failed_reload_unchanged(&service, &events);
+
+    let resource = Component::from_bytes(component_bytes(RESOURCE_WIT, "service")).unwrap();
+    assert!(matches!(
+        block_on(service.reload(resource)),
+        Err(LifecycleError::ResourceExports(exports))
+            if exports == ["example:owned/sessions@1.0.0"]
+    ));
+    assert_failed_reload_unchanged(&service, &events);
+
+    let foreign_app = App::builder().engine(FakeEngine).build().unwrap();
+    let foreign = block_on(foreign_app.load("foreign", v0_component())).unwrap();
+    assert!(matches!(
+        block_on(service.reload(writer()).link_component(&foreign)),
+        Err(LifecycleError::ForeignApp { component }) if component == "foreign"
+    ));
+    assert_failed_reload_unchanged(&service, &events);
+
+    block_on(service.reload(component())).unwrap();
+    assert_eq!(
+        block_on(service.call(TRANSLATOR, "translate", vec![Val::from("note")])).unwrap(),
+        [Val::from("translated: note")]
+    );
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| matches!(event, Event::Reload { .. }))
+            .count(),
+        1
+    );
+}
+
+fn assert_failed_reload_unchanged(service: &wasm_junction::Loaded, events: &Mutex<Vec<Event>>) {
+    assert!(service.get::<Export<false>>().is_ok());
+    assert_eq!(
+        block_on(service.call(TRANSLATOR, "translate", vec![Val::from("note")])).unwrap(),
+        [Val::from("translated: note")]
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::Reload { .. }))
+    );
 }
 
 #[test]
