@@ -93,11 +93,47 @@ struct ClaimedLinks<'a> {
     additions: LinkTable,
 }
 
+struct ProspectiveExports(HashMap<String, Vec<String>>);
+
+#[derive(Clone, Copy)]
+struct ComponentTargets<'a> {
+    handles: &'a [Loaded],
+    components: &'a BTreeMap<String, LoadedComponent>,
+    prospective: Option<&'a ProspectiveExports>,
+}
+
 impl ClaimedLinks<'_> {
     fn conflicts_with(&self, import: &str) -> bool {
         self.links.serves(import).is_some() || self.additions.serves(import).is_some()
     }
 }
+
+impl ProspectiveExports {
+    fn exports_interface(&self, component: &LoadedComponent, interface: &str) -> bool {
+        self.0.get(component.name.as_ref()).map_or_else(
+            || component.exports_interface(interface),
+            |exports| {
+                exports
+                    .iter()
+                    .any(|export| interfaces_compatible(interface, export))
+            },
+        )
+    }
+
+    fn get(&self, component: &str) -> Option<&[String]> {
+        self.0.get(component).map(Vec::as_slice)
+    }
+}
+
+impl ComponentTargets<'_> {
+    fn exports_interface(&self, component: &LoadedComponent, interface: &str) -> bool {
+        self.prospective.map_or_else(
+            || component.exports_interface(interface),
+            |prospective| prospective.exports_interface(component, interface),
+        )
+    }
+}
+
 impl LoadedComponent {
     fn export_name(&self, interface: &str) -> Option<Arc<str>> {
         self.generation
@@ -265,11 +301,32 @@ impl App {
         consumer: &str,
         identity: Option<&Arc<()>>,
         imports: &[String],
-        mut claimed: ClaimedLinks<'_>,
+        claimed: ClaimedLinks<'_>,
         targets: &[Loaded],
         components: &BTreeMap<String, LoadedComponent>,
     ) -> Result<LinkTable, LifecycleError> {
-        for target in targets {
+        self.linked_components_with(
+            consumer,
+            identity,
+            imports,
+            claimed,
+            ComponentTargets {
+                handles: targets,
+                components,
+                prospective: None,
+            },
+        )
+    }
+
+    fn linked_components_with(
+        &self,
+        consumer: &str,
+        identity: Option<&Arc<()>>,
+        imports: &[String],
+        mut claimed: ClaimedLinks<'_>,
+        targets: ComponentTargets<'_>,
+    ) -> Result<LinkTable, LifecycleError> {
+        for target in targets.handles {
             if !Arc::ptr_eq(&self.0, &target.app.0) {
                 return Err(LifecycleError::ForeignApp {
                     component: target.name().to_owned(),
@@ -280,13 +337,14 @@ impl App {
             {
                 return Err(LifecycleError::SelfLink);
             }
-            let component = components
+            let component = targets
+                .components
                 .get(target.name())
                 .filter(|component| Arc::ptr_eq(&component.identity, &target.identity))
                 .ok_or(LifecycleError::Unloaded)?;
             for import in imports
                 .iter()
-                .filter(|import| component.exports_interface(import))
+                .filter(|import| targets.exports_interface(component, import))
             {
                 if claimed.conflicts_with(import) {
                     return Err(LifecycleError::LinkConflict {

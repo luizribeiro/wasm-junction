@@ -4,9 +4,10 @@ use std::sync::Arc;
 use wasm_junction_core::{CompiledComponent, Signature};
 
 use super::{
-    App, ClaimedLinks, Generation, LifecycleError, LinkTable, LinkedImports, LinkedProvider,
-    LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
-    lock_or_recover, sorted_resource_exports, validate_link_signatures_with,
+    App, ClaimedLinks, ComponentTargets, Generation, LifecycleError, LinkTable, LinkedImports,
+    LinkedProvider, LoadedComponent, ProspectiveExports, Reload, interfaces_compatible,
+    linked_imports, linked_providers, lock_or_recover, sorted_resource_exports,
+    validate_link_signatures_with,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -155,7 +156,8 @@ impl App {
         )
     )]
     async fn reload_pending(&self, pending: Vec<PendingReload>) -> Result<(), LifecycleError> {
-        self.reload_link_view(&pending, &self.lock_components())?;
+        let prospective = prospective_exports(&pending);
+        self.reload_link_view(&pending, &self.lock_components(), &prospective)?;
         let mut compiled = Vec::with_capacity(pending.len());
         for replacement in &pending {
             compiled.push(
@@ -167,7 +169,7 @@ impl App {
             );
         }
         let mut components = self.lock_components();
-        let links = self.validate_reloads(&pending, &compiled, &components)?;
+        let links = self.validate_reloads(&pending, &compiled, &components, &prospective)?;
         let validated_consumers = pending
             .iter()
             .map(|replacement| replacement.name.clone())
@@ -230,9 +232,11 @@ impl App {
         pending: &[PendingReload],
         compiled: &[Arc<dyn CompiledComponent>],
         components: &BTreeMap<String, LoadedComponent>,
+        prospective: &ProspectiveExports,
     ) -> Result<Vec<LinkTable>, LifecycleError> {
-        let (reload_links, links_by_component) = self.reload_link_view(pending, components)?;
-        let signatures = signature_view(components, pending, compiled);
+        let (reload_links, links_by_component) =
+            self.reload_link_view(pending, components, prospective)?;
+        let signatures = signature_view(components, pending, compiled, prospective);
         let handles = lock_or_recover(&self.0.handle_counts);
         for (compiled, links) in compiled.iter().zip(&reload_links) {
             validate_link_signatures_with(&**compiled, links, |link, interface, function| {
@@ -265,6 +269,7 @@ impl App {
         &self,
         pending: &[PendingReload],
         components: &BTreeMap<String, LoadedComponent>,
+        prospective: &ProspectiveExports,
     ) -> Result<(Vec<LinkTable>, BTreeMap<String, LinkedImports>), LifecycleError> {
         validate_reload_targets(pending, components)?;
         let mut links_by_component = linked_imports(components);
@@ -273,7 +278,7 @@ impl App {
             let loaded = components
                 .get(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
-            let links = self.reload_links(replacement, loaded, components)?;
+            let links = self.reload_links(replacement, loaded, components, prospective)?;
             reload_links.push(links);
         }
         for (replacement, links) in pending.iter().zip(&reload_links) {
@@ -297,10 +302,11 @@ impl App {
         replacement: &PendingReload,
         loaded: &LoadedComponent,
         components: &std::collections::BTreeMap<String, LoadedComponent>,
+        prospective: &ProspectiveExports,
     ) -> Result<LinkTable, LifecycleError> {
         let retained = retained_links(&loaded.links, &replacement.imports);
         let mut links = retained.merged(&replacement.links);
-        let additions = self.linked_components(
+        let additions = self.linked_components_with(
             &replacement.name,
             Some(&loaded.identity),
             &replacement.imports,
@@ -308,8 +314,11 @@ impl App {
                 links: &replacement.links,
                 additions: LinkTable::default(),
             },
-            &replacement.component_links,
-            components,
+            ComponentTargets {
+                handles: &replacement.component_links,
+                components,
+                prospective: Some(prospective),
+            },
         )?;
         links.replace_with(&additions);
         Ok(links)
@@ -364,6 +373,7 @@ fn signature_view(
     components: &BTreeMap<String, LoadedComponent>,
     pending: &[PendingReload],
     compiled: &[Arc<dyn CompiledComponent>],
+    prospective: &ProspectiveExports,
 ) -> SignatureView {
     let mut view = components
         .iter()
@@ -383,12 +393,27 @@ fn signature_view(
             replacement.name.clone(),
             SignatureGeneration {
                 identity: replacement.identity.clone(),
-                exports: replacement.exports.iter().cloned().map(Arc::from).collect(),
+                exports: prospective
+                    .get(&replacement.name)
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+                    .map(Arc::from)
+                    .collect(),
                 compiled: compiled.clone(),
             },
         );
     }
     view
+}
+
+fn prospective_exports(pending: &[PendingReload]) -> ProspectiveExports {
+    ProspectiveExports(
+        pending
+            .iter()
+            .map(|replacement| (replacement.name.clone(), replacement.exports.clone()))
+            .collect(),
+    )
 }
 
 fn refresh_validated_generations(

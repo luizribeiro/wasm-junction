@@ -332,6 +332,23 @@ const WRITER_SHAPE_WIT: &str = r"
     interface article { write: func(text: string, max: u32) -> u32; }
     world writer { import example:translate/translator@0.1.0; export article; }
 ";
+const GLOSSARY: &str = "example:glossary/glossary@0.1.0";
+const GLOSSARY_CLIENT: &str = "example:writer/client@1.0.0";
+const GLOSSARY_WIT: &str = r"
+    package example:glossary@0.1.0;
+    interface glossary { define: func(word: string) -> string; }
+    world provider { export glossary; }
+";
+const EMPTY_WRITER_WIT: &str = r"
+    package example:writer@1.0.0;
+    interface client { define: func(word: string) -> string; }
+    world writer { export client; }
+";
+const GLOSSARY_WRITER_WIT: &str = r"
+    package example:writer@1.0.0;
+    interface client { define: func(word: string) -> string; }
+    world writer { import example:glossary/glossary@0.1.0; export client; }
+";
 const MARKER_WIT: &str = r"
     package example:marker@1.0.0;
     interface marker { mark: func(); }
@@ -379,6 +396,53 @@ fn shape_writer() -> Component {
         "example:writer/writer@1.0.1",
     ))
     .unwrap()
+}
+
+fn glossary() -> Component {
+    Component::from_bytes(component_bytes(GLOSSARY_WIT, "provider")).unwrap()
+}
+
+fn empty_writer() -> Component {
+    Component::from_bytes(component_bytes(EMPTY_WRITER_WIT, "writer")).unwrap()
+}
+
+fn glossary_writer() -> Component {
+    Component::from_bytes(component_bytes_from(
+        &[
+            ("glossary.wit", GLOSSARY_WIT),
+            ("writer.wit", GLOSSARY_WRITER_WIT),
+        ],
+        "example:writer/writer@1.0.0",
+    ))
+    .unwrap()
+}
+
+fn glossary_batch(
+    provider_component: Component,
+    writer_component: Component,
+    link_writer: bool,
+) -> (
+    App,
+    wasm_junction::Loaded,
+    wasm_junction::Loaded,
+    Arc<Mutex<Vec<Event>>>,
+) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let provider = block_on(app.load("provider", provider_component)).unwrap();
+    let writer = app.load("writer", writer_component);
+    let writer = if link_writer {
+        writer.link_component(&provider)
+    } else {
+        writer
+    };
+    let writer = block_on(writer).unwrap();
+    events.lock().unwrap().clear();
+    (app, provider, writer, events)
 }
 
 #[test]
@@ -966,6 +1030,116 @@ fn reload_all_is_atomic_on_signature_mismatch() {
         writer.reload(shape_writer()),
     ]))
     .unwrap();
+}
+
+#[test]
+fn reload_all_checks_the_batch_as_a_whole() {
+    for provider_first in [true, false] {
+        let (app, provider, writer, _events) =
+            glossary_batch(marker_component(), empty_writer(), false);
+        let provider_reload = provider.reload(glossary());
+        let writer_reload = writer.reload(glossary_writer()).link_component(&provider);
+
+        reload_batch(&app, provider_reload, writer_reload, provider_first).unwrap();
+        assert!(provider.get::<GlossaryExport>().is_ok());
+        assert_eq!(
+            block_on(writer.call(GLOSSARY_CLIENT, "define", vec![Val::from("junction")])).unwrap(),
+            [Val::from("defined: junction")]
+        );
+    }
+}
+
+#[test]
+fn reload_all_swap_loop_does_not_recompute_links() {
+    for provider_first in [true, false] {
+        let (app, provider, writer, events) = glossary_batch(glossary(), empty_writer(), false);
+        let provider_reload = provider.reload(marker_component()).force();
+        let writer_reload = writer.reload(glossary_writer()).link_component(&provider);
+
+        let error = reload_batch(&app, provider_reload, writer_reload, provider_first).unwrap_err();
+        assert_eq!(
+            error,
+            LifecycleError::MissingImports(vec![GLOSSARY.to_owned()])
+        );
+        assert!(provider.get::<GlossaryExport>().is_ok());
+        assert!(events.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn reload_all_drops_an_export_with_its_consumer_import() {
+    for provider_first in [true, false] {
+        let (app, provider, writer, events) = glossary_batch(glossary(), glossary_writer(), true);
+        assert!(matches!(
+            block_on(provider.reload(marker_component())),
+            Err(LifecycleError::InUse { ref dependents, .. }) if dependents == &["writer"]
+        ));
+        assert!(events.lock().unwrap().is_empty());
+        let provider_reload = provider.reload(marker_component());
+        let writer_reload = writer.reload(empty_writer());
+
+        reload_batch(&app, provider_reload, writer_reload, provider_first).unwrap();
+        assert!(provider.get::<Export<true>>().is_ok());
+        let error = block_on(writer.call(GLOSSARY_CLIENT, "define", vec![Val::from("junction")]))
+            .unwrap_err();
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    }
+}
+
+fn reload_batch(
+    app: &App,
+    provider: wasm_junction::Reload,
+    consumer: wasm_junction::Reload,
+    provider_first: bool,
+) -> Result<(), LifecycleError> {
+    if provider_first {
+        block_on(app.reload_all([provider, consumer]))
+    } else {
+        block_on(app.reload_all([consumer, provider]))
+    }
+}
+
+#[test]
+fn compatible_reload_all_refreshes_existing_component_links() {
+    let state = Arc::new(GenerationState::default());
+    let app = App::builder()
+        .engine(RoutingGenerationEngine(state.clone()))
+        .build()
+        .unwrap();
+    let translator = block_on(app.load("translator", v0_component())).unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&translator)).unwrap();
+    let other = block_on(app.load("other", marker_component())).unwrap();
+    state.release();
+
+    block_on(
+        app.reload_all([
+            translator.reload(
+                Component::from_bytes(component_bytes(TRANSLATOR_V0_REPLACEMENT_WIT, "service"))
+                    .unwrap(),
+            ),
+            other.reload(marker_component()),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+        .unwrap(),
+        [Val::from("new")]
+    );
+}
+
+struct GlossaryExport;
+
+impl InterfaceHandle for GlossaryExport {
+    const INTERFACE: &'static str = GLOSSARY;
+
+    fn from_app(_app: App, _component: Arc<str>) -> Self {
+        Self
+    }
 }
 
 #[test]

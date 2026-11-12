@@ -79,6 +79,11 @@ pub const STREAM_BINDGEN_HOST: &str = "test:bindgen-streams/host@1.0.0";
 /// The generated stream fixture's exported interface.
 pub const STREAM_BINDGEN_GUEST: &str = "test:bindgen-streams/guest@1.0.0";
 
+const CYCLE_FIRST: &str = "example:cycle/first-api@1.0.0";
+const CYCLE_SECOND: &str = "example:cycle/second-api@1.0.0";
+const TRANSLATOR: &str = "example:translate/translator@0.1.0";
+const GLOSSARY: &str = "example:glossary/glossary@0.1.0";
+
 /// Per-invocation data checked by the context propagation fixture.
 #[derive(Clone, Copy)]
 pub struct ContextMarker(pub u32);
@@ -730,39 +735,35 @@ impl CompiledComponent for UnusedComponent {
     ) -> BoxFuture<'_, Result<Vals, CallError>> {
         Box::pin(async move {
             match interface.as_ref() {
-                "example:cycle/first-api@1.0.0" => {
-                    imports
-                        .call(
-                            context,
-                            component,
-                            Arc::from("example:cycle/second-api@1.0.0"),
-                            function,
-                            args,
-                        )
-                        .await
+                CYCLE_FIRST => {
+                    forward_call(imports, context, component, CYCLE_SECOND, function, args).await
                 }
-                "example:cycle/second-api@1.0.0" => {
-                    imports
-                        .call(
-                            context,
-                            component,
-                            Arc::from("example:cycle/first-api@1.0.0"),
-                            function,
-                            args,
-                        )
-                        .await
+                CYCLE_SECOND => {
+                    forward_call(imports, context, component, CYCLE_FIRST, function, args).await
                 }
                 "example:writer/article@1.0.0" => {
-                    imports
-                        .call(
-                            context,
-                            component,
-                            Arc::from("example:translate/translator@0.1.0"),
-                            Arc::from("translate"),
-                            args,
-                        )
-                        .await
+                    forward_call(
+                        imports,
+                        context,
+                        component,
+                        TRANSLATOR,
+                        Arc::from("translate"),
+                        args,
+                    )
+                    .await
                 }
+                "example:writer/client@1.0.0" => {
+                    forward_call(
+                        imports,
+                        context,
+                        component,
+                        GLOSSARY,
+                        Arc::from("define"),
+                        args,
+                    )
+                    .await
+                }
+                GLOSSARY => glossary_definition(&args),
                 interface if interface.starts_with("example:translate/translator@") => {
                     let [wasm_junction::Val::String(text)] = args.as_slice() else {
                         return Err(CallError::trap("translator expected one string"));
@@ -828,6 +829,26 @@ impl CompiledComponent for UnusedComponent {
             }
         })
     }
+}
+
+async fn forward_call(
+    imports: Arc<dyn ImportDispatcher>,
+    context: InvocationContext,
+    component: Arc<str>,
+    interface: &'static str,
+    function: Arc<str>,
+    args: Vals,
+) -> Result<Vals, CallError> {
+    imports
+        .call(context, component, Arc::from(interface), function, args)
+        .await
+}
+
+fn glossary_definition(args: &[Val]) -> Result<Vals, CallError> {
+    let [Val::String(word)] = args else {
+        return Err(CallError::trap("glossary expected one string"));
+    };
+    Ok(vec![Val::from(format!("defined: {word}"))])
 }
 
 fn context_values(context: &InvocationContext) -> Result<Vals, CallError> {
