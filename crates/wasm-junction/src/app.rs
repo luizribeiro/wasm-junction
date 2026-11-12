@@ -25,6 +25,8 @@ use crate::{
 mod lifecycle;
 
 static HOST: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("host"));
+static DEFAULT_WASI: LazyLock<Arc<WasiSettings>> =
+    LazyLock::new(|| Arc::new(WasiSettings::default()));
 
 /// An application assembled from middleware and WebAssembly components.
 #[derive(Clone)]
@@ -568,7 +570,7 @@ impl App {
     ) -> Result<Vals, CallError> {
         self.check_call_depth(&context)?;
         let context = context.with_invocation_id(self.next_invocation_id()?);
-        let (imports, signature) = {
+        let (imports, wasi, signature) = {
             let components = self.lock_components();
             let loaded = components
                 .get(component)
@@ -608,10 +610,14 @@ impl App {
                     "function `{resolved}.{function}` changed signature after reload"
                 )));
             }
-            (GenerationImports::new(self, loaded), signature)
+            (
+                GenerationImports::new(self, loaded),
+                wasi_settings(loaded),
+                signature,
+            )
         };
         let component_name = imports.component.clone();
-        let context = context.with_wasi(Self::wasi_for(self, &component_name));
+        let context = context.with_wasi(wasi);
         let call = call_for_invocation(
             &context,
             Call::new(Caller::Host, component_name.clone(), signature, args),
@@ -675,6 +681,7 @@ impl App {
                     ResolvedImport::Component {
                         callee,
                         interface,
+                        wasi,
                         generation_changed,
                     },
                     expected,
@@ -684,7 +691,7 @@ impl App {
                         expected.ok_or_else(|| missing_signature(&interface, &function))?;
                     let context = context
                         .descend()
-                        .with_wasi(Self::wasi_for(self, &name))
+                        .with_wasi(wasi)
                         .with_invocation_id(self.next_invocation_id()?);
                     self.check_call_depth(&context)?;
                     let invocation = context.invocation_id();
@@ -887,20 +894,6 @@ impl App {
         }
     }
 
-    #[cfg(feature = "wasi")]
-    fn wasi_for(app: &Self, component: &str) -> WasiSettings {
-        app.lock_components()
-            .get(component)
-            .and_then(|component| component.links.wasi_settings())
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    #[cfg(not(feature = "wasi"))]
-    fn wasi_for(_app: &Self, _component: &str) -> WasiSettings {
-        WasiSettings::default()
-    }
-
     fn ensure_invocation_id(
         &self,
         context: InvocationContext,
@@ -1029,6 +1022,7 @@ impl App {
                         }
                     })?,
                     callee: GenerationImports::new(&caller.app, component),
+                    wasi: wasi_settings(component),
                     generation_changed: !Arc::ptr_eq(
                         &component.generation.validation_identity,
                         &target.validated_generation,
@@ -1078,6 +1072,20 @@ enum ResolveError {
     ComponentUnloaded(String),
 }
 
+#[cfg(feature = "wasi")]
+fn wasi_settings(component: &LoadedComponent) -> Arc<WasiSettings> {
+    component
+        .links
+        .wasi_settings()
+        .cloned()
+        .unwrap_or_else(|| DEFAULT_WASI.clone())
+}
+
+#[cfg(not(feature = "wasi"))]
+fn wasi_settings(_component: &LoadedComponent) -> Arc<WasiSettings> {
+    DEFAULT_WASI.clone()
+}
+
 fn linked_provider<'a>(
     components: &'a BTreeMap<String, LoadedComponent>,
     caller: &GenerationImports,
@@ -1100,6 +1108,7 @@ enum ResolvedImport {
     Component {
         callee: GenerationImports,
         interface: Arc<str>,
+        wasi: Arc<WasiSettings>,
         generation_changed: bool,
     },
 }
@@ -2466,7 +2475,7 @@ enum LinkedProvider {
 struct LinkTable {
     entries: HashMap<String, LinkedProvider>,
     #[cfg(feature = "wasi")]
-    wasi: Option<WasiSettings>,
+    wasi: Option<Arc<WasiSettings>>,
 }
 
 impl LinkTable {
@@ -2505,7 +2514,7 @@ impl LinkTable {
     }
 
     #[cfg(feature = "wasi")]
-    fn wasi_settings(&self) -> Option<&WasiSettings> {
+    fn wasi_settings(&self) -> Option<&Arc<WasiSettings>> {
         self.wasi.as_ref()
     }
 }
@@ -2529,7 +2538,7 @@ impl LinkedProvider {
 fn provided_entries(
     kind: ProvidedKind,
     interfaces: &[&'static str],
-) -> (Vec<(String, LinkedProvider)>, Option<WasiSettings>) {
+) -> (Vec<(String, LinkedProvider)>, Option<Arc<WasiSettings>>) {
     match kind {
         ProvidedKind::Interface {
             interface,
@@ -2556,7 +2565,10 @@ fn provided_entries(
                     )
                 })
                 .collect(),
-            (name == WASI_PROVIDER_NAME).then_some(settings).flatten(),
+            (name == WASI_PROVIDER_NAME)
+                .then_some(settings)
+                .flatten()
+                .map(Arc::new),
         ),
     }
 }
@@ -2565,7 +2577,7 @@ fn provided_entries(
 fn provided_entries(
     kind: ProvidedKind,
     _interfaces: &[&'static str],
-) -> (Vec<(String, LinkedProvider)>, Option<WasiSettings>) {
+) -> (Vec<(String, LinkedProvider)>, Option<Arc<WasiSettings>>) {
     let ProvidedKind::Interface {
         interface,
         provider,

@@ -104,7 +104,7 @@ impl fmt::Debug for Extensions {
 pub struct InvocationContext {
     id: Option<InvocationId>,
     extensions: Extensions,
-    wasi: WasiSettings,
+    wasi: Arc<WasiSettings>,
     call_depth: usize,
 }
 
@@ -117,7 +117,7 @@ impl InvocationContext {
         Self {
             id: None,
             extensions,
-            wasi: WasiSettings::default(),
+            wasi: Arc::new(WasiSettings::default()),
             call_depth: 0,
         }
     }
@@ -147,7 +147,7 @@ impl InvocationContext {
     /// Returns the WASI configuration captured for this invocation.
     #[doc(hidden)]
     #[must_use]
-    pub const fn wasi(&self) -> &WasiSettings {
+    pub fn wasi(&self) -> &WasiSettings {
         &self.wasi
     }
 
@@ -166,7 +166,7 @@ impl InvocationContext {
     /// Replaces the captured WASI configuration while preserving per-call data and depth.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_wasi(&self, wasi: WasiSettings) -> Self {
+    pub fn with_wasi(&self, wasi: Arc<WasiSettings>) -> Self {
         Self {
             id: self.id,
             extensions: self.extensions.clone(),

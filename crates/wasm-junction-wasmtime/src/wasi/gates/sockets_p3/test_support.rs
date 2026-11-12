@@ -53,7 +53,7 @@ pub(super) fn store() -> Store<StoreData> {
         .allow_ip_name_lookup(true);
     let context = InvocationContext::default()
         .with_invocation_id(InvocationId::__from_counter(1))
-        .with_wasi(WasiSettings::new());
+        .with_wasi(Arc::new(WasiSettings::new()));
     Store::new(
         &engine,
         StoreData::for_wasi_test(Arc::new(Pass), context, WasiState::new(builder.build())),

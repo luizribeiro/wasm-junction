@@ -3,17 +3,22 @@
 #![cfg(feature = "wasi")]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use wasm_junction::wasi::{self, Access, WasiProvider};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, ChannelDirection, Component, Event, InvocationId,
     LifecycleError, Loaded, Middleware, Next, Val, Vals,
 };
+use wasm_junction_conformance::ConsentGate;
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
 const RELOAD_EXPORT: &str = "test:wasi-reload/probe@0.1.0";
+const SNAPSHOT_SWAPS: usize = 400;
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(60);
 
 struct TestDirectory(PathBuf);
 
@@ -251,6 +256,126 @@ fn reload_can_add_filesystem_imports_with_a_fresh_wasi_provider() {
             .unwrap(),
         [Val::from("reloaded note")]
     );
+}
+
+fn spawn_probe_reads(
+    component: &Loaded,
+    stop: &Arc<AtomicBool>,
+) -> std::sync::mpsc::Receiver<Vec<Result<Vals, CallError>>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let caller = component.clone();
+    let stop = stop.clone();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut results = Vec::new();
+        loop {
+            results.push(runtime.block_on(caller.call(RELOAD_EXPORT, "read", Vec::new())));
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+        }
+        let _ = sender.send(results);
+    });
+    receiver
+}
+
+struct SnapshotFixture {
+    analyzer: Loaded,
+    gate: ConsentGate,
+    runtime: tokio::runtime::Runtime,
+    environment: Component,
+    filesystem: Component,
+    directory: TestDirectory,
+}
+
+impl SnapshotFixture {
+    fn new() -> Self {
+        let gate = ConsentGate::new(RELOAD_EXPORT, "read");
+        let app = App::builder()
+            .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+            .middleware(gate.clone())
+            .build()
+            .unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let environment =
+            Component::from_bytes(wasm_junction_test_guests::WASI_RELOAD_ENVIRONMENT).unwrap();
+        let analyzer = runtime
+            .block_on(
+                app.load("analyzer", environment.clone())
+                    .link(wasi::provider().env("NOTE", "alice"))
+                    .into_future(),
+            )
+            .unwrap();
+        Self {
+            analyzer,
+            gate,
+            runtime,
+            environment,
+            filesystem: Component::from_bytes(wasm_junction_test_guests::WASI_RELOAD_FILESYSTEM)
+                .unwrap(),
+            directory: TestDirectory::with_contents("snapshot", "bob's secret"),
+        }
+    }
+
+    fn reload(&self, component: &Component, wasi: WasiProvider) {
+        self.runtime
+            .block_on(
+                self.analyzer
+                    .reload(component.clone())
+                    .link(wasi)
+                    .into_future(),
+            )
+            .unwrap();
+    }
+
+    fn swap_to_bob(&self) {
+        self.reload(
+            &self.filesystem,
+            wasi::provider().env("NOTE", "bob").preopen(
+                &self.directory.0,
+                "/notes",
+                Access::ReadOnly,
+            ),
+        );
+    }
+
+    fn swap_to_alice(&self) {
+        self.reload(&self.environment, wasi::provider().env("NOTE", "alice"));
+    }
+
+    fn assert_consistent(results: Vec<Result<Vals, CallError>>) {
+        let consistent = [Val::from("alice"), Val::from("bob's secret")];
+        for values in results {
+            let values = values.unwrap();
+            assert!(consistent.contains(&values[0]), "{values:?}");
+        }
+    }
+}
+
+#[test]
+fn callee_generation_and_wasi_settings_from_one_snapshot() {
+    let fixture = SnapshotFixture::new();
+
+    let stop = Arc::new(AtomicBool::new(true));
+    fixture.gate.park_next().unwrap();
+    let parked = spawn_probe_reads(&fixture.analyzer, &stop);
+    fixture.runtime.block_on(fixture.gate.wait_until_entered());
+    fixture.swap_to_bob();
+    fixture.gate.release();
+    SnapshotFixture::assert_consistent(parked.recv_timeout(SNAPSHOT_TIMEOUT).unwrap());
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let racing = spawn_probe_reads(&fixture.analyzer, &stop);
+    for _ in 0..SNAPSHOT_SWAPS {
+        fixture.swap_to_alice();
+        fixture.swap_to_bob();
+    }
+    stop.store(true, Ordering::Release);
+    SnapshotFixture::assert_consistent(racing.recv_timeout(SNAPSHOT_TIMEOUT).unwrap());
 }
 
 fn read_environment(component: &Loaded, runtime: &tokio::runtime::Runtime, name: &str) -> Vals {
