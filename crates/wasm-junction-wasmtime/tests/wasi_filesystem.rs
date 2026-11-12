@@ -378,6 +378,56 @@ fn callee_generation_and_wasi_settings_from_one_snapshot() {
     SnapshotFixture::assert_consistent(racing.recv_timeout(SNAPSHOT_TIMEOUT).unwrap());
 }
 
+#[test]
+fn in_flight_file_read_never_uses_a_reused_name_preopen() {
+    let alice = TestDirectory::with_contents("reuse-alice", "alice's note");
+    let bob = TestDirectory::with_contents("reuse-bob", "bob's note");
+    let gate = ConsentGate::new("wasi:filesystem/preopens@0.2.12", "get-directories");
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let load = |directory: &TestDirectory| {
+        runtime
+            .block_on(
+                app.load("notes", Component::from_bytes(COMPONENT).unwrap())
+                    .link(wasi::provider().preopen(&directory.0, "/data", Access::ReadOnly))
+                    .into_future(),
+            )
+            .unwrap()
+    };
+    let old = load(&alice);
+
+    gate.park_next().unwrap();
+    let reading = old.clone();
+    let read = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(reading.call(EXPORT, "read-file", vec![Val::from("/data/note.txt")]))
+    });
+    runtime.block_on(gate.wait_until_entered());
+    runtime
+        .block_on(old.unload().force().into_future())
+        .unwrap();
+    let newcomer = load(&bob);
+    gate.release();
+
+    let error = read.join().unwrap().unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("was unloaded"), "{error}");
+    assert_eq!(
+        read_note(&newcomer, &runtime),
+        [Val::Result(Ok(Some(Box::new(Val::from("bob's note")))))]
+    );
+}
+
 fn read_environment(component: &Loaded, runtime: &tokio::runtime::Runtime, name: &str) -> Vals {
     runtime
         .block_on(component.call(EXPORT, "read", vec![Val::from(name)]))

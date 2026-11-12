@@ -27,10 +27,8 @@ use wasm_junction::{
     InterfaceHandle, LifecycleError, Loaded, Middleware, Next, Resource, Signature, TrapCode, Val,
     ValType, Vals,
 };
-#[cfg(feature = "wasi")]
-use wasm_junction_conformance::ConsentGate;
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, LifecycleStressShape, NOTES,
+    CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, LifecycleStressShape, NOTES,
     RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
     RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE, Trace, WRITER, component, cycle_a_component,
     cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
@@ -641,6 +639,49 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     );
     assert_eq!(host.active_resources(), 1);
     drop_host_resource(&component, file);
+}
+
+#[test]
+fn in_flight_resource_calls_never_reach_a_reused_name() {
+    let gate = ConsentGate::new(RESOURCE_HOST, "[constructor]session");
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    let load = |host: &ResourceHost| {
+        block_on(
+            app.load(
+                "resource-client",
+                Component::from_bytes(resource_component()).unwrap(),
+            )
+            .link(host.clone().provided()),
+        )
+        .unwrap()
+    };
+    let alice = ResourceHost::default();
+    let bob = ResourceHost::default();
+    let old = load(&alice);
+
+    gate.park_next().unwrap();
+    let calling = old.clone();
+    let run = std::thread::spawn(move || {
+        block_on(calling.call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)]))
+    });
+    block_on(gate.wait_until_entered());
+    block_on(old.unload().force()).unwrap();
+    let newcomer = load(&bob);
+    gate.release();
+
+    let error = run.join().unwrap().unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("was unloaded"), "{error}");
+    assert_eq!((bob.active_resources(), bob.profile_calls()), (0, 0));
+    assert_eq!(
+        block_on(newcomer.call(RESOURCE_CLIENT, "run", vec![Val::Bool(false)])).unwrap(),
+        [Val::from("profile:Ada")]
+    );
+    assert_eq!((bob.active_resources(), bob.profile_calls()), (0, 1));
 }
 
 #[test]
