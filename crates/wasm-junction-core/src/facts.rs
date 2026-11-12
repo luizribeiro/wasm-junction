@@ -4,50 +4,58 @@ use std::sync::Arc;
 
 use crate::HostBound;
 use crate::wasi::filesystem::Preopen;
+use crate::wasi::http::OutgoingRequest;
 use crate::wasi::sockets::Addresses;
+
 mod sealed {
     pub trait Sealed {}
 }
 
-trait FactValue: Any + HostBound {
-    fn clone_box(&self) -> Box<dyn FactValue>;
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
+/// A host fact whose edits are applied to the operation the host performs.
+///
+/// This trait is sealed. [`wasi::http::OutgoingRequest`] is the only editable fact.
+pub trait EditableFact: sealed::Sealed + Any + Clone + HostBound {}
+
+#[derive(Clone)]
+enum Fact {
+    Filesystem(Preopen),
+    Sockets(Addresses),
+    Http(OutgoingRequest),
 }
 
-impl Clone for Box<dyn FactValue> {
-    fn clone(&self) -> Self {
-        self.as_ref().clone_box()
-    }
-}
-
-impl<T: Any + Clone + HostBound> FactValue for T {
-    fn clone_box(&self) -> Box<dyn FactValue> {
-        Box::new(self.clone())
-    }
-
+impl Fact {
     fn as_any(&self) -> &dyn Any {
-        self
+        match self {
+            Self::Filesystem(value) => value,
+            Self::Sockets(value) => value,
+            Self::Http(value) => value,
+        }
     }
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+        match self {
+            Self::Filesystem(value) => value,
+            Self::Sockets(value) => value,
+            Self::Http(value) => value,
+        }
     }
 }
-
-/// A host fact whose edits are applied to the operation the host performs.
-///
-/// This trait is sealed so the framework controls which host facts can be edited.
-pub trait EditableFact: sealed::Sealed + Any + Clone + HostBound {}
 
 /// A read-only typed view of the host fact resolved for one engine call.
 ///
 /// A call carries at most one fact. Middleware can inspect it but cannot construct, replace, or
 /// remove it. Only facts implementing [`EditableFact`] can be changed through
 /// `wasm_junction::Call::fact_mut`.
+///
+/// ```compile_fail
+/// use wasm_junction_core::{Facts, wasi::filesystem::Preopen};
+///
+/// let forged = Facts::__engine(Preopen::new(vec!["/private".to_owned()]));
+/// # let _ = forged;
+/// ```
 #[derive(Clone)]
 pub struct Facts {
-    value: Option<Arc<Box<dyn FactValue>>>,
+    value: Option<Arc<Fact>>,
 }
 
 impl Facts {
@@ -63,7 +71,7 @@ impl Facts {
     /// Returns the host fact of type `T`, if that fact applies to this call.
     #[must_use]
     pub fn get<T: Any + HostBound>(&self) -> Option<&T> {
-        self.value.as_deref()?.as_ref().as_any().downcast_ref()
+        self.value.as_deref()?.as_any().downcast_ref()
     }
 
     /// Returns whether the host fact on this call has type `T`.
@@ -74,7 +82,6 @@ impl Facts {
 
     fn get_mut<T: EditableFact>(&mut self) -> Option<&mut T> {
         Arc::make_mut(self.value.as_mut()?)
-            .as_mut()
             .as_any_mut()
             .downcast_mut()
     }
@@ -115,19 +122,31 @@ impl EngineFacts {
     /// Creates an engine call carrying filesystem paths.
     #[must_use]
     pub fn filesystem(value: Preopen) -> Self {
-        Self::one(value, false, 0)
+        Self::one(Fact::Filesystem(value), false, 0)
     }
 
     /// Creates an engine call carrying socket addresses.
     #[must_use]
     pub fn sockets(value: Addresses) -> Self {
-        Self::one(value, false, 0)
+        Self::one(Fact::Sockets(value), false, 0)
     }
 
-    fn one<T: Any + Clone + HostBound>(value: T, editable: bool, context_copies: usize) -> Self {
+    /// Creates an outgoing HTTP send whose request fact can be edited.
+    #[must_use]
+    pub fn outgoing_request(value: OutgoingRequest) -> Self {
+        Self::one(Fact::Http(value), true, 0)
+    }
+
+    /// Creates a derived HTTP-handle call with read-only request context.
+    #[must_use]
+    pub fn http_context(value: OutgoingRequest, context_copies: usize) -> Self {
+        Self::one(Fact::Http(value), false, context_copies)
+    }
+
+    fn one(value: Fact, editable: bool, context_copies: usize) -> Self {
         Self {
             facts: Facts {
-                value: Some(Arc::new(Box::new(value))),
+                value: Some(Arc::new(value)),
             },
             context_copies,
             editable,
@@ -154,13 +173,60 @@ impl EngineFacts {
 
 #[cfg(test)]
 mod tests {
-    use super::Facts;
+    use super::{EngineFacts, Facts};
+    use crate::wasi::http::{Method, OutgoingRequest};
+
+    fn request() -> OutgoingRequest {
+        OutgoingRequest::new(
+            Method::Get,
+            None,
+            Some("example.test".to_owned()),
+            None,
+            Vec::new(),
+        )
+    }
 
     #[test]
     fn empty_facts_have_no_value() {
         let facts = &Facts::EMPTY;
-        assert!(!facts.contains::<String>());
-        assert!(facts.get::<String>().is_none());
+        assert!(!facts.contains::<OutgoingRequest>());
+        assert!(facts.get::<OutgoingRequest>().is_none());
+    }
+
+    #[test]
+    fn facts_get_and_contains_their_single_type() {
+        let facts = EngineFacts::outgoing_request(request());
+        assert!(facts.facts().contains::<OutgoingRequest>());
+        assert_eq!(facts.facts().get::<OutgoingRequest>(), Some(&request()));
+    }
+
+    #[test]
+    fn cloning_copies_on_edit() {
+        let mut first = EngineFacts::outgoing_request(request());
+        let second = first.clone();
+        first
+            .fact_mut::<OutgoingRequest>()
+            .unwrap()
+            .headers
+            .push(("x-test".to_owned(), b"first".to_vec()));
+
+        assert_eq!(
+            first
+                .facts()
+                .get::<OutgoingRequest>()
+                .unwrap()
+                .headers
+                .len(),
+            1
+        );
+        assert!(
+            second
+                .facts()
+                .get::<OutgoingRequest>()
+                .unwrap()
+                .headers
+                .is_empty()
+        );
     }
 }
 

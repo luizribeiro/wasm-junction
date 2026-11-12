@@ -2,5 +2,7 @@
 
 /// Filesystem facts.
 pub mod filesystem;
+/// Outgoing HTTP facts.
+pub mod http;
 /// Socket facts.
 pub mod sockets;
