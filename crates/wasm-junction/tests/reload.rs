@@ -1103,5 +1103,27 @@ fn relink_vs_unload_linearizable() {
             reload.is_ok() || reload == Err(LifecycleError::Unloaded),
             "non-linear reload result: {reload:?}"
         );
+        let output = block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+        .unwrap();
+        assert_eq!(output, [Val::from("translated: draft")]);
+        if relink.is_ok() {
+            assert!(matches!(
+                block_on(google.unload()),
+                Err(LifecycleError::InUse { dependents, .. }) if dependents == ["writer"]
+            ));
+            block_on(deepl.unload()).unwrap();
+        } else {
+            assert!(matches!(
+                block_on(deepl.unload()),
+                Err(LifecycleError::InUse { dependents, .. }) if dependents == ["writer"]
+            ));
+            let error = block_on(google.call(TRANSLATOR_V0, "translate", vec![Val::from("draft")]))
+                .unwrap_err();
+            assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        }
     }
 }
