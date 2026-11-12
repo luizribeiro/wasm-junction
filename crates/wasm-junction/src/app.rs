@@ -69,7 +69,7 @@ struct LifecycleEvents {
 struct LifecycleEventState {
     next_delivery: u64,
     draining: bool,
-    pending: BTreeMap<u64, Event>,
+    pending: BTreeMap<u64, PendingLifecycleEvent>,
 }
 
 struct LifecycleEventDelivery<'a> {
@@ -98,6 +98,18 @@ struct Generation {
     imports: Vec<Arc<str>>,
     exports: Vec<Arc<str>>,
     compiled: Arc<dyn CompiledComponent>,
+}
+
+struct PendingLifecycleEvent {
+    ticket: u64,
+    event: Event,
+    retired: RetiredLifecycleValues,
+}
+
+#[derive(Default)]
+struct RetiredLifecycleValues {
+    links: Option<LinkTable>,
+    generation: Option<Arc<Generation>>,
 }
 
 #[derive(Clone)]
@@ -283,7 +295,7 @@ impl App {
         );
         let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit_lifecycle([(ticket, event)]);
+        self.emit_lifecycle([PendingLifecycleEvent::new(ticket, event)]);
         Ok(loaded)
     }
 
@@ -445,15 +457,17 @@ impl App {
         validate_linked_imports(&next.imports, &next.links)?;
         validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
-        component.links.replace_with(&replacement);
+        let retired = std::mem::replace(&mut component.links, next.links);
         let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit_lifecycle([(
+        self.emit_lifecycle([PendingLifecycleEvent::retiring(
             ticket,
             Event::Relink {
                 component: Arc::from(name),
                 interfaces,
             },
+            retired,
+            None,
         )]);
         Ok(())
     }
@@ -497,15 +511,17 @@ impl App {
         validate_linked_imports(&next.imports, &next.links)?;
         validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
-        component.links.replace_with(&replacement);
+        let retired = std::mem::replace(&mut component.links, next.links);
         let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit_lifecycle([(
+        self.emit_lifecycle([PendingLifecycleEvent::retiring(
             ticket,
             Event::Relink {
                 component: Arc::from(name),
                 interfaces,
             },
+            retired,
+            None,
         )]);
         Ok(())
     }
@@ -872,11 +888,11 @@ impl App {
             .fetch_add(1, Ordering::Relaxed)
     }
 
-    fn emit_lifecycle(&self, events: impl IntoIterator<Item = (u64, Event)>) {
+    fn emit_lifecycle(&self, events: impl IntoIterator<Item = PendingLifecycleEvent>) {
         let should_drain = {
             let mut state = lock_or_recover(&self.0.lifecycle_events.state);
-            for (ticket, event) in events {
-                state.pending.insert(ticket, event);
+            for event in events {
+                state.pending.insert(event.ticket, event);
             }
             let next = state.next_delivery;
             if state.draining || !state.pending.contains_key(&next) {
@@ -897,23 +913,24 @@ impl App {
             let pending = {
                 let mut state = lock_or_recover(&self.0.lifecycle_events.state);
                 let next = state.next_delivery;
-                let event = state.pending.remove(&next);
-                if event.is_none() {
+                let pending = state.pending.remove(&next);
+                if pending.is_none() {
                     state.draining = false;
                 }
-                event.map(|event| (next, event))
+                pending
             };
-            let Some((ticket, event)) = pending else {
+            let Some(mut pending) = pending else {
                 break;
             };
             let delivery = LifecycleEventDelivery {
                 events: &self.0.lifecycle_events,
-                ticket,
+                ticket: pending.ticket,
             };
+            drop_retired(&mut pending.retired, &mut first_panic);
             for middleware in self.0.middleware.iter() {
                 record_panic(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        middleware.event(&event);
+                        middleware.event(&pending.event);
                     })),
                     &mut first_panic,
                 );
@@ -1501,6 +1518,50 @@ impl Drop for LifecycleEventDelivery<'_> {
     fn drop(&mut self) {
         let mut state = lock_or_recover(&self.events.state);
         state.next_delivery = self.ticket.wrapping_add(1);
+    }
+}
+
+impl PendingLifecycleEvent {
+    fn new(ticket: u64, event: Event) -> Self {
+        Self {
+            ticket,
+            event,
+            retired: RetiredLifecycleValues::default(),
+        }
+    }
+
+    fn retiring(
+        ticket: u64,
+        event: Event,
+        links: LinkTable,
+        generation: Option<Arc<Generation>>,
+    ) -> Self {
+        Self {
+            ticket,
+            event,
+            retired: RetiredLifecycleValues {
+                links: Some(links),
+                generation,
+            },
+        }
+    }
+}
+
+fn drop_retired(
+    retired: &mut RetiredLifecycleValues,
+    first_panic: &mut Option<Box<dyn Any + Send>>,
+) {
+    if let Some(links) = retired.links.take() {
+        record_panic(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(links))),
+            first_panic,
+        );
+    }
+    if let Some(generation) = retired.generation.take() {
+        record_panic(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(generation))),
+            first_panic,
+        );
     }
 }
 
@@ -2885,7 +2946,7 @@ mod tests {
         let later_app = app.clone();
         let later_barrier = second_enqueued.clone();
         let later = std::thread::spawn(move || {
-            later_app.emit_lifecycle([(
+            later_app.emit_lifecycle([PendingLifecycleEvent::new(
                 second,
                 Event::Unload {
                     component: Arc::from("second"),
@@ -2894,7 +2955,7 @@ mod tests {
             later_barrier.wait();
         });
         second_enqueued.wait();
-        app.emit_lifecycle([(
+        app.emit_lifecycle([PendingLifecycleEvent::new(
             first,
             Event::Unload {
                 component: Arc::from("first"),

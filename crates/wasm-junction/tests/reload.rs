@@ -15,6 +15,7 @@ use support::{
     RoutingGenerationEngine, block_on, component_bytes, component_bytes_from, signed_component,
 };
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, Event, InterfaceHandle,
     LifecycleError, LookupError, Middleware, Next, Val, Vals,
@@ -78,6 +79,25 @@ impl Engine for EmptySignatureEngine {
 
 struct EmptySignatures;
 
+struct CallbackProvider(App);
+
+struct PanicProvider;
+
+struct FixedProvider(&'static str);
+
+struct CallbackGenerationEngine {
+    compiled: AtomicUsize,
+    state: Arc<CallbackGenerationState>,
+}
+
+#[derive(Default)]
+struct CallbackGenerationState {
+    app: Mutex<Option<App>>,
+    drops: AtomicUsize,
+}
+
+struct CallbackGeneration(Arc<CallbackGenerationState>);
+
 impl CompiledComponent for EmptySignatures {
     crate::empty_export_signatures!();
 
@@ -91,6 +111,90 @@ impl CompiledComponent for EmptySignatures {
         _args: Vals,
     ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+impl Provider for CallbackProvider {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        _call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { Ok(vec![Val::from("old")]) })
+    }
+}
+
+impl Drop for CallbackProvider {
+    fn drop(&mut self) {
+        drop(self.0.all::<Export<false>>());
+    }
+}
+
+impl Provider for PanicProvider {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        _call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { Ok(vec![Val::from("old")]) })
+    }
+}
+
+impl Drop for PanicProvider {
+    fn drop(&mut self) {
+        panic!("old provider drop panicked");
+    }
+}
+
+impl Provider for FixedProvider {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        _call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { Ok(vec![Val::from(self.0)]) })
+    }
+}
+
+impl Engine for CallbackGenerationEngine {
+    fn compile(
+        &self,
+        _bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        let compiled = self.compiled.fetch_add(1, Ordering::Relaxed);
+        let state = self.state.clone();
+        Box::pin(async move {
+            if compiled == 0 {
+                Ok(Arc::new(CallbackGeneration(state)) as Arc<dyn CompiledComponent>)
+            } else {
+                Ok(Arc::new(EmptySignatures) as Arc<dyn CompiledComponent>)
+            }
+        })
+    }
+}
+
+impl CompiledComponent for CallbackGeneration {
+    crate::empty_export_signatures!();
+
+    fn call(
+        &self,
+        _imports: Arc<dyn ImportDispatcher>,
+        _context: InvocationContext,
+        _component: Arc<str>,
+        _interface: Arc<str>,
+        _function: Arc<str>,
+        _args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
+impl Drop for CallbackGeneration {
+    fn drop(&mut self) {
+        let app = self.0.app.lock().unwrap().clone().unwrap();
+        drop(app.all::<Export<false>>());
+        self.0.drops.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1545,8 +1649,8 @@ fn middleware_observes_load_reload_and_unload_exports() {
     assert!(matches!(
         events.as_slice(),
         [
-            Event::Load { component, exports },
-            Event::Reload { component: reloaded, old_exports, new_exports },
+            Event::Load { component, exports, .. },
+            Event::Reload { component: reloaded, old_exports, new_exports, .. },
             Event::Unload { component: unloaded },
         ] if component.as_ref() == "service"
             && reloaded.as_ref() == "service"
@@ -1698,6 +1802,108 @@ fn panicking_batch_event_does_not_stop_lifecycle_delivery() {
     assert!(events.iter().any(
         |event| matches!(event, Event::Load { component, .. } if component.as_ref() == "after-panic")
     ));
+}
+
+#[test]
+fn old_provider_and_generation_dropped_outside_lock() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let writer = block_on(
+        app.load("writer", writer())
+            .link(provided(TRANSLATOR_IMPORT, CallbackProvider(app.clone()))),
+    )
+    .unwrap();
+    let relinking = writer.clone();
+    let (finished, outcome) = std::sync::mpsc::sync_channel(0);
+    let thread = std::thread::spawn(move || {
+        finished
+            .send(relinking.relink(provided(TRANSLATOR_IMPORT, FixedProvider("new"))))
+            .unwrap();
+    });
+    outcome
+        .recv_timeout(Duration::from_secs(10))
+        .expect("provider drop deadlocked")
+        .unwrap();
+    thread.join().unwrap();
+
+    let state = Arc::new(CallbackGenerationState::default());
+    let app = App::builder()
+        .engine(CallbackGenerationEngine {
+            compiled: AtomicUsize::new(0),
+            state: state.clone(),
+        })
+        .build()
+        .unwrap();
+    *state.app.lock().unwrap() = Some(app.clone());
+    let service = block_on(app.load("service", component())).unwrap();
+    block_on(service.reload(component())).unwrap();
+    assert_eq!(state.drops.load(Ordering::Relaxed), 1);
+    state.app.lock().unwrap().take();
+}
+
+#[test]
+fn provider_drop_panic_during_relink_leaves_links_consistent() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let loaded_writer = block_on(
+        app.load("writer", writer())
+            .link(provided(TRANSLATOR_IMPORT, PanicProvider)),
+    )
+    .unwrap();
+    events.lock().unwrap().clear();
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        loaded_writer.relink(provided(TRANSLATOR_IMPORT, FixedProvider("new")))
+    }));
+    assert!(outcome.is_err());
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [Event::Relink { component, .. }] if component.as_ref() == "writer"
+    ));
+    assert_eq!(
+        block_on(loaded_writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+        .unwrap(),
+        [Val::from("new")]
+    );
+    block_on(loaded_writer.reload(writer())).unwrap();
+}
+
+#[test]
+fn provider_drop_panic_during_reload_leaves_generation_consistent() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let loaded_writer = block_on(
+        app.load("writer", writer())
+            .link(provided(TRANSLATOR_IMPORT, PanicProvider)),
+    )
+    .unwrap();
+    events.lock().unwrap().clear();
+
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block_on(loaded_writer.reload(empty_writer()))
+    }));
+    assert!(outcome.is_err());
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [Event::Reload { component, .. }] if component.as_ref() == "writer"
+    ));
+    let error =
+        block_on(loaded_writer.call(GLOSSARY_CLIENT, "define", vec![Val::from("junction")]))
+            .unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    block_on(loaded_writer.reload(marker_component())).unwrap();
+    assert!(loaded_writer.get::<Export<true>>().is_ok());
 }
 
 fn reload_events_follow_swap_order() {

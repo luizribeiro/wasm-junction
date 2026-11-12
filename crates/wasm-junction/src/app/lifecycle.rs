@@ -69,11 +69,13 @@ impl App {
             .insert(name.to_owned(), removed.generation.exports.clone());
         let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit_lifecycle([(
+        self.emit_lifecycle([super::PendingLifecycleEvent::retiring(
             ticket,
             crate::Event::Unload {
                 component: Arc::from(name),
             },
+            removed.links,
+            Some(removed.generation),
         )]);
         Ok(())
     }
@@ -199,34 +201,47 @@ impl App {
         loaded.sort_by_key(|(index, _)| *index);
         debug_assert_eq!(loaded.len(), pending.len());
         drop(target_order);
-        let mut events = Vec::with_capacity(pending.len());
+        let mut retired = Vec::with_capacity(pending.len());
         for (((replacement, compiled), links), (_, loaded)) in
             pending.into_iter().zip(compiled).zip(links).zip(loaded)
         {
-            loaded.links = links;
-            let old_exports = loaded.generation.exports.clone();
             let new_exports = replacement
                 .exports
                 .iter()
                 .cloned()
                 .map(Arc::from)
                 .collect::<Vec<_>>();
-            loaded.generation = Arc::new(Generation {
-                validation_identity: Arc::new(()),
-                imports: replacement.imports.into_iter().map(Arc::from).collect(),
-                exports: new_exports.clone(),
-                compiled,
-            });
-            events.push(crate::Event::Reload {
-                component: loaded.name.clone(),
-                old_exports,
-                new_exports,
-            });
+            let old_links = std::mem::replace(&mut loaded.links, links);
+            let old_generation = std::mem::replace(
+                &mut loaded.generation,
+                Arc::new(Generation {
+                    validation_identity: Arc::new(()),
+                    imports: replacement.imports.into_iter().map(Arc::from).collect(),
+                    exports: new_exports.clone(),
+                    compiled,
+                }),
+            );
+            retired.push((
+                crate::Event::Reload {
+                    component: loaded.name.clone(),
+                    old_exports: old_generation.exports.clone(),
+                    new_exports,
+                },
+                old_links,
+                Some(old_generation),
+            ));
         }
         refresh_validated_generations(&mut components, &validated_consumers, &validated_providers);
-        let events = events
+        let events = retired
             .into_iter()
-            .map(|event| (self.next_lifecycle_event(), event))
+            .map(|(event, links, generation)| {
+                super::PendingLifecycleEvent::retiring(
+                    self.next_lifecycle_event(),
+                    event,
+                    links,
+                    generation,
+                )
+            })
             .collect::<Vec<_>>();
         drop(components);
         self.emit_lifecycle(events);
