@@ -1,10 +1,27 @@
+use std::cell::RefCell;
 use std::convert::Infallible;
+use std::sync::Arc;
 
-use wasm_junction_core::{ResourceIssuer, StreamHandle};
+use wasm_junction_core::{InvocationContext, ResourceIssuer, StreamHandle};
 
+use super::App;
 use super::nested::{find_leaf, try_for_each_leaf_mut};
 use crate::provider::HostProvider;
-use crate::{CallError, Val, ValType};
+use crate::{CallContext, CallError, Caller, Resource, ResourceOwnership, Val, ValType};
+
+/// Returns the owned handles in `values`, which a refused value must drop.
+fn owned_resources(values: &[Val]) -> Vec<Resource> {
+    let owned = RefCell::new(Vec::new());
+    find_leaf(values, &|value| {
+        if let Val::Resource(resource) = value
+            && resource.ownership() == ResourceOwnership::Own
+        {
+            owned.borrow_mut().push(resource.clone());
+        }
+        false
+    });
+    owned.into_inner()
+}
 
 /// Checks the handles a host provider receives against the provider that issued them.
 ///
@@ -12,7 +29,10 @@ use crate::{CallError, Val, ValType};
 /// handle passed to a host provider must come from that provider, whatever interface defines it.
 #[derive(Clone)]
 pub(super) struct IssuerCheck {
+    pub(super) app: App,
     pub(super) host: HostProvider,
+    pub(super) caller: Caller,
+    pub(super) invocation: InvocationContext,
 }
 
 impl IssuerCheck {
@@ -30,6 +50,42 @@ impl IssuerCheck {
                 resource.id()
             ))),
             _ => Ok(()),
+        }
+    }
+
+    /// Checks the items of each argument stream that can carry handles as the provider reads them.
+    ///
+    /// A refused item fails the read, and its owned handles are dropped at their issuers.
+    pub(super) fn check_streams<'a>(
+        &self,
+        interface: &str,
+        args: &mut [Val],
+        types: impl Iterator<Item = &'a ValType>,
+    ) {
+        for (value, ty) in args.iter_mut().zip(types) {
+            for_each_resource_stream(value, ty, &mut |stream, item| {
+                let check = self.clone();
+                let interface: Arc<str> = Arc::from(interface);
+                let item = item.clone();
+                *stream = stream.take().__check_items(move |mut value| {
+                    if let Err(error) =
+                        check.refuse_foreign(&interface, std::slice::from_ref(&value))
+                    {
+                        let cx = CallContext::new(check.caller.clone(), check.invocation.clone());
+                        return Err(check.app.release_resources(
+                            &cx,
+                            owned_resources(std::slice::from_ref(&value)),
+                            error,
+                        ));
+                    }
+                    check.check_streams(
+                        &interface,
+                        std::slice::from_mut(&mut value),
+                        [&item].into_iter(),
+                    );
+                    Ok(value)
+                });
+            });
         }
     }
 }
@@ -123,13 +179,10 @@ mod tests {
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
-    use std::sync::Arc;
+    use wasm_junction_core::{CompiledComponent, Engine, EngineError};
 
     use super::*;
-    use crate::{
-        BoxFuture, Call, CallContext, CallErrorKind, InputStream, OutputStream, Resource,
-        ResourceOwnership, Vals,
-    };
+    use crate::{BoxFuture, Call, CallErrorKind, InputStream, OutputStream, Vals};
 
     const KEYS: &str = "example:keys/sessions@0.1.0";
     const NOTES: &str = "example:notes/files@0.1.0";
@@ -143,6 +196,17 @@ mod tests {
             _call: Call,
         ) -> BoxFuture<'a, Result<Vals, CallError>> {
             Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+    }
+
+    struct UnusedEngine;
+
+    impl Engine for UnusedEngine {
+        fn compile(
+            &self,
+            _bytes: Arc<[u8]>,
+        ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
+            Box::pin(async { Err(EngineError::new("unused engine")) })
         }
     }
 
@@ -166,7 +230,12 @@ mod tests {
     }
 
     fn check(host: &HostProvider) -> IssuerCheck {
-        IssuerCheck { host: host.clone() }
+        IssuerCheck {
+            app: App::builder().engine(UnusedEngine).build().unwrap(),
+            host: host.clone(),
+            caller: Caller::Component(Arc::from("signer")),
+            invocation: InvocationContext::default(),
+        }
     }
 
     fn issuer_of(value: &Val) -> Option<&ResourceIssuer> {
@@ -229,5 +298,32 @@ mod tests {
             assert_eq!(error.kind(), CallErrorKind::Unavailable);
             assert!(error.to_string().contains("#0"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_streamed_handle_from_another_issuer_fails_the_read() {
+        let (keys, relinked) = (
+            HostProvider::new(Arc::new(Keys)),
+            HostProvider::new(Arc::new(Keys)),
+        );
+        let mut items = vec![session(0)];
+        record_issuer(&mut items, None, keys.issuer());
+        let mut args = vec![Val::from(OutputStream::from_items(items))];
+
+        check(&relinked).check_streams(
+            KEYS,
+            &mut args,
+            [&ValType::Stream(Some(Box::new(session_type())))].into_iter(),
+        );
+
+        let [Val::Stream(stream)] = args.as_mut_slice() else {
+            panic!("stream was replaced");
+        };
+        let items = InputStream::<Resource>::from_handle(stream.take()).unwrap();
+        let error = ready(items.read_all()).unwrap_err();
+        assert!(
+            error.to_string().contains("not issued by the provider"),
+            "{error}"
+        );
     }
 }

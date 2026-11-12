@@ -663,7 +663,12 @@ impl App {
                         .or(expected)
                         .ok_or_else(|| missing_signature(&interface, &function))?,
                     Arc::new(HostTarget {
-                        check: IssuerCheck { host: provider },
+                        check: IssuerCheck {
+                            app: self.clone(),
+                            host: provider,
+                            caller: Caller::Component(caller.component.clone()),
+                            invocation: context.clone(),
+                        },
                         context: context.clone(),
                         received_signature: ReceivedSignature::default(),
                     }),
@@ -790,12 +795,38 @@ impl App {
             Some(provider) => provider,
             None => self.linked_resource_owner(caller, resource.interface())?,
         };
+        self.drop_at(cx, &provider, resource)
+    }
+
+    fn drop_at(
+        &self,
+        cx: &CallContext,
+        provider: &Arc<dyn Provider>,
+        resource: Resource,
+    ) -> Result<(), CallError> {
         self.emit_resource_drop(
             cx.invocation_id()
                 .ok_or_else(|| CallError::trap("resource drop has no invocation id"))?,
             &resource,
         );
         provider.drop_resource(cx, resource)
+    }
+
+    /// Drops owned handles that a provider refused, at their issuers.
+    fn release_resources(
+        &self,
+        cx: &CallContext,
+        resources: Vec<Resource>,
+        mut error: CallError,
+    ) -> CallError {
+        for resource in resources {
+            if let Some(provider) = HostProvider::issuer_of(&resource)
+                && let Err(cleanup) = self.drop_at(cx, &provider, resource)
+            {
+                error = error.with_cleanup_error(cleanup);
+            }
+        }
+        error
     }
 
     fn linked_resource_owner(
@@ -1239,13 +1270,18 @@ struct HostTarget {
 }
 
 impl CallTarget for HostTarget {
-    fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+    fn call(&self, mut call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
         self.received_signature.record(&call);
         let check = self.check.clone();
         let invocation = self.context.with_extensions(call.extensions().clone());
         Box::pin(async move {
             let signature = call.shared_signature();
             check.refuse_foreign(call.interface(), call.raw_args())?;
+            check.check_streams(
+                signature.interface(),
+                call.raw_args_mut(),
+                signature.params().iter().map(|(_, ty)| ty),
+            );
             let context = CallContext::new(call.caller().clone(), invocation);
             let mut values = check.host.get().call(&context, call).await?;
             record_issuer(&mut values, signature.result(), check.host.issuer());

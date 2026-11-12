@@ -369,6 +369,10 @@ impl Call {
         &self.args
     }
 
+    pub(crate) fn raw_args_mut(&mut self) -> &mut [Val] {
+        &mut self.args
+    }
+
     pub(crate) fn into_target_parts(self) -> (Arc<str>, Arc<str>, Vals) {
         (
             self.signature.interface_arc(),

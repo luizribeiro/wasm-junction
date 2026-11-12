@@ -537,6 +537,52 @@ fn resource_handle_bound_to_issuing_provider_after_relink() {
     );
 }
 
+struct RelinkedPlugin {
+    first: Arc<ResourceHost>,
+    second: Arc<ResourceHost>,
+    plugin: Loaded,
+    session: Resource,
+}
+
+fn relinked_plugin() -> RelinkedPlugin {
+    let (first, second) = (
+        Arc::new(ResourceHost::default()),
+        Arc::new(ResourceHost::default()),
+    );
+    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let second_keys = resources::provider(second.clone());
+    let plugin = load_plugin(&app, "plugin", resources::provider(first.clone()));
+    let other = load_plugin(&app, "other", second_keys.clone());
+    let session = open_session(&plugin, "Ada");
+    open_session(&other, "Grace");
+    plugin.relink(second_keys).unwrap();
+    RelinkedPlugin {
+        first,
+        second,
+        plugin,
+        session,
+    }
+}
+
+#[test]
+fn streamed_handles_from_a_relinked_provider_are_refused() {
+    let relinked = relinked_plugin();
+
+    let error = call_plugin(
+        &relinked.plugin,
+        "consume-stream",
+        vec![OutputStream::from_items([relinked.session]).into()],
+    )
+    .unwrap_err();
+
+    assert!(
+        error.to_string().contains("not issued by the provider"),
+        "{error}"
+    );
+    assert_eq!(*relinked.first.dropped.lock().unwrap(), ["Ada"]);
+    assert!(relinked.second.dropped.lock().unwrap().is_empty());
+}
+
 #[test]
 fn resource_cleanup_after_reload_or_unload_reaches_its_issuer() {
     const BARE_WIT: &str = r"
