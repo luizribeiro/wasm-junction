@@ -22,8 +22,11 @@ use crate::{
     interfaces_compatible,
 };
 
+mod issuers;
 mod lifecycle;
 mod nested;
+
+use issuers::{IssuerCheck, record_issuer};
 
 use nested::{find_leaf, try_for_each_leaf_mut};
 
@@ -660,7 +663,7 @@ impl App {
                         .or(expected)
                         .ok_or_else(|| missing_signature(&interface, &function))?,
                     Arc::new(HostTarget {
-                        provider,
+                        check: IssuerCheck { host: provider },
                         context: context.clone(),
                         received_signature: ReceivedSignature::default(),
                     }),
@@ -783,7 +786,10 @@ impl App {
         caller: &GenerationImports,
         resource: Resource,
     ) -> Result<(), CallError> {
-        let provider = self.linked_resource_owner(caller, resource.interface())?;
+        let provider = match HostProvider::issuer_of(&resource) {
+            Some(provider) => provider,
+            None => self.linked_resource_owner(caller, resource.interface())?,
+        };
         self.emit_resource_drop(
             cx.invocation_id()
                 .ok_or_else(|| CallError::trap("resource drop has no invocation id"))?,
@@ -1227,7 +1233,7 @@ impl ImportDispatcher for GenerationImports {
 }
 
 struct HostTarget {
-    provider: HostProvider,
+    check: IssuerCheck,
     context: InvocationContext,
     received_signature: ReceivedSignature,
 }
@@ -1235,11 +1241,15 @@ struct HostTarget {
 impl CallTarget for HostTarget {
     fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
         self.received_signature.record(&call);
-        let provider = self.provider.clone();
+        let check = self.check.clone();
         let invocation = self.context.with_extensions(call.extensions().clone());
         Box::pin(async move {
+            let signature = call.shared_signature();
+            check.refuse_foreign(call.interface(), call.raw_args())?;
             let context = CallContext::new(call.caller().clone(), invocation);
-            provider.get().call(&context, call).await
+            let mut values = check.host.get().call(&context, call).await?;
+            record_issuer(&mut values, signature.result(), check.host.issuer());
+            Ok(values)
         })
     }
 
@@ -1800,6 +1810,9 @@ impl Loaded {
     /// call can observe it. WASI settings are instead captured when a call into the component
     /// starts, so relinking a [`crate::wasi::WasiProvider`] affects the next call into the
     /// component. Middleware continues to observe every call through either replacement.
+    /// Resource handles stay with the provider that issued them: methods on an older handle fail
+    /// [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable), and its drop still
+    /// reaches that provider, even after a reload or unload.
     ///
     /// ```
     /// # use wasm_junction::{CallContext, CallError, LifecycleError, Loaded};

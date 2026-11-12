@@ -467,7 +467,21 @@ fn resource_app_with_builder(
     provider: Provided,
 ) -> ResourceApp {
     let app = builder.build().unwrap();
-    let bytes = support::component_bytes_from(
+    ResourceApp {
+        component: load_plugin(&app, "plugin", provider),
+    }
+}
+
+fn load_plugin(app: &App, name: &str, provider: Provided) -> Loaded {
+    support::block_on(
+        app.load(name, Component::from_bytes(plugin_bytes()).unwrap())
+            .link(provider),
+    )
+    .unwrap()
+}
+
+fn plugin_bytes() -> Vec<u8> {
+    support::component_bytes_from(
         &[
             (
                 "resources.wit",
@@ -476,13 +490,89 @@ fn resource_app_with_builder(
             ("plugin.wit", PLUGIN_WIT),
         ],
         "test:resource-plugin/plugin@1.0.0",
-    );
-    let component = support::block_on(
-        app.load("plugin", Component::from_bytes(bytes).unwrap())
-            .link(provider),
     )
-    .unwrap();
-    ResourceApp { component }
+}
+
+fn call_plugin(plugin: &Loaded, function: &str, args: Vals) -> Result<Vals, CallError> {
+    support::block_on(plugin.call(support::RESOURCE_BINDGEN_CLIENT, function, args))
+}
+
+fn open_session(plugin: &Loaded, user: &str) -> Resource {
+    one_resource(&call_plugin(plugin, "open", vec![Val::from(user)]).unwrap())
+}
+
+#[test]
+fn resource_handle_bound_to_issuing_provider_after_relink() {
+    let (first, second) = (
+        Arc::new(ResourceHost::default()),
+        Arc::new(ResourceHost::default()),
+    );
+    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let second_keys = resources::provider(second.clone());
+    let plugin = load_plugin(&app, "plugin", resources::provider(first.clone()));
+    let other = load_plugin(&app, "other", second_keys.clone());
+    let session = open_session(&plugin, "Ada");
+    let other_session = open_session(&other, "Grace");
+    assert_eq!(session.id(), other_session.id());
+
+    plugin.relink(second_keys).unwrap();
+    let error = call_plugin(&plugin, "profile", vec![Val::Resource(session.borrow())]).unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(
+        error.to_string().contains("not issued by the provider"),
+        "{error}"
+    );
+    drop_guest_resource(&plugin, session).unwrap();
+
+    assert_eq!(*first.dropped.lock().unwrap(), ["Ada"]);
+    assert!(second.dropped.lock().unwrap().is_empty());
+    assert_eq!(
+        call_plugin(
+            &other,
+            "profile",
+            vec![Val::Resource(other_session.borrow())]
+        )
+        .unwrap(),
+        [Val::from("profile:Grace")]
+    );
+}
+
+#[test]
+fn resource_cleanup_after_reload_or_unload_reaches_its_issuer() {
+    const BARE_WIT: &str = r"
+        package test:bare-plugin@1.0.0;
+        interface client { ping: func() -> string; }
+        world bare { export client; }
+    ";
+    let host = Arc::new(ResourceHost::default());
+    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let reloaded = load_plugin(&app, "reloaded", resources::provider(host.clone()));
+    let unloaded = load_plugin(&app, "unloaded", resources::provider(host.clone()));
+    let sessions = [
+        (
+            open_session(&reloaded, "Ada"),
+            import_dispatcher(&reloaded).unwrap(),
+        ),
+        (
+            open_session(&unloaded, "Grace"),
+            import_dispatcher(&unloaded).unwrap(),
+        ),
+    ];
+
+    let bare =
+        support::component_bytes_from(&[("bare.wit", BARE_WIT)], "test:bare-plugin/bare@1.0.0");
+    support::block_on(reloaded.reload(Component::from_bytes(bare).unwrap())).unwrap();
+    support::block_on(unloaded.unload().force()).unwrap();
+    for (session, imports) in sessions {
+        support::block_on(imports.drop_resource(
+            InvocationContext::default(),
+            Arc::from("plugin"),
+            session,
+        ))
+        .unwrap();
+    }
+
+    assert_eq!(*host.dropped.lock().unwrap(), ["Ada", "Grace"]);
 }
 
 #[test]

@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 #[cfg(feature = "wasi")]
 use crate::__engine::WasiSettings;
+use wasm_junction_core::ResourceIssuer;
+
 use crate::{
     BoxFuture, Call, CallContext, CallError, HostBound, LinkTarget, Resource, Signature, Vals,
 };
@@ -78,19 +80,48 @@ pub fn provided_with_signatures(
     }
 }
 
-/// A linked host provider.
+/// A host provider and the issuer recorded on every resource it hands out.
+///
+/// Clones of one [`Provided`] share the issuer, so a handle stays valid wherever that value is
+/// linked. Building another `Provided` from the same host value makes a new issuer with its own
+/// resource tables, so handles never cross between the two.
 #[derive(Clone)]
 pub(crate) struct HostProvider {
     provider: Arc<dyn Provider>,
+    issuer: ResourceIssuer,
 }
 
+struct IssuedBy(Arc<dyn Provider>);
+
 impl HostProvider {
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "browser providers stay on one thread behind the engine-neutral Arc issuer"
+        )
+    )]
     pub(crate) fn new(provider: Arc<dyn Provider>) -> Self {
-        Self { provider }
+        Self {
+            issuer: ResourceIssuer::new(Arc::new(IssuedBy(provider.clone()))),
+            provider,
+        }
     }
 
     pub(crate) const fn get(&self) -> &Arc<dyn Provider> {
         &self.provider
+    }
+
+    pub(crate) const fn issuer(&self) -> &ResourceIssuer {
+        &self.issuer
+    }
+
+    /// Returns the provider that issued `resource`, wherever it is linked now.
+    pub(crate) fn issuer_of(resource: &Resource) -> Option<Arc<dyn Provider>> {
+        resource
+            .__issuer()?
+            .downcast_ref::<IssuedBy>()
+            .map(|issued| issued.0.clone())
     }
 }
 

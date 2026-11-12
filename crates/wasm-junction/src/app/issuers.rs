@@ -1,0 +1,233 @@
+use std::convert::Infallible;
+
+use wasm_junction_core::{ResourceIssuer, StreamHandle};
+
+use super::nested::{find_leaf, try_for_each_leaf_mut};
+use crate::provider::HostProvider;
+use crate::{CallError, Val, ValType};
+
+/// Checks the handles a host provider receives against the provider that issued them.
+///
+/// A handle's id means something only in the table of the provider that issued it, so every
+/// handle passed to a host provider must come from that provider, whatever interface defines it.
+#[derive(Clone)]
+pub(super) struct IssuerCheck {
+    pub(super) host: HostProvider,
+}
+
+impl IssuerCheck {
+    /// Fails `Unavailable` naming the first handle that another provider issued.
+    pub(super) fn refuse_foreign(&self, interface: &str, values: &[Val]) -> Result<(), CallError> {
+        let foreign = find_leaf(values, &|value| {
+            matches!(value, Val::Resource(resource)
+                if resource.__issuer().is_some_and(|issuer| issuer != self.host.issuer()))
+        });
+        match foreign {
+            Some(Val::Resource(resource)) => Err(CallError::unavailable(format!(
+                "resource `{}/{}#{}` was not issued by the provider linked to `{interface}`",
+                resource.interface(),
+                resource.name(),
+                resource.id()
+            ))),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Records `issuer` on each handle in `values`, including those that streams of type `ty` yield.
+pub(super) fn record_issuer(values: &mut [Val], ty: Option<&ValType>, issuer: &ResourceIssuer) {
+    let Ok(()) = try_for_each_leaf_mut(values, &mut |value| {
+        if let Val::Resource(resource) = value {
+            *resource = resource.clone().__with_issuer(issuer.clone());
+        }
+        Ok::<(), Infallible>(())
+    });
+    if let (Some(ty), [value]) = (ty, values) {
+        for_each_resource_stream(value, ty, &mut |stream, item| {
+            let (issuer, item) = (issuer.clone(), item.clone());
+            *stream = stream.take().map_items(move |mut value| {
+                record_issuer(std::slice::from_mut(&mut value), Some(&item), &issuer);
+                value
+            });
+        });
+    }
+}
+
+/// Visits each stream in `value` whose items, according to `ty`, can carry handles.
+fn for_each_resource_stream(
+    value: &mut Val,
+    ty: &ValType,
+    visit: &mut impl FnMut(&mut StreamHandle, &ValType),
+) {
+    if !may_hold_resource(ty) {
+        return;
+    }
+    match (value, ty) {
+        (Val::Stream(stream), ValType::Stream(Some(item))) => visit(stream, item),
+        (Val::List(values), ValType::List(item)) => {
+            for value in values {
+                for_each_resource_stream(value, item, visit);
+            }
+        }
+        (Val::Tuple(values), ValType::Tuple(types)) => {
+            for (value, ty) in values.iter_mut().zip(types) {
+                for_each_resource_stream(value, ty, visit);
+            }
+        }
+        (Val::Record(fields), ValType::Record(types)) => {
+            for ((_, value), (_, ty)) in fields.iter_mut().zip(types) {
+                for_each_resource_stream(value, ty, visit);
+            }
+        }
+        (
+            Val::Variant {
+                case,
+                value: Some(value),
+            },
+            ValType::Variant(cases),
+        ) => {
+            if let Some((_, Some(ty))) = cases.iter().find(|(name, _)| name.as_ref() == case) {
+                for_each_resource_stream(value, ty, visit);
+            }
+        }
+        (Val::Option(Some(value)), ValType::Option(ty))
+        | (Val::Result(Ok(Some(value))), ValType::Result { ok: Some(ty), .. })
+        | (Val::Result(Err(Some(value))), ValType::Result { err: Some(ty), .. }) => {
+            for_each_resource_stream(value, ty, visit);
+        }
+        _ => {}
+    }
+}
+
+fn may_hold_resource(ty: &ValType) -> bool {
+    match ty {
+        ValType::Resource { .. } => true,
+        ValType::List(item) | ValType::Option(item) => may_hold_resource(item),
+        ValType::Tuple(types) => types.iter().any(may_hold_resource),
+        ValType::Record(fields) => fields.iter().any(|(_, ty)| may_hold_resource(ty)),
+        ValType::Variant(cases) => cases
+            .iter()
+            .any(|(_, ty)| ty.as_ref().is_some_and(may_hold_resource)),
+        ValType::Result { ok, err } => [ok, err]
+            .into_iter()
+            .any(|ty| ty.as_deref().is_some_and(may_hold_resource)),
+        ValType::Stream(item) | ValType::Future(item) => {
+            item.as_deref().is_some_and(may_hold_resource)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::{
+        BoxFuture, Call, CallContext, CallErrorKind, InputStream, OutputStream, Resource,
+        ResourceOwnership, Vals,
+    };
+
+    const KEYS: &str = "example:keys/sessions@0.1.0";
+    const NOTES: &str = "example:notes/files@0.1.0";
+
+    struct Keys;
+
+    impl crate::provider::Provider for Keys {
+        fn call<'a>(
+            &'a self,
+            _cx: &'a CallContext,
+            _call: Call,
+        ) -> BoxFuture<'a, Result<Vals, CallError>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+    }
+
+    fn ready<F: Future>(future: F) -> F::Output {
+        match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("a finished stream was still pending"),
+        }
+    }
+
+    fn session(id: u32) -> Val {
+        Val::Resource(Resource::__owned(KEYS, "session", id))
+    }
+
+    fn session_type() -> ValType {
+        ValType::Resource {
+            interface: Arc::from(KEYS),
+            name: Arc::from("session"),
+            ownership: ResourceOwnership::Own,
+        }
+    }
+
+    fn check(host: &HostProvider) -> IssuerCheck {
+        IssuerCheck { host: host.clone() }
+    }
+
+    fn issuer_of(value: &Val) -> Option<&ResourceIssuer> {
+        let Val::Resource(resource) = value else {
+            panic!("expected a resource, got {value:?}");
+        };
+        resource.__issuer()
+    }
+
+    #[test]
+    fn issuer_is_recorded_on_nested_handles() {
+        let keys = HostProvider::new(Arc::new(Keys));
+        let mut values = vec![Val::Option(Some(Box::new(session(0))))];
+
+        record_issuer(&mut values, None, keys.issuer());
+
+        let [Val::Option(Some(value))] = values.as_slice() else {
+            panic!("option was replaced");
+        };
+        assert_eq!(issuer_of(value), Some(keys.issuer()));
+    }
+
+    #[test]
+    fn issuer_is_recorded_only_on_streams_typed_to_carry_handles() {
+        let keys = HostProvider::new(Arc::new(Keys));
+        let streamed = |ty| {
+            let mut values = vec![Val::from(OutputStream::from_items([session(0)]))];
+            record_issuer(&mut values, Some(&ty), keys.issuer());
+            let [Val::Stream(stream)] = values.as_mut_slice() else {
+                panic!("stream was replaced");
+            };
+            let items = InputStream::<Resource>::from_handle(stream.take()).unwrap();
+            ready(items.read_all()).unwrap()
+        };
+
+        let sessions = streamed(ValType::Stream(Some(Box::new(session_type()))));
+        let untyped = streamed(ValType::Stream(Some(Box::new(ValType::String))));
+
+        assert_eq!(sessions[0].__issuer(), Some(keys.issuer()));
+        assert_eq!(untyped[0].__issuer(), None);
+    }
+
+    #[test]
+    fn every_handle_from_another_issuer_is_refused() {
+        let (keys, relinked) = (
+            HostProvider::new(Arc::new(Keys)),
+            HostProvider::new(Arc::new(Keys)),
+        );
+        let mut held = vec![
+            session(0),
+            Val::Resource(Resource::__borrowed(NOTES, "file", 0)),
+        ];
+        record_issuer(&mut held, None, keys.issuer());
+
+        assert!(check(&keys).refuse_foreign(KEYS, &held).is_ok());
+        for value in &held {
+            let error = check(&relinked)
+                .refuse_foreign(KEYS, std::slice::from_ref(value))
+                .unwrap_err();
+            assert_eq!(error.kind(), CallErrorKind::Unavailable);
+            assert!(error.to_string().contains("#0"), "{error}");
+        }
+    }
+}
