@@ -49,8 +49,9 @@ pub use runner::{
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
-    EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,
-    EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, Trace,
+    EXPECTED_PINNED_RELOAD_TRACE, EXPECTED_RELINK_TRACE, EXPECTED_RELOAD_TRACE,
+    EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE,
+    EXPECTED_STREAM_TRACE, EXPECTED_TRACE, Trace,
 };
 pub use value_stream_host::ValueStreamHost;
 
@@ -132,6 +133,12 @@ pub fn translator_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/translator.wasm"))
 }
 
+/// Returns the replacement translator used by lifecycle stress scenarios.
+#[must_use]
+pub fn translator_v2_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/translator-v2.wasm"))
+}
+
 /// Returns the routed fixture's writer component.
 #[must_use]
 pub fn writer_component() -> &'static [u8] {
@@ -166,6 +173,12 @@ pub fn resource_component() -> &'static [u8] {
 #[must_use]
 pub fn resource_forger_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/resource-forger.wasm"))
+}
+
+/// Returns a component that defines and exports a guest-owned resource.
+#[must_use]
+pub fn owned_resource_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/owned-resource.wasm"))
 }
 
 /// Returns the component that exchanges resource streams with its host.

@@ -22,8 +22,9 @@ impl bindings::exports::example::notes::translator::Guest for Component {
     }
 
     fn translate_twice(text: String) -> String {
-        let text = decoration::decorate(&text);
-        translated(decoration::decorate(&text))
+        let first = translated(decoration::decorate(&text));
+        let second = translated(decoration::decorate(&text));
+        format!("{first},{second}")
     }
 
     async fn translate_async(text: String) -> String {

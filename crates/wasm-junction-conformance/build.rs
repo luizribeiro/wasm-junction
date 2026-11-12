@@ -20,8 +20,10 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=wit");
     println!("cargo::rerun-if-changed=trap-component.wat");
     println!("cargo::rerun-if-changed=resource-forger.wat");
+    println!("cargo::rerun-if-changed=owned-resource.wat");
     parse_component("trap-component.wat", "trap-component.wasm")?;
     parse_component("resource-forger.wat", "resource-forger.wasm")?;
+    parse_component("owned-resource.wat", "owned-resource.wasm")?;
     build(
         "guest/Cargo.toml",
         "notes_summary_guest.wasm",
@@ -32,6 +34,11 @@ fn main() -> io::Result<()> {
         "guest/Cargo.toml",
         "translator_guest.wasm",
         "translator.wasm",
+    )?;
+    build(
+        "guest/Cargo.toml",
+        "translator_v2_guest.wasm",
+        "translator-v2.wasm",
     )?;
     build("guest/Cargo.toml", "writer_guest.wasm", "writer.wasm")?;
     build("guest/Cargo.toml", "cycle_a_guest.wasm", "cycle-a.wasm")?;
