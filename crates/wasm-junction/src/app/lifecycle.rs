@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use wasm_junction_core::{CompiledComponent, Signature};
@@ -6,7 +6,8 @@ use wasm_junction_core::{CompiledComponent, Signature};
 use super::{
     App, ClaimedLinks, Generation, LifecycleError, LinkTable, LinkedImports, LinkedProvider,
     LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
-    lock_or_recover, sorted_resource_exports, validate_link_signatures, validate_linked_imports,
+    lock_or_recover, sorted_resource_exports, validate_link_signatures_with,
+    validate_linked_imports,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -21,6 +22,15 @@ struct PendingReload {
     identity: Arc<()>,
     force: bool,
 }
+
+#[derive(Clone)]
+struct SignatureGeneration {
+    identity: Arc<()>,
+    exports: Vec<Arc<str>>,
+    compiled: Arc<dyn CompiledComponent>,
+}
+
+type SignatureView = BTreeMap<String, SignatureGeneration>;
 
 impl App {
     pub(super) async fn unload_loaded(
@@ -46,7 +56,7 @@ impl App {
         if !force {
             let handles = lock_or_recover(&self.0.handle_counts);
             let links = linked_imports(&components);
-            let dependents = breaking_dependents(&components, &links, &handles, name, &[]);
+            let dependents = breaking_dependents(&components, &links, &handles, name, &[], None);
             if !dependents.is_empty() {
                 return Err(LifecycleError::InUse {
                     component: name.to_owned(),
@@ -79,9 +89,10 @@ impl App {
     /// - [`LifecycleError::DuplicateTarget`] when a target appears more than once in the batch.
     /// - [`LifecycleError::MissingImports`] when a replacement import has no link after
     ///   considering the complete batch.
+    /// - [`LifecycleError::SignatureMismatch`] when a replacement import differs from its link.
     /// - [`LifecycleError::ResourceExports`] when a replacement export defines a guest resource.
-    /// - [`LifecycleError::InUse`] when another component or live handle still uses an export a
-    ///   replacement would remove.
+    /// - [`LifecycleError::InUse`] when another component or live handle still uses an export or
+    ///   function shape a replacement would remove.
     /// - [`LifecycleError::Compile`] when the engine cannot compile a replacement.
     pub async fn reload_all(
         &self,
@@ -145,7 +156,7 @@ impl App {
         )
     )]
     async fn reload_pending(&self, pending: Vec<PendingReload>) -> Result<(), LifecycleError> {
-        self.validate_reloads(&pending, &self.lock_components())?;
+        self.reload_link_view(&pending, &self.lock_components())?;
         let mut compiled = Vec::with_capacity(pending.len());
         for replacement in &pending {
             compiled.push(
@@ -157,39 +168,9 @@ impl App {
             );
         }
         let mut components = self.lock_components();
-        self.validate_reloads(&pending, &components)?;
-        let handles = lock_or_recover(&self.0.handle_counts);
-        for (replacement, compiled) in pending.iter().zip(&compiled) {
-            if replacement.force {
-                continue;
-            }
-            let dependents = signature_breaking_dependents(
-                &components,
-                &handles,
-                &replacement.name,
-                &**compiled,
-            );
-            if !dependents.is_empty() {
-                return Err(LifecycleError::InUse {
-                    component: replacement.name.clone(),
-                    dependents,
-                });
-            }
-        }
-        drop(handles);
-        for (replacement, compiled) in pending.iter().zip(&compiled) {
-            let loaded = components
-                .get(&replacement.name)
-                .ok_or(LifecycleError::Unloaded)?;
-            let links = self.reload_links(replacement, loaded, &components)?;
-            validate_link_signatures(&**compiled, &links, &components)?;
-        }
+        let links = self.validate_reloads(&pending, &compiled, &components)?;
         let mut events = Vec::with_capacity(pending.len());
-        for (replacement, compiled) in pending.into_iter().zip(compiled) {
-            let loaded = components
-                .get(&replacement.name)
-                .ok_or(LifecycleError::Unloaded)?;
-            let links = self.reload_links(&replacement, loaded, &components)?;
+        for ((replacement, compiled), links) in pending.into_iter().zip(compiled).zip(links) {
             let loaded = components
                 .get_mut(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
@@ -222,25 +203,16 @@ impl App {
     fn validate_reloads(
         &self,
         pending: &[PendingReload],
-        components: &std::collections::BTreeMap<String, LoadedComponent>,
-    ) -> Result<(), LifecycleError> {
+        compiled: &[Arc<dyn CompiledComponent>],
+        components: &BTreeMap<String, LoadedComponent>,
+    ) -> Result<Vec<LinkTable>, LifecycleError> {
+        let (reload_links, links_by_component) = self.reload_link_view(pending, components)?;
+        let signatures = signature_view(components, pending, compiled);
         let handles = lock_or_recover(&self.0.handle_counts);
-        let mut links_by_component = linked_imports(components);
-        for replacement in pending {
-            let loaded = components
-                .get(&replacement.name)
-                .ok_or(LifecycleError::Unloaded)?;
-            if !Arc::ptr_eq(&replacement.identity, &loaded.identity) {
-                return Err(LifecycleError::Unloaded);
-            }
-            let next = links_by_component
-                .get_mut(&replacement.name)
-                .ok_or(LifecycleError::Unloaded)?;
-            let links = self.reload_links(replacement, loaded, components)?;
-            next.links = links;
-            next.imports.clone_from(&replacement.imports);
-        }
-        for replacement in pending {
+        for ((replacement, compiled), links) in pending.iter().zip(compiled).zip(&reload_links) {
+            validate_link_signatures_with(&**compiled, links, |link, interface, function| {
+                signatures.export_signature(link, interface, function)
+            })?;
             if !replacement.force {
                 let dependents = breaking_dependents(
                     components,
@@ -248,6 +220,7 @@ impl App {
                     &handles,
                     &replacement.name,
                     &replacement.exports,
+                    Some(&signatures),
                 );
                 if !dependents.is_empty() {
                     return Err(LifecycleError::InUse {
@@ -257,13 +230,34 @@ impl App {
                 }
             }
         }
+        drop(handles);
+        Ok(reload_links)
+    }
+
+    fn reload_link_view(
+        &self,
+        pending: &[PendingReload],
+        components: &BTreeMap<String, LoadedComponent>,
+    ) -> Result<(Vec<LinkTable>, BTreeMap<String, LinkedImports>), LifecycleError> {
+        validate_reload_targets(pending, components)?;
+        let mut links_by_component = linked_imports(components);
+        let mut reload_links = Vec::with_capacity(pending.len());
         for replacement in pending {
-            let links = links_by_component
+            let loaded = components
                 .get(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
+            let next = links_by_component
+                .get_mut(&replacement.name)
+                .ok_or(LifecycleError::Unloaded)?;
+            let links = self.reload_links(replacement, loaded, components)?;
+            next.links.clone_from(&links);
+            next.imports.clone_from(&replacement.imports);
+            reload_links.push(links);
+        }
+        for links in links_by_component.values() {
             validate_linked_imports(&links.imports, &links.links)?;
         }
-        Ok(())
+        Ok((reload_links, links_by_component))
     }
 
     fn reload_links(
@@ -319,12 +313,92 @@ fn pending_reload(
     })
 }
 
+fn validate_reload_targets(
+    pending: &[PendingReload],
+    components: &BTreeMap<String, LoadedComponent>,
+) -> Result<(), LifecycleError> {
+    for replacement in pending {
+        let loaded = components
+            .get(&replacement.name)
+            .ok_or(LifecycleError::Unloaded)?;
+        if !Arc::ptr_eq(&replacement.identity, &loaded.identity) {
+            return Err(LifecycleError::Unloaded);
+        }
+    }
+    Ok(())
+}
+
+fn signature_view(
+    components: &BTreeMap<String, LoadedComponent>,
+    pending: &[PendingReload],
+    compiled: &[Arc<dyn CompiledComponent>],
+) -> SignatureView {
+    let mut view = components
+        .iter()
+        .map(|(name, component)| {
+            (
+                name.clone(),
+                SignatureGeneration {
+                    identity: component.identity.clone(),
+                    exports: component.generation.exports.clone(),
+                    compiled: component.generation.compiled.clone(),
+                },
+            )
+        })
+        .collect::<SignatureView>();
+    for (replacement, compiled) in pending.iter().zip(compiled) {
+        view.insert(
+            replacement.name.clone(),
+            SignatureGeneration {
+                identity: replacement.identity.clone(),
+                exports: replacement.exports.iter().cloned().map(Arc::from).collect(),
+                compiled: compiled.clone(),
+            },
+        );
+    }
+    view
+}
+
+impl SignatureGeneration {
+    fn export_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+        let interface = self
+            .exports
+            .iter()
+            .find(|export| interfaces_compatible(interface, export))?;
+        self.compiled.export_signature(interface, function)
+    }
+}
+
+trait SignatureViewExt {
+    fn export_signature(
+        &self,
+        link: &super::ComponentLink,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<Signature>>;
+}
+
+impl SignatureViewExt for SignatureView {
+    fn export_signature(
+        &self,
+        link: &super::ComponentLink,
+        interface: &str,
+        function: &str,
+    ) -> Option<Arc<Signature>> {
+        let component = self
+            .get(link.name.as_ref())
+            .filter(|component| Arc::ptr_eq(&component.identity, &link.identity))?;
+        component.export_signature(interface, function)
+    }
+}
+
 fn breaking_dependents(
     components: &std::collections::BTreeMap<String, LoadedComponent>,
     consumers: &std::collections::BTreeMap<String, LinkedImports>,
     handles: &HashMap<(String, &'static str), usize>,
     name: &str,
     exports: &[String],
+    signatures: Option<&SignatureView>,
 ) -> Vec<String> {
     let mut dependents = Vec::new();
     for (consumer, component) in consumers {
@@ -335,14 +409,11 @@ fn breaking_dependents(
             let LinkedProvider::Component(target) = provider else {
                 continue;
             };
-            if target.name.as_ref() == name
+            let targets_component = target.name.as_ref() == name
                 && components
                     .get(name)
-                    .is_some_and(|provider| Arc::ptr_eq(&provider.identity, &target.identity))
-                && !exports
-                    .iter()
-                    .any(|export| interfaces_compatible(interface, export))
-            {
+                    .is_some_and(|provider| Arc::ptr_eq(&provider.identity, &target.identity));
+            if targets_component && link_breaks(signatures, consumer, interface, target, exports) {
                 dependents.push(consumer.clone());
             }
         }
@@ -351,10 +422,7 @@ fn breaking_dependents(
         for ((handle_component, interface), count) in handles {
             if handle_component == name
                 && *count > 0
-                && component.exports_interface(interface)
-                && !exports
-                    .iter()
-                    .any(|export| interfaces_compatible(interface, export))
+                && handle_breaks(component, interface, exports, signatures)
             {
                 dependents.push(format!("host handle for `{name}` uses `{interface}`"));
             }
@@ -365,64 +433,83 @@ fn breaking_dependents(
     dependents
 }
 
-fn signature_breaking_dependents(
-    components: &std::collections::BTreeMap<String, LoadedComponent>,
-    handles: &HashMap<(String, &'static str), usize>,
-    name: &str,
-    replacement: &dyn CompiledComponent,
-) -> Vec<String> {
-    let replacement_exports = replacement.export_signatures();
-    let mut dependents = Vec::new();
-    for (consumer, component) in components {
-        if consumer == name {
-            continue;
-        }
-        for (interface, provider) in &component.links.entries {
-            let LinkedProvider::Component(target) = provider else {
-                continue;
-            };
-            let targets_replacement = target.name.as_ref() == name
-                && components
-                    .get(name)
-                    .is_some_and(|provider| Arc::ptr_eq(&provider.identity, &target.identity));
-            if targets_replacement
-                && component
-                    .generation
-                    .compiled
-                    .import_signatures()
-                    .iter()
-                    .filter(|signature| interfaces_compatible(interface, signature.interface()))
-                    .any(|expected| !has_compatible_signature(expected, &replacement_exports))
-            {
-                dependents.push(consumer.clone());
-            }
-        }
-    }
-    let Some(component) = components.get(name) else {
-        return dependents;
+fn link_breaks(
+    signatures: Option<&SignatureView>,
+    consumer: &str,
+    interface: &str,
+    target: &super::ComponentLink,
+    exports: &[String],
+) -> bool {
+    let Some(signatures) = signatures else {
+        return !exports
+            .iter()
+            .any(|export| interfaces_compatible(interface, export));
     };
-    let current_exports = component.generation.compiled.export_signatures();
-    for ((handle_component, interface), count) in handles {
-        if handle_component == name
-            && *count > 0
-            && current_exports
-                .iter()
-                .filter(|signature| interfaces_compatible(interface, signature.interface()))
-                .any(|expected| !has_compatible_signature(expected, &replacement_exports))
-        {
-            dependents.push(format!("host handle for `{name}` uses `{interface}`"));
-        }
+    let Some(consumer) = signatures.get(consumer) else {
+        return true;
+    };
+    let Some(provider) = signatures
+        .get(target.name.as_ref())
+        .filter(|provider| Arc::ptr_eq(&provider.identity, &target.identity))
+    else {
+        return true;
+    };
+    if !provider
+        .exports
+        .iter()
+        .any(|export| interfaces_compatible(interface, export))
+    {
+        return true;
     }
-    dependents.sort();
-    dependents.dedup();
-    dependents
+    consumer
+        .compiled
+        .import_signatures()
+        .iter()
+        .filter(|signature| interfaces_compatible(interface, signature.interface()))
+        .any(|expected| !has_compatible_signature(expected, provider))
 }
 
-fn has_compatible_signature(expected: &Signature, exports: &[Arc<Signature>]) -> bool {
-    exports.iter().any(|provided| {
-        expected.function() == provided.function()
-            && expected.mismatch(provided, interfaces_compatible).is_none()
-    })
+fn handle_breaks(
+    current: &LoadedComponent,
+    interface: &str,
+    exports: &[String],
+    signatures: Option<&SignatureView>,
+) -> bool {
+    if !current.exports_interface(interface) {
+        return false;
+    }
+    let Some(signatures) = signatures else {
+        return !exports
+            .iter()
+            .any(|export| interfaces_compatible(interface, export));
+    };
+    let Some(replacement) = signatures.get(current.name.as_ref()) else {
+        return true;
+    };
+    if !replacement
+        .exports
+        .iter()
+        .any(|export| interfaces_compatible(interface, export))
+    {
+        return true;
+    }
+    current
+        .generation
+        .compiled
+        .export_signatures()
+        .iter()
+        .filter(|signature| interfaces_compatible(interface, signature.interface()))
+        .any(|expected| !has_compatible_signature(expected, replacement))
+}
+
+fn has_compatible_signature(expected: &Signature, provider: &SignatureGeneration) -> bool {
+    provider
+        .export_signature(expected.interface(), expected.function())
+        .is_some_and(|provided| {
+            expected
+                .mismatch(&provided, interfaces_compatible)
+                .is_none()
+        })
 }
 
 fn retained_links(links: &LinkTable, imports: &[String]) -> LinkTable {

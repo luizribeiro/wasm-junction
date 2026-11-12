@@ -2251,26 +2251,30 @@ fn validate_link_signatures(
     links: &LinkTable,
     components: &BTreeMap<String, LoadedComponent>,
 ) -> Result<(), LifecycleError> {
+    validate_link_signatures_with(compiled, links, |link, interface, function| {
+        let component = components
+            .get(link.name.as_ref())
+            .filter(|component| Arc::ptr_eq(&component.identity, &link.identity))?;
+        let interface = component.export_name(interface)?;
+        component
+            .generation
+            .compiled
+            .export_signature(&interface, function)
+    })
+}
+
+fn validate_link_signatures_with(
+    compiled: &dyn CompiledComponent,
+    links: &LinkTable,
+    mut export_signature: impl FnMut(&ComponentLink, &str, &str) -> Option<Arc<Signature>>,
+) -> Result<(), LifecycleError> {
     validate_provider_signatures(compiled, links)?;
     for expected in compiled.import_signatures() {
         let Some((interface, LinkedProvider::Component(link))) = links.serves(expected.interface())
         else {
             continue;
         };
-        let Some(component) = components
-            .get(link.name.as_ref())
-            .filter(|component| Arc::ptr_eq(&component.identity, &link.identity))
-        else {
-            continue;
-        };
-        let Some(interface) = component.export_name(interface) else {
-            return signature_mismatch(&expected, "interface", expected.interface(), "missing");
-        };
-        let Some(provided) = component
-            .generation
-            .compiled
-            .export_signature(&interface, expected.function())
-        else {
+        let Some(provided) = export_signature(link, interface, expected.function()) else {
             return signature_mismatch(&expected, "function", "present", "missing");
         };
         if let Some(mismatch) = expected.mismatch(&provided, interfaces_compatible) {

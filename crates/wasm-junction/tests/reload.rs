@@ -309,6 +309,11 @@ const TRANSLATOR_V0_REPLACEMENT_WIT: &str = r"
     interface translator { translate: func(text: string) -> string; }
     world service { export translator; }
 ";
+const TRANSLATOR_SHAPE_WIT: &str = r"
+    package example:translate@0.1.8;
+    interface translator { translate: func(text: string, max: u32) -> u32; }
+    world service { export translator; }
+";
 const TRANSLATOR_API_WIT: &str = r"
     package example:translate@0.1.0;
     interface translator { translate: func(text: string) -> string; }
@@ -316,6 +321,15 @@ const TRANSLATOR_API_WIT: &str = r"
 const WRITER_WIT: &str = r"
     package example:writer@1.0.0;
     interface article { write: func(text: string) -> string; }
+    world writer { import example:translate/translator@0.1.0; export article; }
+";
+const TRANSLATOR_SHAPE_API_WIT: &str = r"
+    package example:translate@0.1.0;
+    interface translator { translate: func(text: string, max: u32) -> u32; }
+";
+const WRITER_SHAPE_WIT: &str = r"
+    package example:writer@1.0.1;
+    interface article { write: func(text: string, max: u32) -> u32; }
     world writer { import example:translate/translator@0.1.0; export article; }
 ";
 const MARKER_WIT: &str = r"
@@ -347,6 +361,17 @@ fn writer() -> Component {
             ("writer.wit", WRITER_WIT),
         ],
         "example:writer/writer@1.0.0",
+    ))
+    .unwrap()
+}
+
+fn shape_writer() -> Component {
+    Component::from_bytes(component_bytes_from(
+        &[
+            ("translator.wit", TRANSLATOR_SHAPE_API_WIT),
+            ("writer.wit", WRITER_SHAPE_WIT),
+        ],
+        "example:writer/writer@1.0.1",
     ))
     .unwrap()
 }
@@ -816,6 +841,48 @@ fn reload_all_rejects_duplicate_targets() {
         error.to_string(),
         "component `greeter` appears more than once in reload_all"
     );
+}
+
+#[test]
+fn reload_all_changes_linked_function_shape_atomically() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let translator = block_on(app.load("translator", v0_component())).unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&translator)).unwrap();
+    events.lock().unwrap().clear();
+    let replacement =
+        || Component::from_bytes(component_bytes(TRANSLATOR_SHAPE_WIT, "service")).unwrap();
+
+    assert!(matches!(
+        block_on(translator.reload(replacement())),
+        Err(LifecycleError::InUse { ref dependents, .. }) if dependents == &["writer"]
+    ));
+    assert_eq!(
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+        .unwrap(),
+        [Val::from("translated: draft")]
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::Reload { .. }))
+    );
+
+    block_on(app.reload_all([
+        translator.reload(replacement()),
+        writer.reload(shape_writer()),
+    ]))
+    .unwrap();
 }
 
 #[test]
