@@ -1065,6 +1065,8 @@ impl ReceivedSignature {
 
 enum ResolveError {
     Missing,
+    CallerUnloaded(String),
+    ImportPruned(String),
     MissingLinkedExport {
         component: String,
         interface: String,
@@ -1091,13 +1093,20 @@ fn linked_provider<'a>(
     caller: &GenerationImports,
     requested: &str,
 ) -> Result<(&'a str, &'a LinkedProvider), ResolveError> {
-    components
+    let component = components
         .get(caller.component.as_ref())
         .filter(|component| Arc::ptr_eq(&component.identity, &caller.identity))
-        .ok_or_else(|| ResolveError::ComponentUnloaded(caller.component.to_string()))?
-        .links
-        .serves(requested)
-        .ok_or(ResolveError::Missing)
+        .ok_or_else(|| ResolveError::CallerUnloaded(caller.component.to_string()))?;
+    component.links.serves(requested).ok_or_else(|| {
+        if Arc::ptr_eq(
+            &component.generation.validation_identity,
+            &caller.generation,
+        ) {
+            ResolveError::Missing
+        } else {
+            ResolveError::ImportPruned(caller.component.to_string())
+        }
+    })
 }
 
 enum ResolvedImport {
@@ -1137,6 +1146,12 @@ impl<'a> ExportBinding<'a> {
 fn resolution_call_error(interface: &str, error: ResolveError) -> CallError {
     match error {
         ResolveError::Missing => CallError::unavailable(format!("no provider for `{interface}`")),
+        ResolveError::CallerUnloaded(component) => CallError::unavailable(format!(
+            "import `{interface}` of component `{component}` is unavailable because the component was unloaded"
+        )),
+        ResolveError::ImportPruned(component) => CallError::unavailable(format!(
+            "import `{interface}` of component `{component}` is unavailable because it was reloaded without `{interface}`"
+        )),
         ResolveError::MissingLinkedExport {
             component,
             interface,
@@ -1165,6 +1180,7 @@ struct GenerationImports {
     app: App,
     component: Arc<str>,
     identity: Arc<()>,
+    generation: Arc<()>,
     compiled: Arc<dyn CompiledComponent>,
 }
 
@@ -1174,6 +1190,7 @@ impl GenerationImports {
             app: app.clone(),
             component: component.name.clone(),
             identity: component.identity.clone(),
+            generation: component.generation.validation_identity.clone(),
             compiled: component.generation.compiled.clone(),
         }
     }

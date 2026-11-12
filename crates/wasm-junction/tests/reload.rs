@@ -861,6 +861,46 @@ fn in_flight_caller_never_uses_links_from_reused_name() {
 }
 
 #[test]
+fn pinned_caller_reports_import_pruned_by_own_reload() {
+    let (entered_sender, entered) = std::sync::mpsc::sync_channel(0);
+    let (release_sender, release) = std::sync::mpsc::channel();
+    let app = App::builder()
+        .engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
+        .middleware(PauseFirstTranslation {
+            first: AtomicBool::new(true),
+            entered: entered_sender,
+            release: Mutex::new(release),
+        })
+        .build()
+        .unwrap();
+    let deepl = block_on(app.load(
+        "deepl",
+        Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+    ))
+    .unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+
+    let caller = writer.clone();
+    let in_flight = std::thread::spawn(move || {
+        block_on(caller.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+    });
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    let release = ReleaseOnDrop(Some(release_sender));
+    block_on(writer.reload(empty_writer()).force()).unwrap();
+    release.release();
+
+    let error = in_flight.join().unwrap().unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains(TRANSLATOR_IMPORT));
+    assert!(error.to_string().contains("reloaded without"));
+    assert!(!error.to_string().contains("no provider"));
+}
+
+#[test]
 fn component_link_follows_target_reload() {
     let state = Arc::new(GenerationState::default());
     let app = App::builder()
