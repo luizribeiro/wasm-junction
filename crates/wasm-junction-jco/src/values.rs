@@ -1065,13 +1065,13 @@ fn lower_resource(
     expected: &ResourceType,
     resources: ResourceRetention<'_>,
 ) -> Result<JsValue, CallError> {
-    let retain = validate_resource_lowering(
+    validate_resource_lowering(
         &resource,
         &expected.interface,
         &expected.name,
         expected.ownership,
     )?;
-    if retain && let ResourceRetention::Track(resources) = resources {
+    if let ResourceRetention::Track(resources) = resources {
         resources.retain(resource.clone())?;
     }
     let descriptor = Array::of3(
