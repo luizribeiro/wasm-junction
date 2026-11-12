@@ -5,7 +5,7 @@ mod support;
 use std::future::{Future, IntoFuture};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -977,4 +977,56 @@ fn concurrent_reloads_leave_one_complete_generation() {
     let translator = service.get::<Export<false>>().is_ok();
     let marker = service.get::<Export<true>>().is_ok();
     assert_ne!(translator, marker);
+}
+
+#[test]
+fn relink_vs_unload_linearizable() {
+    let provider = v0_component();
+    let writer_component = writer();
+    for _ in 0..1_000 {
+        let app = App::builder().engine(FakeEngine).build().unwrap();
+        let deepl = block_on(app.load("deepl", provider.clone())).unwrap();
+        let google = block_on(app.load("google", provider.clone())).unwrap();
+        let writer = block_on(
+            app.load("writer", writer_component.clone())
+                .link_component(&deepl),
+        )
+        .unwrap();
+        let start = Arc::new(Barrier::new(4));
+
+        let relink_start = start.clone();
+        let relinking_writer = writer.clone();
+        let relinking_google = google.clone();
+        let relink = std::thread::spawn(move || {
+            relink_start.wait();
+            relinking_writer.relink_component(&relinking_google)
+        });
+        let unload_start = start.clone();
+        let unloading_google = google.clone();
+        let unload = std::thread::spawn(move || {
+            unload_start.wait();
+            block_on(unloading_google.unload())
+        });
+        let reload_start = start.clone();
+        let reloading_google = google.clone();
+        let replacement = provider.clone();
+        let reload = std::thread::spawn(move || {
+            reload_start.wait();
+            block_on(reloading_google.reload(replacement))
+        });
+        start.wait();
+
+        let relink = relink.join().unwrap();
+        let unload = unload.join().unwrap();
+        let reload = reload.join().unwrap();
+        assert!(
+            (relink.is_ok() && matches!(unload, Err(LifecycleError::InUse { .. })))
+                || (relink == Err(LifecycleError::Unloaded) && unload.is_ok()),
+            "non-linear relink/unload results: relink={relink:?}, unload={unload:?}"
+        );
+        assert!(
+            reload.is_ok() || reload == Err(LifecycleError::Unloaded),
+            "non-linear reload result: {reload:?}"
+        );
+    }
 }
