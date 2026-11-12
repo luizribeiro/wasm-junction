@@ -28,6 +28,40 @@ struct EventLog(Arc<Mutex<Vec<Event>>>);
 
 struct CallLog(Arc<Mutex<Vec<Call>>>);
 
+#[derive(Clone)]
+struct LifecycleEventGate(Arc<LifecycleEventGateState>);
+
+struct LifecycleEventGateState {
+    kind: LifecycleEventKind,
+    first: AtomicBool,
+    app: Mutex<Option<App>>,
+    events: Mutex<Vec<Event>>,
+    entered: SyncSender<()>,
+    release: Mutex<Receiver<()>>,
+}
+
+struct ReentrantLifecycle {
+    actions: Arc<Mutex<Option<LifecycleActions>>>,
+    events: Arc<Mutex<Vec<Event>>>,
+}
+
+struct LifecycleActions {
+    app: App,
+    writer: wasm_junction::Loaded,
+    google: wasm_junction::Loaded,
+    service: wasm_junction::Loaded,
+    unloading: wasm_junction::Loaded,
+}
+
+struct PanicFirstReload(Arc<AtomicBool>);
+
+#[derive(Clone, Copy)]
+enum LifecycleEventKind {
+    Reload,
+    Relink,
+    Unload,
+}
+
 struct RelinkDuringCallEngine(AtomicUsize);
 
 struct EmptySignatureEngine;
@@ -288,6 +322,97 @@ impl Middleware for CallLog {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         self.0.lock().unwrap().push(call.clone());
         next.run(call).await
+    }
+}
+
+impl LifecycleEventGate {
+    fn new(kind: LifecycleEventKind) -> (Self, Receiver<()>, std::sync::mpsc::SyncSender<()>) {
+        let (entered_send, entered) = std::sync::mpsc::sync_channel(0);
+        let (release, release_receive) = std::sync::mpsc::sync_channel(0);
+        (
+            Self(Arc::new(LifecycleEventGateState {
+                kind,
+                first: AtomicBool::new(true),
+                app: Mutex::new(None),
+                events: Mutex::new(Vec::new()),
+                entered: entered_send,
+                release: Mutex::new(release_receive),
+            })),
+            entered,
+            release,
+        )
+    }
+
+    fn attach(&self, app: &App) {
+        *self.0.app.lock().unwrap() = Some(app.clone());
+    }
+
+    fn events(&self) -> Vec<Event> {
+        self.0.events.lock().unwrap().clone()
+    }
+}
+
+impl Middleware for LifecycleEventGate {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        next.run(call).await
+    }
+
+    fn event(&self, event: &Event) {
+        let matches = matches!(
+            (self.0.kind, event),
+            (LifecycleEventKind::Reload, Event::Reload { .. })
+                | (LifecycleEventKind::Relink, Event::Relink { .. })
+                | (LifecycleEventKind::Unload, Event::Unload { .. })
+        );
+        if !matches {
+            return;
+        }
+        let app = self.0.app.lock().unwrap().clone().unwrap();
+        drop(app.all::<Export<false>>());
+        self.0.events.lock().unwrap().push(event.clone());
+        if self.0.first.swap(false, Ordering::SeqCst) {
+            self.0.entered.send(()).unwrap();
+            self.0
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        }
+    }
+}
+
+impl Middleware for ReentrantLifecycle {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        next.run(call).await
+    }
+
+    fn event(&self, event: &Event) {
+        self.events.lock().unwrap().push(event.clone());
+        let Event::Reload { component, .. } = event else {
+            return;
+        };
+        if component.as_ref() != "trigger" {
+            return;
+        }
+        let Some(actions) = self.actions.lock().unwrap().take() else {
+            return;
+        };
+        actions.writer.relink_component(&actions.google).unwrap();
+        block_on(actions.service.reload(marker_component())).unwrap();
+        block_on(actions.unloading.unload()).unwrap();
+        block_on(actions.app.load("nested", marker_component())).unwrap();
+    }
+}
+
+impl Middleware for PanicFirstReload {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        next.run(call).await
+    }
+
+    fn event(&self, event: &Event) {
+        let panics = matches!(event, Event::Reload { .. }) && self.0.swap(false, Ordering::SeqCst);
+        assert!(!panics, "first reload event panicked");
     }
 }
 
@@ -1430,6 +1555,266 @@ fn middleware_observes_load_reload_and_unload_exports() {
             && old_exports[0].as_ref() == TRANSLATOR
             && new_exports[0].as_ref() == "example:marker/marker@1.0.0"
     ));
+}
+
+#[test]
+fn lifecycle_events_follow_swap_order() {
+    reload_events_follow_swap_order();
+    relink_events_follow_swap_order();
+    unload_events_follow_swap_order();
+}
+
+#[test]
+fn lifecycle_hook_can_change_the_app() {
+    let actions = Arc::new(Mutex::new(None));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(ReentrantLifecycle {
+            actions: actions.clone(),
+            events: events.clone(),
+        })
+        .middleware(CallLog(calls.clone()))
+        .build()
+        .unwrap();
+    let deepl = block_on(app.load("deepl", v0_component())).unwrap();
+    let google = block_on(app.load("google", v0_component())).unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+    let service = block_on(app.load("service", component())).unwrap();
+    let unloading = block_on(app.load("unloading", component())).unwrap();
+    let trigger = block_on(app.load("trigger", component())).unwrap();
+    *actions.lock().unwrap() = Some(LifecycleActions {
+        app: app.clone(),
+        writer: writer.clone(),
+        google,
+        service: service.clone(),
+        unloading: unloading.clone(),
+    });
+    events.lock().unwrap().clear();
+
+    let (finished, outcome) = std::sync::mpsc::sync_channel(0);
+    let thread = std::thread::spawn(move || {
+        finished
+            .send(block_on(trigger.reload(marker_component())))
+            .unwrap();
+    });
+    outcome
+        .recv_timeout(Duration::from_secs(10))
+        .expect("lifecycle hook deadlocked")
+        .unwrap();
+    thread.join().unwrap();
+
+    assert_writer_target(&writer, &calls, "google");
+    assert!(service.get::<Export<true>>().is_ok());
+    assert!(matches!(
+        unloading.get::<Export<false>>(),
+        Err(LookupError::Unloaded)
+    ));
+    assert!(
+        app.all::<Export<true>>()
+            .iter()
+            .any(|(loaded, _)| loaded.name() == "nested")
+    );
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [
+            Event::Reload { component: trigger, .. },
+            Event::Relink { component: writer, .. },
+            Event::Reload { component: service, .. },
+            Event::Unload { component: unloading },
+            Event::Load { component: nested, .. },
+            ..
+        ] if trigger.as_ref() == "trigger"
+            && writer.as_ref() == "writer"
+            && service.as_ref() == "service"
+            && unloading.as_ref() == "unloading"
+            && nested.as_ref() == "nested"
+    ));
+}
+
+#[test]
+fn panicking_batch_event_does_not_stop_lifecycle_delivery() {
+    let panic_first = Arc::new(AtomicBool::new(false));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(PanicFirstReload(panic_first.clone()))
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let first = block_on(app.load("first", component())).unwrap();
+    let second = block_on(app.load("second", component())).unwrap();
+    let deepl = block_on(app.load("deepl", v0_component())).unwrap();
+    let google = block_on(app.load("google", v0_component())).unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+    events.lock().unwrap().clear();
+    panic_first.store(true, Ordering::SeqCst);
+
+    let reloading_app = app.clone();
+    let (finished, outcome) = std::sync::mpsc::sync_channel(0);
+    let batch = std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            block_on(reloading_app.reload_all([
+                first.reload(marker_component()),
+                second.reload(marker_component()),
+            ]))
+        }));
+        finished.send(result.is_err()).unwrap();
+    });
+    assert!(
+        outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("panicking batch event stalled delivery")
+    );
+    batch.join().unwrap();
+
+    let changing_app = app.clone();
+    let (finished, outcome) = std::sync::mpsc::sync_channel(0);
+    let change = std::thread::spawn(move || {
+        let result = writer.relink_component(&google).and_then(|()| {
+            block_on(changing_app.load("after-panic", marker_component())).map(drop)
+        });
+        finished.send(result).unwrap();
+    });
+    outcome
+        .recv_timeout(Duration::from_secs(10))
+        .expect("later lifecycle operation stalled")
+        .unwrap();
+    change.join().unwrap();
+
+    let events = events.lock().unwrap();
+    let reloads = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Reload { component, .. } => Some(component.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(reloads, ["first", "second"]);
+    assert!(events.iter().any(
+        |event| matches!(event, Event::Relink { component, .. } if component.as_ref() == "writer")
+    ));
+    assert!(events.iter().any(
+        |event| matches!(event, Event::Load { component, .. } if component.as_ref() == "after-panic")
+    ));
+}
+
+fn reload_events_follow_swap_order() {
+    let (gate, entered, release) = LifecycleEventGate::new(LifecycleEventKind::Reload);
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    gate.attach(&app);
+    let service = block_on(app.load("service", component())).unwrap();
+    let first = service.clone();
+    let first = std::thread::spawn(move || block_on(first.reload(marker_component())));
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(service.get::<Export<true>>().is_ok());
+
+    let second = service.clone();
+    let second = std::thread::spawn(move || block_on(second.reload(component())));
+    wait_until(|| service.get::<Export<false>>().is_ok());
+    release.send(()).unwrap();
+    first.join().unwrap().unwrap();
+    second.join().unwrap().unwrap();
+
+    assert!(matches!(
+        gate.events().as_slice(),
+        [
+            Event::Reload { old_exports: first_old, new_exports: first_new, .. },
+            Event::Reload { old_exports: second_old, new_exports: second_new, .. },
+        ] if first_old == &[Arc::from(TRANSLATOR)]
+            && first_new == &[Arc::from("example:marker/marker@1.0.0")]
+            && second_old == first_new
+            && second_new == &[Arc::from(TRANSLATOR)]
+    ));
+}
+
+fn relink_events_follow_swap_order() {
+    let (gate, entered, release) = LifecycleEventGate::new(LifecycleEventKind::Relink);
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(gate.clone())
+        .middleware(CallLog(calls.clone()))
+        .build()
+        .unwrap();
+    gate.attach(&app);
+    let deepl = block_on(app.load("deepl", v0_component())).unwrap();
+    let google = block_on(app.load("google", v0_component())).unwrap();
+    let writer = block_on(app.load("writer", writer()).link_component(&deepl)).unwrap();
+    let first_writer = writer.clone();
+    let first_target = google.clone();
+    let first = std::thread::spawn(move || first_writer.relink_component(&first_target));
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_writer_target(&writer, &calls, "google");
+
+    let second_writer = writer.clone();
+    let second_target = deepl.clone();
+    let second = std::thread::spawn(move || second_writer.relink_component(&second_target));
+    wait_until(|| writer_targets(&writer, &calls, "deepl"));
+    release.send(()).unwrap();
+    first.join().unwrap().unwrap();
+    second.join().unwrap().unwrap();
+    assert_eq!(gate.events().len(), 2);
+}
+
+fn unload_events_follow_swap_order() {
+    let (gate, entered, release) = LifecycleEventGate::new(LifecycleEventKind::Unload);
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    gate.attach(&app);
+    let first = block_on(app.load("first", component())).unwrap();
+    let second = block_on(app.load("second", component())).unwrap();
+    let unload_first = std::thread::spawn(move || block_on(first.unload()));
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    let unload_second = std::thread::spawn(move || block_on(second.unload()));
+    wait_until(|| app.all::<Export<false>>().is_empty());
+    release.send(()).unwrap();
+    unload_first.join().unwrap().unwrap();
+    unload_second.join().unwrap().unwrap();
+    assert!(matches!(
+        gate.events().as_slice(),
+        [Event::Unload { component: first }, Event::Unload { component: second }]
+            if first.as_ref() == "first" && second.as_ref() == "second"
+    ));
+}
+
+fn wait_until(mut predicate: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !predicate() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "lifecycle change did not become visible"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn assert_writer_target(writer: &wasm_junction::Loaded, calls: &Mutex<Vec<Call>>, target: &str) {
+    assert!(writer_targets(writer, calls, target));
+}
+
+fn writer_targets(writer: &wasm_junction::Loaded, calls: &Mutex<Vec<Call>>, target: &str) -> bool {
+    calls.lock().unwrap().clear();
+    block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("draft")],
+    ))
+    .unwrap();
+    calls
+        .lock()
+        .unwrap()
+        .last()
+        .is_some_and(|call| call.callee() == target)
 }
 
 #[test]

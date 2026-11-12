@@ -56,7 +56,25 @@ pub(crate) struct AppInner {
     components: Mutex<BTreeMap<String, LoadedComponent>>,
     handle_counts: Mutex<HashMap<(String, &'static str), usize>>,
     unloaded: Mutex<BTreeMap<String, Vec<Arc<str>>>>,
+    lifecycle_events: LifecycleEvents,
     next_invocation: AtomicU64,
+}
+
+struct LifecycleEvents {
+    next_ticket: AtomicU64,
+    state: Mutex<LifecycleEventState>,
+}
+
+#[derive(Default)]
+struct LifecycleEventState {
+    next_delivery: u64,
+    draining: bool,
+    pending: BTreeMap<u64, Event>,
+}
+
+struct LifecycleEventDelivery<'a> {
+    events: &'a LifecycleEvents,
+    ticket: u64,
 }
 
 #[derive(Clone)]
@@ -263,8 +281,9 @@ impl App {
                 links,
             },
         );
+        let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit(&event);
+        self.emit_lifecycle([(ticket, event)]);
         Ok(loaded)
     }
 
@@ -427,11 +446,15 @@ impl App {
         validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         component.links.replace_with(&replacement);
+        let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit(&Event::Relink {
-            component: Arc::from(name),
-            interfaces,
-        });
+        self.emit_lifecycle([(
+            ticket,
+            Event::Relink {
+                component: Arc::from(name),
+                interfaces,
+            },
+        )]);
         Ok(())
     }
 
@@ -475,11 +498,15 @@ impl App {
         validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         component.links.replace_with(&replacement);
+        let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit(&Event::Relink {
-            component: Arc::from(name),
-            interfaces,
-        });
+        self.emit_lifecycle([(
+            ticket,
+            Event::Relink {
+                component: Arc::from(name),
+                interfaces,
+            },
+        )]);
         Ok(())
     }
 
@@ -835,6 +862,66 @@ impl App {
     fn emit(&self, event: &Event) {
         for middleware in self.0.middleware.iter() {
             middleware.event(event);
+        }
+    }
+
+    fn next_lifecycle_event(&self) -> u64 {
+        self.0
+            .lifecycle_events
+            .next_ticket
+            .fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn emit_lifecycle(&self, events: impl IntoIterator<Item = (u64, Event)>) {
+        let should_drain = {
+            let mut state = lock_or_recover(&self.0.lifecycle_events.state);
+            for (ticket, event) in events {
+                state.pending.insert(ticket, event);
+            }
+            let next = state.next_delivery;
+            if state.draining || !state.pending.contains_key(&next) {
+                false
+            } else {
+                state.draining = true;
+                true
+            }
+        };
+        if should_drain {
+            self.drain_lifecycle_events();
+        }
+    }
+
+    fn drain_lifecycle_events(&self) {
+        let mut first_panic = None;
+        loop {
+            let pending = {
+                let mut state = lock_or_recover(&self.0.lifecycle_events.state);
+                let next = state.next_delivery;
+                let event = state.pending.remove(&next);
+                if event.is_none() {
+                    state.draining = false;
+                }
+                event.map(|event| (next, event))
+            };
+            let Some((ticket, event)) = pending else {
+                break;
+            };
+            let delivery = LifecycleEventDelivery {
+                events: &self.0.lifecycle_events,
+                ticket,
+            };
+            for middleware in self.0.middleware.iter() {
+                record_panic(
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        middleware.event(&event);
+                    })),
+                    &mut first_panic,
+                );
+            }
+            drop(delivery);
+        }
+        if let Some(panic) = first_panic {
+            std::panic::resume_unwind(panic);
         }
     }
 
@@ -1407,6 +1494,21 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(value) => value,
         Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+impl Drop for LifecycleEventDelivery<'_> {
+    fn drop(&mut self) {
+        let mut state = lock_or_recover(&self.events.state);
+        state.next_delivery = self.ticket.wrapping_add(1);
+    }
+}
+
+fn record_panic(result: std::thread::Result<()>, first_panic: &mut Option<Box<dyn Any + Send>>) {
+    if first_panic.is_none()
+        && let Err(panic) = result
+    {
+        *first_panic = Some(panic);
     }
 }
 
@@ -2172,6 +2274,10 @@ impl AppBuilder {
             components: Mutex::new(BTreeMap::new()),
             handle_counts: Mutex::new(HashMap::new()),
             unloaded: Mutex::new(BTreeMap::new()),
+            lifecycle_events: LifecycleEvents {
+                next_ticket: AtomicU64::new(0),
+                state: Mutex::new(LifecycleEventState::default()),
+            },
             next_invocation: AtomicU64::new(InvocationId::__first_counter()),
         })))
     }
@@ -2579,7 +2685,7 @@ fn signature_mismatch<T>(
 mod tests {
     use std::cell::Cell;
     use std::future::Future;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Barrier, Mutex};
     use std::task::{Context, Poll, Waker};
 
     use super::*;
@@ -2762,6 +2868,50 @@ mod tests {
         let _components = lock_or_recover(&app.0.components);
 
         assert!(format!("{app:?}").contains("<locked>"));
+    }
+
+    #[test]
+    fn late_lifecycle_enqueuer_drains_out_of_order_tickets_in_order() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let app = App::builder()
+            .engine(ExplicitEngine)
+            .middleware(RecordEvents(events.clone()))
+            .build()
+            .unwrap();
+        let first = app.next_lifecycle_event();
+        let second = app.next_lifecycle_event();
+        let second_enqueued = Arc::new(Barrier::new(2));
+
+        let later_app = app.clone();
+        let later_barrier = second_enqueued.clone();
+        let later = std::thread::spawn(move || {
+            later_app.emit_lifecycle([(
+                second,
+                Event::Unload {
+                    component: Arc::from("second"),
+                },
+            )]);
+            later_barrier.wait();
+        });
+        second_enqueued.wait();
+        app.emit_lifecycle([(
+            first,
+            Event::Unload {
+                component: Arc::from("first"),
+            },
+        )]);
+        later.join().unwrap();
+
+        let components = events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| match event {
+                Event::Unload { component } => component.to_string(),
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(components, ["first", "second"]);
     }
 
     #[test]

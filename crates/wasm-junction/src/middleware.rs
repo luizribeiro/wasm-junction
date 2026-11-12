@@ -96,7 +96,14 @@ pub trait Middleware: HostBound {
         next: Next,
     ) -> impl Future<Output = Result<Vals, CallError>> + MaybeSend;
 
-    /// Observes an invocation lifecycle event.
+    /// Observes an invocation or component lifecycle event.
+    ///
+    /// Component lifecycle events are delivered in swap order after each change is visible.
+    /// Delivery may happen on another thread, and an operation may return before its event when
+    /// another thread is already delivering earlier events. Retired providers and component
+    /// versions may therefore be dropped after the operation that retired them returns, on the
+    /// thread draining the event queue. A panic from this hook is re-raised on that draining
+    /// thread, which may be another operation's caller.
     fn event(&self, _event: &Event) {}
 }
 

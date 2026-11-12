@@ -67,10 +67,14 @@ impl App {
         let removed = components.remove(name).ok_or(LifecycleError::Unloaded)?;
         lock_or_recover(&self.0.unloaded)
             .insert(name.to_owned(), removed.generation.exports.clone());
+        let ticket = self.next_lifecycle_event();
         drop(components);
-        self.emit(&crate::Event::Unload {
-            component: Arc::from(name),
-        });
+        self.emit_lifecycle([(
+            ticket,
+            crate::Event::Unload {
+                component: Arc::from(name),
+            },
+        )]);
         Ok(())
     }
 
@@ -220,10 +224,12 @@ impl App {
             });
         }
         refresh_validated_generations(&mut components, &validated_consumers, &validated_providers);
+        let events = events
+            .into_iter()
+            .map(|event| (self.next_lifecycle_event(), event))
+            .collect::<Vec<_>>();
         drop(components);
-        for event in events {
-            self.emit(&event);
-        }
+        self.emit_lifecycle(events);
         Ok(())
     }
 
