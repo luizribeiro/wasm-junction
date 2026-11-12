@@ -791,6 +791,17 @@ fn component_link_signature_mismatch() {
         relink_error,
         LifecycleError::SignatureMismatch { ref function, .. } if function == "translate"
     ));
+
+    let reload_error = block_on(current.reload(wit_component(
+        TRANSLATOR_MISMATCH_WIT,
+        "service",
+        "replacement",
+    )))
+    .unwrap_err();
+    assert!(matches!(
+        reload_error,
+        LifecycleError::InUse { ref dependents, .. } if dependents == &["writer"]
+    ));
 }
 
 #[test]

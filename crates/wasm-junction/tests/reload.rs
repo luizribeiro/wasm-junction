@@ -30,6 +30,36 @@ struct CallLog(Arc<Mutex<Vec<Call>>>);
 
 struct RelinkDuringCallEngine(AtomicUsize);
 
+struct EmptySignatureEngine;
+
+impl Engine for EmptySignatureEngine {
+    fn compile(
+        &self,
+        _bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        Box::pin(async { Ok(Arc::new(EmptySignatures) as Arc<dyn CompiledComponent>) })
+    }
+}
+
+struct EmptySignatures;
+
+impl CompiledComponent for EmptySignatures {
+    crate::empty_export_signatures!();
+
+    fn call(
+        &self,
+        _imports: Arc<dyn ImportDispatcher>,
+        _context: InvocationContext,
+        _component: Arc<str>,
+        _interface: Arc<str>,
+        _function: Arc<str>,
+        _args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
 impl Engine for RelinkDuringCallEngine {
     fn compile(
         &self,
@@ -527,6 +557,21 @@ fn component_link_is_a_named_unload_dependent() {
     .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Unavailable);
     assert!(error.to_string().contains("deepl"));
+}
+
+#[test]
+fn reload_cannot_drop_a_linked_interface_without_function_signatures() {
+    let app = App::builder().engine(EmptySignatureEngine).build().unwrap();
+    let provider = block_on(app.load("provider", v0_component())).unwrap();
+    let _consumer = block_on(app.load("consumer", writer()).link_component(&provider)).unwrap();
+
+    assert_eq!(
+        block_on(provider.reload(marker_component())).unwrap_err(),
+        LifecycleError::InUse {
+            component: "provider".to_owned(),
+            dependents: vec!["consumer".to_owned()],
+        }
+    );
 }
 
 #[test]

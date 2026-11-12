@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use wasm_junction_core::{CompiledComponent, Signature};
+
 use super::{
     App, ClaimedLinks, Generation, LifecycleError, LinkTable, LinkedImports, LinkedProvider,
     LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
@@ -156,6 +158,25 @@ impl App {
         }
         let mut components = self.lock_components();
         self.validate_reloads(&pending, &components)?;
+        let handles = lock_or_recover(&self.0.handle_counts);
+        for (replacement, compiled) in pending.iter().zip(&compiled) {
+            if replacement.force {
+                continue;
+            }
+            let dependents = signature_breaking_dependents(
+                &components,
+                &handles,
+                &replacement.name,
+                &**compiled,
+            );
+            if !dependents.is_empty() {
+                return Err(LifecycleError::InUse {
+                    component: replacement.name.clone(),
+                    dependents,
+                });
+            }
+        }
+        drop(handles);
         for (replacement, compiled) in pending.iter().zip(&compiled) {
             let loaded = components
                 .get(&replacement.name)
@@ -342,6 +363,66 @@ fn breaking_dependents(
     dependents.sort();
     dependents.dedup();
     dependents
+}
+
+fn signature_breaking_dependents(
+    components: &std::collections::BTreeMap<String, LoadedComponent>,
+    handles: &HashMap<(String, &'static str), usize>,
+    name: &str,
+    replacement: &dyn CompiledComponent,
+) -> Vec<String> {
+    let replacement_exports = replacement.export_signatures();
+    let mut dependents = Vec::new();
+    for (consumer, component) in components {
+        if consumer == name {
+            continue;
+        }
+        for (interface, provider) in &component.links.entries {
+            let LinkedProvider::Component(target) = provider else {
+                continue;
+            };
+            let targets_replacement = target.name.as_ref() == name
+                && components
+                    .get(name)
+                    .is_some_and(|provider| Arc::ptr_eq(&provider.identity, &target.identity));
+            if targets_replacement
+                && component
+                    .generation
+                    .compiled
+                    .import_signatures()
+                    .iter()
+                    .filter(|signature| interfaces_compatible(interface, signature.interface()))
+                    .any(|expected| !has_compatible_signature(expected, &replacement_exports))
+            {
+                dependents.push(consumer.clone());
+            }
+        }
+    }
+    let Some(component) = components.get(name) else {
+        return dependents;
+    };
+    let current_exports = component.generation.compiled.export_signatures();
+    for ((handle_component, interface), count) in handles {
+        if handle_component == name
+            && *count > 0
+            && current_exports
+                .iter()
+                .filter(|signature| interfaces_compatible(interface, signature.interface()))
+                .any(|expected| !has_compatible_signature(expected, &replacement_exports))
+        {
+            dependents.push(format!("host handle for `{name}` uses `{interface}`"));
+        }
+    }
+    dependents.sort();
+    dependents.dedup();
+    dependents
+}
+
+fn has_compatible_signature(expected: &Signature, exports: &[Arc<Signature>]) -> bool {
+    exports.iter().any(|provided| {
+        expected.function() == provided.function()
+            && expected.mismatch(provided, interfaces_compatible).is_none()
+    })
 }
 
 fn retained_links(links: &LinkTable, imports: &[String]) -> LinkTable {
