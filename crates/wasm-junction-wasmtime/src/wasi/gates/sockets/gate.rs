@@ -64,10 +64,11 @@ macro_rules! gate_socket {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = $crate::wasi::gates::scope_values(
+                let args = $crate::wasi::gates::scope_values(
                     vec![$($crate::wasi::gates::into_val($arg)),*], invocation,
                 );
-                super::add_handle_contexts(&mut args, store.data());
+                let facts = super::handle_facts(&args, store.data())
+                    .map_err(wasmtime::Error::new)?;
                 let real: $crate::wasi::trampoline::Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
@@ -88,8 +89,8 @@ macro_rules! gate_socket {
                         vec![$crate::wasi::gates::into_val(result)], invocation,
                     ))
                 });
-                let outcome = $crate::wasi::trampoline::gate(
-                    &mut store, $iface, $name, args, real,
+                let outcome = $crate::wasi::trampoline::gate_with_facts(
+                    &mut store, $iface, $name, args, facts, real,
                 ).await;
                 Ok(($crate::wasi::gates::sockets::gate::finish_result::<$ok>(outcome)?,))
             }),

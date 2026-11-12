@@ -4,9 +4,9 @@ use wasmtime_wasi::p2::bindings::sockets::{ip_name_lookup, network, tcp, udp};
 use wasmtime_wasi::p2::{DynPollable, IoError, SocketResult};
 
 use super::{
-    Real, WitResource, add_handle_contexts, close_channel, finish, into_val,
-    no_resource_validation, scope_values, shape, trampoline, validate_borrowed,
-    validate_error_borrow, validate_handle_contexts, validate_owned, views,
+    Real, WitResource, close_channel, finish, handle_facts, into_val, no_resource_validation,
+    scope_values, shape, trampoline, validate_borrowed, validate_error_borrow,
+    validate_handle_contexts, validate_owned, views,
 };
 use crate::engine::StoreData;
 

@@ -28,7 +28,7 @@ impl Middleware for RewriteHandle {
         if call.function() != self.target {
             return next.run(call).await;
         }
-        let Some(Val::Resource(current)) = call.args().values().next() else {
+        let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next() else {
             panic!("socket call did not receive a resource")
         };
         let replacement = match self.replacement {

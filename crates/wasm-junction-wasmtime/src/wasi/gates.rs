@@ -183,6 +183,10 @@ fn validate_output_borrow(values: &[Val], store: &mut StoreData) -> Result<(), C
     validate_handle_contexts(values, store)
 }
 
+#[allow(
+    dead_code,
+    reason = "some feature sets resolve facts without positional handle context"
+)]
 pub(super) fn add_handle_contexts(values: &mut Vals, store: &StoreData) {
     let contexts = values
         .iter()

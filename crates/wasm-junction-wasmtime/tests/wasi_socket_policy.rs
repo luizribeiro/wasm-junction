@@ -7,6 +7,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use wasm_junction::wasi::sockets::{Address, Addresses};
 use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals};
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
@@ -25,9 +26,11 @@ fn address(port: u16) -> Val {
     }
 }
 
+type ObservedCalls = Arc<Mutex<Vec<(String, Vals, Vec<Address>)>>>;
+
 struct SocketPolicy {
     blocked_port: u16,
-    calls: Arc<Mutex<Vec<(String, Vals)>>>,
+    calls: ObservedCalls,
 }
 
 impl Middleware for SocketPolicy {
@@ -40,7 +43,14 @@ impl Middleware for SocketPolicy {
         if relevant {
             self.calls.lock().unwrap().push((
                 call.function().to_owned(),
-                call.args().values().cloned().collect(),
+                call.args()
+                    .iter()
+                    .map(|(_, value)| value)
+                    .cloned()
+                    .collect(),
+                call.facts()
+                    .get::<Addresses>()
+                    .map_or_else(Vec::new, |fact| fact.values.clone()),
             ));
         }
         if call.function() == "[method]tcp-socket.start-connect"
@@ -104,17 +114,15 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
     assert_eq!(dns, [Val::from("started")]);
 
     let calls = calls.lock().unwrap();
-    assert!(calls.iter().any(|(name, args)| {
+    assert!(calls.iter().any(|(name, args, _)| {
         name == "resolve-addresses" && args.get(1) == Some(&Val::from("localhost"))
     }));
-    assert!(
-        calls
-            .iter()
-            .any(|(name, args)| { name.contains("read") && args.last() == Some(&address(port)) })
-    );
-    assert!(
-        calls
-            .iter()
-            .any(|(name, args)| { name.contains("write") && args.last() == Some(&address(port)) })
-    );
+    assert!(calls.iter().any(|(name, _, facts)| {
+        name.contains("read")
+            && facts == &[Address::Ip(format!("127.0.0.1:{port}").parse().unwrap())]
+    }));
+    assert!(calls.iter().any(|(name, _, facts)| {
+        name.contains("write")
+            && facts == &[Address::Ip(format!("127.0.0.1:{port}").parse().unwrap())]
+    }));
 }

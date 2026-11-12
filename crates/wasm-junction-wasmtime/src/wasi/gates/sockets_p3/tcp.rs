@@ -99,16 +99,17 @@ fn add_listen(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![resource_to_val(&socket, INTERFACE, TCP_SOCKET)],
                     invocation,
                 );
-                add_handle_contexts(&mut args, store.data());
-                let outcome = trampoline::gate(
+                let facts = handle_facts(&args, store.data()).map_err(wasmtime::Error::new)?;
+                let outcome = trampoline::gate_with_facts(
                     &mut store,
                     INTERFACE,
                     "[method]tcp-socket.listen",
                     args,
+                    facts,
                     listen_real,
                 )
                 .await;
@@ -188,16 +189,17 @@ fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     stream,
                     ChannelDirection::GuestToHost,
                 )?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![resource_to_val(&socket, INTERFACE, TCP_SOCKET), stream],
                     invocation,
                 );
-                add_handle_contexts(&mut args, store.data());
-                let outcome = trampoline::gate(
+                let facts = handle_facts(&args, store.data()).map_err(wasmtime::Error::new)?;
+                let outcome = trampoline::gate_with_facts(
                     &mut store,
                     INTERFACE,
                     "[method]tcp-socket.send",
                     args,
+                    facts,
                     send_real,
                 )
                 .await;
@@ -249,16 +251,17 @@ fn add_receive(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![resource_to_val(&socket, INTERFACE, TCP_SOCKET)],
                     invocation,
                 );
-                add_handle_contexts(&mut args, store.data());
-                let outcome = trampoline::gate(
+                let facts = handle_facts(&args, store.data()).map_err(wasmtime::Error::new)?;
+                let outcome = trampoline::gate_with_facts(
                     &mut store,
                     INTERFACE,
                     "[method]tcp-socket.receive",
                     args,
+                    facts,
                     receive_real,
                 )
                 .await;
