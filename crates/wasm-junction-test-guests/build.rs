@@ -30,5 +30,11 @@ fn main() -> std::io::Result<()> {
         "test-fixtures/wasi-http/Cargo.toml",
         "wasi_http_test_guest.wasm",
         "wasi-http-test.wasm",
+    )?;
+    println!("cargo::rerun-if-changed=test-fixtures/wasi-route");
+    wasm_junction_guest_build::build(
+        "test-fixtures/wasi-route/Cargo.toml",
+        "wasi_route_test_guest.wasm",
+        "wasi-route-test.wasm",
     )
 }

@@ -19,3 +19,7 @@ pub const WASI_P3_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-p
 
 /// A WASI HTTP Preview 3 component used to exercise outgoing requests.
 pub const WASI_HTTP_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-http-test.wasm"));
+
+/// An agent component that routes two calls through a host-controlled gate.
+pub const WASI_ROUTE_TEST: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/wasi-route-test.wasm"));

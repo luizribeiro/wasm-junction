@@ -1,0 +1,15 @@
+package test:wasi-route@0.1.0;
+
+interface gate {
+  wait: async func();
+}
+
+interface agent {
+  analyze: async func(name: string) -> string;
+}
+
+world fixture {
+  import test:wasi/environment@0.1.0;
+  import gate;
+  export agent;
+}

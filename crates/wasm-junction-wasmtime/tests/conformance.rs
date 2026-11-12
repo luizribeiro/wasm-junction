@@ -17,12 +17,12 @@ use wasm_junction::{
 #[cfg(feature = "wasi")]
 use wasm_junction::{Caller, Loaded};
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER, RESOURCE_CLIENT,
-    RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
-    TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
-    reload_v2_component, resource_component, run, run_cycle, run_dropped_reload,
-    run_guest_resource_forgery, run_host_owned_resource_lending, run_relink, run_reload,
-    run_resource_refusal, run_resources, run_routed, sample_note, translator_component,
+    CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER,
+    RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture,
+    RoutedHost, SUMMARIZER, TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component,
+    reload_v1_component, reload_v2_component, resource_component, run, run_cycle,
+    run_dropped_reload, run_guest_resource_forgery, run_host_owned_resource_lending, run_relink,
+    run_reload, run_resource_refusal, run_resources, run_routed, sample_note, translator_component,
     trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -34,6 +34,8 @@ const DEADLOCK_TIMEOUT: Duration = Duration::from_secs(180);
 #[cfg(feature = "wasi")]
 const WASI_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 #[cfg(feature = "wasi")]
+const WASI_ROUTE_COMPONENT: &[u8] = wasm_junction_test_guests::WASI_ROUTE_TEST;
+#[cfg(feature = "wasi")]
 const ENVIRONMENT: &str = "test:wasi/environment@0.1.0";
 #[cfg(feature = "wasi")]
 const WASI_ENVIRONMENT: &str = "wasi:cli/environment@0.2.12";
@@ -41,6 +43,10 @@ const WASI_ENVIRONMENT: &str = "wasi:cli/environment@0.2.12";
 const WALL_CLOCK: &str = "wasi:clocks/wall-clock@0.2.12";
 #[cfg(feature = "wasi")]
 const MONOTONIC_CLOCK: &str = "wasi:clocks/monotonic-clock@0.2.12";
+#[cfg(feature = "wasi")]
+const ROUTE_GATE: &str = "test:wasi-route/gate@0.1.0";
+#[cfg(feature = "wasi")]
+const ROUTE_AGENT: &str = "test:wasi-route/agent@0.1.0";
 
 struct ThreadWake(std::thread::Thread);
 
@@ -101,6 +107,20 @@ fn successful_scenario_matches_the_engine_neutral_trace() {
 }
 
 struct UncalledProvider;
+
+#[cfg(feature = "wasi")]
+struct OpenGateProvider;
+
+#[cfg(feature = "wasi")]
+impl Provider for OpenGateProvider {
+    fn call<'a>(
+        &'a self,
+        _context: &'a CallContext,
+        _call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
 
 impl Provider for UncalledProvider {
     fn call<'a>(
@@ -802,6 +822,43 @@ fn relinking_does_not_change_an_in_flight_invocation() {
         block_on(component.call(ENVIRONMENT, "read", vec![Val::from("GREETING")])).unwrap(),
         [Val::Option(Some(Box::new(Val::from("new"))))]
     );
+}
+
+#[test]
+#[cfg(feature = "wasi")]
+fn wasi_relink_captured_per_hop() {
+    let gate = ConsentGate::new(ROUTE_GATE, "wait");
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    let analyzer = block_on(
+        app.load("analyzer", Component::from_bytes(WASI_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider().env("SIGNING_KEY", "old")),
+    )
+    .unwrap();
+    let agent = block_on(
+        app.load(
+            "agent",
+            Component::from_bytes(WASI_ROUTE_COMPONENT).unwrap(),
+        )
+        .link(provided(ROUTE_GATE, OpenGateProvider))
+        .link_component(&analyzer),
+    )
+    .unwrap();
+    gate.park_next().unwrap();
+    let calling = agent.clone();
+    let call = std::thread::spawn(move || {
+        block_on(calling.call(ROUTE_AGENT, "analyze", vec![Val::from("SIGNING_KEY")])).unwrap()
+    });
+    block_on(gate.wait_until_entered());
+    analyzer
+        .relink(wasm_junction::wasi::provider().env("SIGNING_KEY", "rotated"))
+        .unwrap();
+    gate.release();
+
+    assert_eq!(call.join().unwrap(), [Val::from("old,rotated")]);
 }
 
 #[test]
