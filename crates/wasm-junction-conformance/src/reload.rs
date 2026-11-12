@@ -119,6 +119,22 @@ impl InterfaceHandle for ReloadGreeter {
 }
 
 impl ReloadGreeter {
+    /// Calls the fixture's immediate greeting.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CallError`] when dispatch, the guest, or result decoding fails.
+    pub async fn greet(&self, name: &str) -> Result<String, CallError> {
+        let values = self
+            .0
+            .call(Self::INTERFACE, "greet", vec![Val::from(name)])
+            .await?;
+        match values.as_slice() {
+            [Val::String(value)] => Ok(value.clone()),
+            _ => Err(CallError::trap("reload greeter returned the wrong shape")),
+        }
+    }
+
     /// Calls the slow greeting that waits on [`ReloadHost`].
     ///
     /// # Errors

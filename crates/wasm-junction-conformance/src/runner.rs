@@ -984,6 +984,102 @@ pub async fn run_typed_handles(engine: impl Engine + 'static) -> Result<(), Fixt
         })
 }
 
+/// Checks reloads that keep an interface name while changing one function's WIT shape.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if an unforced reload succeeds, a forced stale call traps, or an
+/// in-flight call leaves its original generation.
+pub async fn run_reload_function_shape_change(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let host = ReloadHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let greeter = app
+        .load("greeter", reload_component(reload_v1_component())?)
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let writer = app
+        .load("writer", reload_component(reload_writer_component())?)
+        .link(host.clone().provided())
+        .link_component(&greeter)
+        .await
+        .map_err(FixtureError::source)?;
+    let handle = greeter
+        .get::<ReloadGreeter>()
+        .map_err(FixtureError::source)?;
+    trace.clear();
+    let slow = greeter.call(RELOAD_GREETER, "greet-slow", vec![Val::from("Ada")]);
+    let mut slow = std::pin::pin!(slow);
+    expect_pending(slow.as_mut(), "old generation gate").await?;
+    host.wait_until_entered().await;
+
+    let replacement = reload_component(reload_shape_component())?;
+    if !matches!(
+        greeter.reload(replacement.clone()).await,
+        Err(LifecycleError::InUse { .. })
+    ) {
+        return Err(FixtureError::new(
+            "function-shape reload did not name live dependents",
+        ));
+    }
+    if trace
+        .entries()
+        .iter()
+        .any(|entry| entry.starts_with("reload "))
+    {
+        return Err(FixtureError::new("failed shape reload emitted an event"));
+    }
+    greeter
+        .reload(replacement)
+        .force()
+        .await
+        .map_err(FixtureError::source)?;
+    host.release();
+    expect_values(slow.await, "v1: hello, Ada")?;
+
+    let writer_error = writer
+        .call(RELOAD_WRITER, "write", vec![Val::from("Lin")])
+        .await
+        .expect_err("stale component link unexpectedly succeeded");
+    if writer_error.kind() != CallErrorKind::Unavailable
+        || !writer_error.to_string().contains("greet")
+    {
+        return Err(FixtureError::new(format!(
+            "stale component link returned an unclear error: {writer_error}"
+        )));
+    }
+    let handle_error = handle
+        .greet("Lin")
+        .await
+        .expect_err("stale typed handle unexpectedly succeeded");
+    if handle_error.kind() != CallErrorKind::Unavailable
+        || !handle_error.to_string().contains("greet")
+    {
+        return Err(FixtureError::new(format!(
+            "stale typed handle returned an unclear error: {handle_error}"
+        )));
+    }
+    let dropped_error = handle
+        .greet_slow("Lin")
+        .await
+        .expect_err("dropped handle function unexpectedly succeeded");
+    if dropped_error.kind() != CallErrorKind::Unavailable
+        || !dropped_error.to_string().contains("greet-slow")
+    {
+        return Err(FixtureError::new(format!(
+            "dropped handle function returned an unclear error: {dropped_error}"
+        )));
+    }
+    Ok(())
+}
+
 /// Forces a breaking target reload, then heals its dangling dependent.
 ///
 /// # Errors

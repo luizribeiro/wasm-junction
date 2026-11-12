@@ -32,12 +32,13 @@ use wasm_junction_conformance::{
     RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
     RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE, Trace, WRITER, component, cycle_a_component,
     cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
-    resource_component, run, run_component_link_signature_mismatch, run_consent_gate, run_cycle,
-    run_dropped_reload, run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
-    run_guest_resource_forgery, run_host_owned_resource_lending, run_relink, run_relink_refusal,
-    run_relink_signature_validation, run_reload, run_reload_between_imports, run_resource_refusal,
-    run_resources, run_routed, run_typed_handles, sample_note, translator_component,
-    trap_component, writer_component,
+    resource_component, run, run_component_link_signature_mismatch, run_consent_gate,
+    run_consumer_reload_signature_mismatch, run_cycle, run_dropped_reload, run_failed_relinks,
+    run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
+    run_host_owned_resource_lending, run_relink, run_relink_refusal,
+    run_relink_signature_validation, run_reload, run_reload_between_imports,
+    run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed,
+    run_typed_handles, sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -267,6 +268,22 @@ fn dropped_reload_future_changes_nothing() {
 #[test]
 fn typed_handles_across_reload_and_forced_break() {
     block_on(run_typed_handles(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn reload_changing_function_shape_is_refused_under_live_handles() {
+    block_on(run_reload_function_shape_change(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn consumer_reload_signature_mismatch_is_atomic_and_silent() {
+    block_on(run_consumer_reload_signature_mismatch(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]
