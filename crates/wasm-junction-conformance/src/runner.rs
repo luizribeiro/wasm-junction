@@ -1008,6 +1008,56 @@ pub async fn run_name_reuse_during_call(engine: impl Engine + 'static) -> Result
     expect_unavailable(result, &["writer", "was unloaded"])
 }
 
+/// Resolves a pinned caller's later import after its own reload or unload.
+///
+/// A reload that keeps the import serves it through the current link; a reload that drops it, or
+/// an unload, fails the import as Unavailable naming the interface and the cause.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a kept import fails, or a pruned or unloaded import is reported
+/// any other way.
+pub async fn run_pinned_caller_imports(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let fixture = load_reload_pair(engine, Trace::default()).await?;
+    let kept = across_writer_gate(&fixture, async {
+        fixture
+            .writer
+            .reload(reload_component(reload_writer_component())?)
+            .await
+            .map_err(FixtureError::source)
+    })
+    .await?;
+    expect_values(kept, "v1: hello, Lin; v1: hello, Lin")?;
+
+    let pruned = across_writer_gate(&fixture, async {
+        fixture
+            .writer
+            .reload(reload_component(reload_breaking_component())?)
+            .await
+            .map_err(FixtureError::source)
+    })
+    .await?;
+    expect_unavailable(pruned, &[RELOAD_GREETER, "reloaded without"])?;
+
+    fixture
+        .writer
+        .reload(reload_component(reload_writer_component())?)
+        .link(fixture.host.clone().provided())
+        .link_component(&fixture.greeter)
+        .await
+        .map_err(FixtureError::source)?;
+    let unloaded = across_writer_gate(&fixture, async {
+        fixture
+            .writer
+            .unload()
+            .force()
+            .await
+            .map_err(FixtureError::source)
+    })
+    .await?;
+    expect_unavailable(unloaded, &[RELOAD_GREETER, "was unloaded"])
+}
+
 async fn across_writer_gate(
     fixture: &ReloadFixture,
     change: impl Future<Output = Result<(), FixtureError>>,

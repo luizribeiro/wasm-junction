@@ -39,11 +39,12 @@ use wasm_junction_conformance::{
     resource_component, resource_stream_component, run_component_link_signature_mismatch,
     run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_reload,
     run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
-    run_host_owned_resource_lending, run_name_reuse_during_call, run_relink, run_relink_refusal,
-    run_relink_signature_validation, run_reload, run_reload_between_imports,
-    run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed, run_streams,
-    run_typed_handles, sample_note, sample_summary, stream_component, translator_component,
-    trap_component, value_stream_component, writer_component,
+    run_host_owned_resource_lending, run_name_reuse_during_call, run_pinned_caller_imports,
+    run_relink, run_relink_refusal, run_relink_signature_validation, run_reload,
+    run_reload_between_imports, run_reload_function_shape_change, run_resource_refusal,
+    run_resources, run_routed, run_streams, run_typed_handles, sample_note, sample_summary,
+    stream_component, translator_component, trap_component, value_stream_component,
+    writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -766,6 +767,11 @@ async fn reload_scenario_matches_the_engine_neutral_trace() {
 #[wasm_bindgen_test]
 async fn later_import_sees_target_reload_mid_call() {
     run_reload_between_imports(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn pinned_caller_imports_after_own_reload_drops_import() {
+    run_pinned_caller_imports(JcoEngine::new()).await.unwrap();
 }
 
 #[wasm_bindgen_test]

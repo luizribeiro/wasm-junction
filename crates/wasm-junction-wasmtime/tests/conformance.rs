@@ -37,11 +37,11 @@ use wasm_junction_conformance::{
     resource_component, run, run_component_link_signature_mismatch, run_consent_gate,
     run_consumer_reload_signature_mismatch, run_cycle, run_dropped_reload, run_failed_relinks,
     run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_name_reuse_during_call, run_relink, run_relink_refusal,
-    run_relink_signature_validation, run_reload, run_reload_all_atomicity,
-    run_reload_between_imports, run_reload_function_shape_change, run_resource_refusal,
-    run_resources, run_routed, run_typed_handles, sample_note, translator_component,
-    trap_component, writer_component,
+    run_host_owned_resource_lending, run_name_reuse_during_call, run_pinned_caller_imports,
+    run_relink, run_relink_refusal, run_relink_signature_validation, run_reload,
+    run_reload_all_atomicity, run_reload_between_imports, run_reload_function_shape_change,
+    run_resource_refusal, run_resources, run_routed, run_typed_handles, sample_note,
+    translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -256,6 +256,11 @@ fn reload_scenario_progresses_on_a_current_thread_runtime() {
 #[test]
 fn later_import_sees_target_reload_mid_call() {
     block_on(run_reload_between_imports(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn pinned_caller_imports_after_own_reload_drops_import() {
+    block_on(run_pinned_caller_imports(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
