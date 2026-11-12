@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod consent;
 mod host;
 mod reload;
 mod resources;
@@ -28,6 +29,7 @@ mod reload_bindings {
     wasm_junction::bindgen!({ path: "reload-wit", interfaces: ["example:reload/gate@0.1.0"] });
 }
 
+pub use consent::ConsentGate;
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
