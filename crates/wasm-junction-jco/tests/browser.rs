@@ -43,9 +43,10 @@ use wasm_junction_conformance::{
     run_pinned_caller_imports, run_pinned_import_signature, run_relink, run_relink_refusal,
     run_relink_signature_validation, run_reload, run_reload_between_imports,
     run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed,
-    run_session_signing, run_streams, run_typed_handles, sample_note, sample_summary,
-    stream_component, translator_component, trap_component, value_stream_component,
-    writer_component,
+    run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
+    run_session_refusals_drop_at_issuer, run_session_signing, run_streams, run_typed_handles,
+    sample_note, sample_summary, stream_component, translator_component, trap_component,
+    value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -773,6 +774,25 @@ async fn later_import_sees_target_reload_mid_call() {
 #[wasm_bindgen_test]
 async fn host_sessions_reach_their_provider_across_a_gate() {
     run_session_signing(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn resource_handle_bound_to_issuing_provider_after_relink() {
+    run_session_bound_to_issuer(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn refused_sessions_are_dropped_at_their_issuer() {
+    run_session_refusals_drop_at_issuer(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn resource_cleanup_after_reload_or_unload_removes_the_link() {
+    run_session_cleanup_after_link_removed(JcoEngine::new())
+        .await
+        .unwrap();
 }
 
 #[wasm_bindgen_test]

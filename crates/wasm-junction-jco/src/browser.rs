@@ -639,14 +639,7 @@ impl Bridge {
     }
 
     async fn cleanup_resources(&self) -> Result<(), CallError> {
-        let mut resources = self.resources.drain();
-        resources.sort_by(|left, right| {
-            (left.interface(), left.name(), left.id()).cmp(&(
-                right.interface(),
-                right.name(),
-                right.id(),
-            ))
-        });
+        let resources = self.resources.drain();
         let mut failures = Vec::new();
         for resource in resources {
             if let Err(error) = self

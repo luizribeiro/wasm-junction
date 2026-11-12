@@ -1,13 +1,13 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Array, BigInt, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_junction_core::{
-    CallError, ChannelDirection, EngineEvent, ImportDispatcher, InputStream, InvocationId,
-    Resource, ResourceOwnership, StreamHandle, Val, Vals, validate_resource_lowering,
+    CallError, ChannelDirection, EngineEvent, HeldResources, ImportDispatcher, InputStream,
+    InvocationId, Resource, ResourceOwnership, StreamHandle, Val, Vals, validate_resource_lowering,
 };
 
 use crate::types::{FunctionType, ResourceType, ValueType};
@@ -19,7 +19,7 @@ type GuestStreamOpener =
 
 #[derive(Clone, Default)]
 pub(crate) struct ResourceTracker {
-    resources: Rc<RefCell<HashSet<Resource>>>,
+    resources: Rc<RefCell<HeldResources>>,
     host_streams: Rc<RefCell<HashMap<u64, HostStream>>>,
     guest_streams: Rc<RefCell<HashMap<u64, StreamHandle>>>,
     guest_stream_opener: Rc<RefCell<Option<GuestStreamOpener>>>,
@@ -83,21 +83,28 @@ impl ResourceTracker {
         }
     }
 
-    fn retain(&self, resource: Resource) {
-        self.resources.borrow_mut().insert(resource);
+    fn retain(&self, resource: Resource) -> Result<(), CallError> {
+        self.resources.borrow_mut().retain_lowered(resource)
+    }
+
+    fn held_borrow(&self, borrowed: Resource) -> Resource {
+        self.resources.borrow().borrow(borrowed)
     }
 
     pub(crate) fn take(&self, interface: &str, name: &str, id: u32) -> Result<Resource, CallError> {
         let resource = Resource::__owned(interface, name, id);
-        self.resources.borrow_mut().take(&resource).ok_or_else(|| {
-            CallError::refused(format!(
-                "resource `{interface}/{name}#{id}` is no longer owned"
-            ))
-        })
+        self.resources
+            .borrow_mut()
+            .take_owned(&resource)
+            .ok_or_else(|| {
+                CallError::refused(format!(
+                    "resource `{interface}/{name}#{id}` is no longer owned"
+                ))
+            })
     }
 
     pub(crate) fn drain(&self) -> Vec<Resource> {
-        self.resources.borrow_mut().drain().collect()
+        self.resources.borrow_mut().drain()
     }
 
     pub(crate) fn register_guest(&self, handle: StreamHandle) -> JsValue {
@@ -1065,7 +1072,7 @@ fn lower_resource(
         expected.ownership,
     )?;
     if retain && let ResourceRetention::Track(resources) = resources {
-        resources.retain(resource.clone());
+        resources.retain(resource.clone())?;
     }
     let descriptor = Array::of3(
         &JsValue::from_str(resource.interface()),
@@ -1096,7 +1103,11 @@ fn lift_resource(
     let resource = if expected.ownership == ResourceOwnership::Own {
         resources.take(&expected.interface, &expected.name, id)?
     } else {
-        Resource::__borrowed(expected.interface.clone(), expected.name.clone(), id)
+        resources.held_borrow(Resource::__borrowed(
+            expected.interface.clone(),
+            expected.name.clone(),
+            id,
+        ))
     };
     Ok(Val::Resource(resource))
 }
