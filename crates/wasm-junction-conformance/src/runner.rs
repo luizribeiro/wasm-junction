@@ -1812,6 +1812,14 @@ pub async fn run_failed_relinks(
             "foreign application was not checked before the matching name",
         ));
     }
+    if !matches!(
+        writer.relink(KeyStore::new("unused").provided()),
+        Err(LifecycleError::NoMatchingImports { .. })
+    ) {
+        return Err(FixtureError::new(
+            "unmatched host provider returned the wrong relink error",
+        ));
+    }
     expect_values(
         writer
             .call(crate::WRITER, "write", vec![Val::from("still-linked")])
