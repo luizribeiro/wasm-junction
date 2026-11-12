@@ -45,8 +45,9 @@ pub use resources::ResourceHost;
 pub use runner::run_lifecycle_stress;
 pub use runner::{
     Fixture, FixtureError, LifecycleStressShape, ResourceFixture, RoutedFixture, StreamFixture,
-    run, run_consent_gate, run_cycle, run_default, run_dropped_reload, run_failed_relinks,
-    run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
+    run, run_component_link_signature_mismatch, run_consent_gate,
+    run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_reload,
+    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
     run_host_owned_resource_lending, run_relink, run_relink_refusal,
     run_relink_signature_validation, run_reload, run_reload_between_imports, run_resource_refusal,
     run_resources, run_routed, run_streams, run_typed_handles,
@@ -237,6 +238,12 @@ pub fn reload_breaking_component() -> &'static [u8] {
 #[must_use]
 pub fn reload_shape_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/reload-shape.wasm"))
+}
+
+/// Returns a writer fixture that imports an incompatible greeter function shape.
+#[must_use]
+pub fn reload_shape_writer_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/reload-shape-writer.wasm"))
 }
 
 /// Returns the reload fixture's routed caller.

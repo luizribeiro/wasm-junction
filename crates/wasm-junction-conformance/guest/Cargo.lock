@@ -253,6 +253,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "reload-shape-writer-guest"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "reload-v1-guest"
 version = "0.0.0"
 dependencies = [

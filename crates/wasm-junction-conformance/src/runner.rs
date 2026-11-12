@@ -23,9 +23,10 @@ use crate::{
     RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
     RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, WRITER, component,
     cycle_a_component, cycle_a_v2_component, cycle_b_component, relink_summariser_component,
-    reload_breaking_component, reload_v1_component, reload_v2_component, reload_writer_component,
-    resource_component, resource_forger_component, stream_component, summarizer,
-    translator_component, translator_v2_component, writer, writer_component,
+    reload_breaking_component, reload_shape_component, reload_shape_writer_component,
+    reload_v1_component, reload_v2_component, reload_writer_component, resource_component,
+    resource_forger_component, stream_component, summarizer, translator_component,
+    translator_v2_component, writer, writer_component,
 };
 
 struct CycleStub;
@@ -1418,6 +1419,122 @@ pub async fn run_relink_signature_validation(
         return Err(FixtureError::new(
             "failed signature relink emitted an event",
         ));
+    }
+    Ok(())
+}
+
+/// Checks function signatures when a component link is created or replaced.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if an incompatible component link is accepted or changes routing.
+pub async fn run_component_link_signature_mismatch(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let gate = ReloadHost::default();
+    let current = app
+        .load("current", reload_component(reload_v1_component())?)
+        .link(gate.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let mismatch = app
+        .load("mismatch", reload_component(reload_shape_component())?)
+        .await
+        .map_err(FixtureError::source)?;
+    let rejected = app
+        .load("rejected", reload_component(reload_writer_component())?)
+        .link(gate.clone().provided())
+        .link_component(&mismatch)
+        .await;
+    if !matches!(
+        rejected,
+        Err(LifecycleError::SignatureMismatch { ref function, .. }) if function == "greet"
+    ) {
+        return Err(FixtureError::new(
+            "component load returned the wrong signature error",
+        ));
+    }
+    let writer = app
+        .load("writer", reload_component(reload_writer_component())?)
+        .link(gate.provided())
+        .link_component(&current)
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
+    let relink = writer.relink_component(&mismatch);
+    if !matches!(
+        relink,
+        Err(LifecycleError::SignatureMismatch { ref function, .. }) if function == "greet"
+    ) {
+        return Err(FixtureError::new(
+            "component relink returned the wrong signature error",
+        ));
+    }
+    expect_call(&writer, RELOAD_WRITER, "write", "Lin", "v1: hello, Lin").await?;
+    if trace
+        .entries()
+        .iter()
+        .any(|entry| entry.starts_with("relink "))
+    {
+        return Err(FixtureError::new(
+            "failed component relink emitted an event",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks a consumer reload whose new imported function differs from its retained link.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the reload succeeds, changes the old consumer, or emits an event.
+pub async fn run_consumer_reload_signature_mismatch(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let gate = ReloadHost::default();
+    let greeter = app
+        .load("greeter", reload_component(reload_v1_component())?)
+        .link(gate.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let writer = app
+        .load("writer", reload_component(reload_writer_component())?)
+        .link(gate.provided())
+        .link_component(&greeter)
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
+
+    let error = writer
+        .reload(reload_component(reload_shape_writer_component())?)
+        .await;
+    if !matches!(
+        error,
+        Err(LifecycleError::SignatureMismatch { ref function, .. }) if function == "greet"
+    ) {
+        return Err(FixtureError::new(
+            "consumer reload returned the wrong signature error",
+        ));
+    }
+    expect_call(&writer, RELOAD_WRITER, "write", "Lin", "v1: hello, Lin").await?;
+    if trace
+        .entries()
+        .iter()
+        .any(|entry| entry.starts_with("reload "))
+    {
+        return Err(FixtureError::new("failed consumer reload emitted an event"));
     }
     Ok(())
 }

@@ -4,8 +4,7 @@ use std::sync::Arc;
 use super::{
     App, ClaimedLinks, Generation, LifecycleError, LinkTable, LinkedImports, LinkedProvider,
     LoadedComponent, Reload, interfaces_compatible, linked_imports, linked_providers,
-    lock_or_recover, sorted_resource_exports, validate_linked_imports,
-    validate_provider_signatures,
+    lock_or_recover, sorted_resource_exports, validate_link_signatures, validate_linked_imports,
 };
 use crate::Component;
 use crate::component::ComponentParts;
@@ -157,13 +156,19 @@ impl App {
         }
         let mut components = self.lock_components();
         self.validate_reloads(&pending, &components)?;
+        for (replacement, compiled) in pending.iter().zip(&compiled) {
+            let loaded = components
+                .get(&replacement.name)
+                .ok_or(LifecycleError::Unloaded)?;
+            let links = self.reload_links(replacement, loaded, &components)?;
+            validate_link_signatures(&**compiled, &links, &components)?;
+        }
         let mut events = Vec::with_capacity(pending.len());
         for (replacement, compiled) in pending.into_iter().zip(compiled) {
             let loaded = components
                 .get(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;
             let links = self.reload_links(&replacement, loaded, &components)?;
-            validate_provider_signatures(&*compiled, &links)?;
             let loaded = components
                 .get_mut(&replacement.name)
                 .ok_or(LifecycleError::Unloaded)?;

@@ -4,6 +4,15 @@ interface greeter {
   greet: func(name: string) -> u32;
 }
 
+interface writer {
+  write: func(name: string) -> u32;
+}
+
 world greeter-component {
   export greeter;
+}
+
+world writer-component {
+  import greeter;
+  export writer;
 }

@@ -78,6 +78,7 @@ fn main() -> io::Result<()> {
         ("reload_v3_guest.wasm", "reload-v3.wasm"),
         ("reload_breaking_guest.wasm", "reload-breaking.wasm"),
         ("reload_shape_guest.wasm", "reload-shape.wasm"),
+        ("reload_shape_writer_guest.wasm", "reload-shape-writer.wasm"),
         ("reload_writer_guest.wasm", "reload-writer.wasm"),
     ] {
         build("guest/Cargo.toml", binary, output)?;
