@@ -505,6 +505,42 @@ impl Engine for GatedCompileEngine {
     }
 }
 
+/// An engine that parks one selected compilation while other compilations continue.
+pub struct IndexedGatedCompileEngine {
+    state: Arc<CompileState>,
+    gated: usize,
+}
+
+impl IndexedGatedCompileEngine {
+    /// Uses `state` to park compilation number `gated`, counted from zero.
+    pub const fn new(state: Arc<CompileState>, gated: usize) -> Self {
+        Self { state, gated }
+    }
+}
+
+impl Engine for IndexedGatedCompileEngine {
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
+        let compilation = self.state.compilations.fetch_add(1, Ordering::SeqCst);
+        let gate = self.state.gate.clone();
+        let gated = compilation == self.gated;
+        Box::pin(async move {
+            if gated {
+                gate.enter();
+            }
+            Ok(signed_component(
+                &bytes,
+                Arc::new(GenerationComponent {
+                    value: if compilation == 0 { "old" } else { "new" },
+                    gate: None,
+                }) as Arc<dyn CompiledComponent>,
+            ))
+        })
+    }
+}
+
 /// An engine whose selected compilation remains pending until its future is dropped.
 pub struct DroppableCompileEngine {
     compilations: AtomicUsize,

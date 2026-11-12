@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use support::{
     CompileState, ConcurrentCompileEngine, DroppableCompileEngine, FailingEngine, FakeEngine,
-    GatedCompileEngine, GenerationEngine, GenerationState, RoutingGenerationEngine, block_on,
-    component_bytes, component_bytes_from, signed_component,
+    GatedCompileEngine, GenerationEngine, GenerationState, IndexedGatedCompileEngine,
+    RoutingGenerationEngine, block_on, component_bytes, component_bytes_from, signed_component,
 };
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
@@ -190,6 +190,8 @@ impl Middleware for CallLog {
 }
 
 const TRANSLATOR: &str = "example:translate/translator@1.0.0";
+const TRANSLATOR_V0: &str = "example:translate/translator@0.1.7";
+const TRANSLATOR_IMPORT: &str = "example:translate/translator@0.1.0";
 const TRANSLATOR_WIT: &str = r"
     package example:translate@1.0.0;
     interface translator { translate: func(text: string) -> string; }
@@ -221,6 +223,14 @@ const MARKER_WIT: &str = r"
 ";
 fn component() -> Component {
     Component::from_bytes(component_bytes(TRANSLATOR_WIT, "service")).unwrap()
+}
+
+fn v0_component() -> Component {
+    Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap()
+}
+
+fn marker_component() -> Component {
+    Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap()
 }
 
 fn writer() -> Component {
@@ -714,6 +724,179 @@ fn dropped_reload_future_changes_nothing() {
 fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
     let mut context = Context::from_waker(Waker::noop());
     future.poll(&mut context)
+}
+
+#[test]
+fn relink_during_reload_compile_is_kept() {
+    let state = Arc::new(CompileState::default());
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(IndexedGatedCompileEngine::new(state.clone(), 4))
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let first = block_on(app.load("first", v0_component())).unwrap();
+    let second = block_on(app.load("second", v0_component())).unwrap();
+    let third = block_on(app.load("third", v0_component())).unwrap();
+    let loaded_writer = block_on(app.load("writer", writer()).link_component(&first)).unwrap();
+    events.lock().unwrap().clear();
+
+    let mut conflicting = Box::pin(
+        loaded_writer
+            .clone()
+            .reload(writer())
+            .link_component(&second)
+            .into_future(),
+    );
+    assert_eq!(
+        poll_once(conflicting.as_mut()),
+        Poll::Ready(Err(LifecycleError::LinkConflict {
+            interface: TRANSLATOR_IMPORT.to_owned(),
+        }))
+    );
+
+    let reloading = loaded_writer.clone();
+    let reload = std::thread::spawn(move || block_on(reloading.reload(writer())));
+    state.wait_until_compiling();
+    loaded_writer.relink_component(&second).unwrap();
+    loaded_writer.relink_component(&third).unwrap();
+    state.release();
+    reload.join().unwrap().unwrap();
+
+    let events = events.lock().unwrap();
+    let relinks = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event, Event::Relink { .. }))
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let reload = events
+        .iter()
+        .position(|event| matches!(event, Event::Reload { .. }))
+        .unwrap();
+    assert_eq!(relinks.len(), 2);
+    assert!(relinks.iter().all(|relink| *relink < reload));
+    drop(events);
+    block_on(second.unload()).unwrap();
+    assert!(matches!(
+        block_on(third.unload()),
+        Err(LifecycleError::InUse { dependents, .. }) if dependents == ["writer"]
+    ));
+
+    let state = Arc::new(CompileState::default());
+    let app = App::builder()
+        .engine(IndexedGatedCompileEngine::new(state.clone(), 2))
+        .build()
+        .unwrap();
+    let target = block_on(app.load("target", v0_component())).unwrap();
+    let service = block_on(app.load("service", marker_component())).unwrap();
+    let reloading = service.clone();
+    let reload_target = target.clone();
+    let reload = std::thread::spawn(move || {
+        block_on(reloading.reload(writer()).link_component(&reload_target))
+    });
+    state.wait_until_compiling();
+    block_on(target.unload().force()).unwrap();
+    state.release();
+    assert_eq!(
+        reload.join().unwrap().unwrap_err(),
+        LifecycleError::Unloaded
+    );
+    assert!(service.get::<Export<true>>().is_ok());
+}
+
+#[test]
+fn dependent_linked_during_reload_compile() {
+    let state = Arc::new(CompileState::default());
+    let app = App::builder()
+        .engine(IndexedGatedCompileEngine::new(state.clone(), 1))
+        .build()
+        .unwrap();
+    let translator = block_on(app.load("translator", v0_component())).unwrap();
+    let reloading = translator.clone();
+    let reload = std::thread::spawn(move || block_on(reloading.reload(marker_component())));
+    state.wait_until_compiling();
+    let _writer = block_on(app.load("writer", writer()).link_component(&translator)).unwrap();
+    state.release();
+    assert!(matches!(
+        reload.join().unwrap(),
+        Err(LifecycleError::InUse { dependents, .. }) if dependents == ["writer"]
+    ));
+    assert_eq!(
+        block_on(translator.call(TRANSLATOR_V0, "translate", vec![Val::from("note")])).unwrap(),
+        [Val::from("old")]
+    );
+
+    let state = Arc::new(CompileState::default());
+    let app = App::builder()
+        .engine(IndexedGatedCompileEngine::new(state.clone(), 1))
+        .build()
+        .unwrap();
+    let translator = block_on(app.load("translator", v0_component())).unwrap();
+    let reloading = translator.clone();
+    let reload = std::thread::spawn(move || block_on(reloading.reload(v0_component())));
+    state.wait_until_compiling();
+    block_on(translator.unload()).unwrap();
+    state.release();
+    assert_eq!(
+        reload.join().unwrap().unwrap_err(),
+        LifecycleError::Unloaded
+    );
+}
+
+#[test]
+fn load_compile_window_vs_target_unload_and_breaking_reload() {
+    let (state, _app, target, first) = pending_writer_load();
+    state.wait_until_compiling();
+    block_on(target.unload()).unwrap();
+    state.release();
+    assert_eq!(first.join().unwrap().unwrap_err(), LifecycleError::Unloaded);
+
+    let (state, _app, target, first) = pending_writer_load();
+    state.wait_until_compiling();
+    block_on(target.reload(marker_component())).unwrap();
+    state.release();
+    let outcome = first.join().unwrap();
+    assert!(
+        matches!(
+            &outcome,
+            Err(LifecycleError::MissingImports(missing)) if missing == &[TRANSLATOR_IMPORT]
+        ),
+        "unexpected load result: {outcome:?}"
+    );
+
+    let (state, app, target, first) = pending_writer_load();
+    state.wait_until_compiling();
+    let _winner = block_on(app.load("writer", writer()).link_component(&target)).unwrap();
+    state.release();
+    assert_eq!(
+        first.join().unwrap().unwrap_err(),
+        LifecycleError::DuplicateName("writer".to_owned())
+    );
+}
+
+fn pending_writer_load() -> (
+    Arc<CompileState>,
+    App,
+    wasm_junction::Loaded,
+    std::thread::JoinHandle<Result<wasm_junction::Loaded, LifecycleError>>,
+) {
+    let state = Arc::new(CompileState::default());
+    let app = App::builder()
+        .engine(IndexedGatedCompileEngine::new(state.clone(), 1))
+        .build()
+        .unwrap();
+    let target = block_on(app.load("translator", v0_component())).unwrap();
+    let loading_app = app.clone();
+    let loading_target = target.clone();
+    let load = std::thread::spawn(move || {
+        block_on(
+            loading_app
+                .load("writer", writer())
+                .link_component(&loading_target),
+        )
+    });
+    (state, app, target, load)
 }
 
 #[test]
