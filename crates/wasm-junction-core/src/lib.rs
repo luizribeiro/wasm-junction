@@ -31,8 +31,8 @@ pub use future_value::FutureHandle;
 pub use interface::interfaces_compatible;
 pub use invocation::InvocationId;
 pub use resource::{
-    Resource, ResourceOwnership, ResourceTable, validate_resource_for_invocation,
-    validate_resource_lowering,
+    HeldResources, Resource, ResourceIssuer, ResourceOwnership, ResourceTable,
+    validate_resource_for_invocation, validate_resource_lowering,
 };
 pub use signature::{Signature, SignatureMismatch};
 pub use stream::{InputStream, OutputStream, OutputStreamWriter, StreamError, StreamHandle};

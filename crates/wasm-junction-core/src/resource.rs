@@ -1,5 +1,7 @@
-use std::collections::HashMap;
+use std::any::Any;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 #[cfg(target_arch = "wasm32")]
@@ -9,14 +11,72 @@ use std::sync::Mutex;
 
 use crate::{CallError, HostBound, InvocationId};
 
+#[cfg(not(target_arch = "wasm32"))]
+type IssuerValue = dyn Any + Send + Sync;
+#[cfg(target_arch = "wasm32")]
+type IssuerValue = dyn Any;
+
+/// The provider that issued a host resource handle, compared by identity.
+///
+/// This runtime-internal type is not part of the public API and may change in any release.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct ResourceIssuer(Arc<IssuerValue>);
+
+impl ResourceIssuer {
+    /// Wraps the value that identifies and reaches the issuing provider.
+    #[must_use]
+    pub fn new<T: Any + HostBound>(value: Arc<T>) -> Self {
+        Self(value)
+    }
+
+    /// Returns the wrapped value when it has type `T`.
+    #[must_use]
+    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        self.0.downcast_ref()
+    }
+}
+
+impl PartialEq for ResourceIssuer {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ResourceIssuer {}
+
+impl fmt::Debug for ResourceIssuer {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ResourceIssuer(..)")
+    }
+}
+
 /// A host resource handle represented independently of any component engine.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+///
+/// Equality and hashing ignore the issuer, so an engine can find the handle it holds from the id
+/// a guest presents and recover the issuer from the stored value.
+#[derive(Clone, Debug)]
 pub struct Resource {
     interface: Arc<str>,
     name: Arc<str>,
     id: u32,
     ownership: ResourceOwnership,
     invocation: Option<InvocationId>,
+    issuer: Option<ResourceIssuer>,
+}
+
+impl PartialEq for Resource {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for Resource {}
+
+impl Hash for Resource {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
 }
 
 impl Resource {
@@ -44,12 +104,36 @@ impl Resource {
     #[must_use]
     pub fn borrow(&self) -> Self {
         Self {
-            interface: self.interface.clone(),
-            name: self.name.clone(),
-            id: self.id,
             ownership: ResourceOwnership::Borrow,
-            invocation: self.invocation,
+            ..self.clone()
         }
+    }
+
+    /// Records the provider that issued this handle.
+    ///
+    /// This runtime-internal method is not part of the public API and may change in any release.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __with_issuer(mut self, issuer: ResourceIssuer) -> Self {
+        self.issuer = Some(issuer);
+        self
+    }
+
+    /// Returns the provider that issued this handle, when the app recorded one.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __issuer(&self) -> Option<&ResourceIssuer> {
+        self.issuer.as_ref()
+    }
+
+    fn key(&self) -> (&str, &str, u32, ResourceOwnership, Option<InvocationId>) {
+        (
+            &self.interface,
+            &self.name,
+            self.id,
+            self.ownership,
+            self.invocation,
+        )
     }
 
     /// Creates an invocation-owned handle for an engine-provided resource.
@@ -101,6 +185,7 @@ impl Resource {
             id,
             ownership,
             invocation,
+            issuer: None,
         }
     }
 
@@ -174,6 +259,98 @@ pub fn validate_resource_lowering(
         )));
     }
     Ok(expected_ownership == ResourceOwnership::Own)
+}
+
+/// The host resources a guest holds during one engine invocation.
+///
+/// Engines record each handle they lower into the guest with its issuer, and look the handle up
+/// again from the id the guest presents, so the issuer survives the round trip through the guest.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct HeldResources {
+    owned: HashSet<Resource>,
+    lent: HashSet<Resource>,
+    orphaned: Vec<Resource>,
+}
+
+impl HeldResources {
+    /// Records a handle lowered into the guest: owned until returned or dropped, borrowed until
+    /// the invocation ends.
+    ///
+    /// # Errors
+    ///
+    /// Fails `Unavailable` when a live handle from another provider already uses the id, since the
+    /// guest could not tell them apart. A refused owned handle is kept for [`Self::drain`], so it
+    /// is still dropped at its issuer.
+    pub fn retain_lowered(&mut self, resource: Resource) -> Result<(), CallError> {
+        let collides = [&self.owned, &self.lent].into_iter().any(|held| {
+            [ResourceOwnership::Own, ResourceOwnership::Borrow]
+                .into_iter()
+                .filter_map(|ownership| {
+                    held.get(&Resource {
+                        ownership,
+                        ..resource.clone()
+                    })
+                })
+                .any(|existing| existing.issuer != resource.issuer)
+        });
+        if collides {
+            let error = CallError::unavailable(format!(
+                "resource `{}/{}#{}` collides with a live handle from another provider",
+                resource.interface, resource.name, resource.id
+            ));
+            if resource.ownership == ResourceOwnership::Own {
+                self.orphaned.push(resource);
+            }
+            return Err(error);
+        }
+        match resource.ownership {
+            ResourceOwnership::Own => self.owned.insert(resource),
+            ResourceOwnership::Borrow => self.lent.insert(resource),
+        };
+        Ok(())
+    }
+
+    /// Records an owned handle that the engine itself tracks for the invocation.
+    pub fn insert_owned(&mut self, resource: Resource) -> bool {
+        self.owned.insert(resource)
+    }
+
+    /// Takes back the held owned handle matching `released`, issuer included.
+    pub fn take_owned(&mut self, released: &Resource) -> Option<Resource> {
+        self.owned.take(released)
+    }
+
+    /// Returns a guest's borrow with the issuer of the handle it borrows, when one is held.
+    #[must_use]
+    pub fn borrow(&self, borrowed: Resource) -> Resource {
+        let owned = Resource {
+            ownership: ResourceOwnership::Own,
+            ..borrowed.clone()
+        };
+        self.owned
+            .get(&owned)
+            .or_else(|| self.lent.get(&borrowed))
+            .map_or(borrowed, Resource::borrow)
+    }
+
+    /// Removes every handle the guest still owns, in a stable order for end-of-call cleanup.
+    pub fn drain(&mut self) -> Vec<Resource> {
+        self.lent.clear();
+        let mut resources = self
+            .owned
+            .drain()
+            .chain(self.orphaned.drain(..))
+            .collect::<Vec<_>>();
+        resources.sort_by(|left, right| {
+            (left.interface(), left.name(), left.id()).cmp(&(
+                right.interface(),
+                right.name(),
+                right.id(),
+            ))
+        });
+        resources
+    }
 }
 
 /// Validates an engine resource's declared type, ownership, and invocation provenance.
@@ -411,8 +588,95 @@ impl<T> TableState<T> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{TableState, validate_resource_for_invocation, validate_resource_lowering};
-    use crate::{InvocationId, Resource, ResourceOwnership, ResourceTable, Val};
+    use std::collections::HashSet;
+
+    use super::{
+        HeldResources, ResourceIssuer, TableState, validate_resource_for_invocation,
+        validate_resource_lowering,
+    };
+    use crate::{CallErrorKind, InvocationId, Resource, ResourceOwnership, ResourceTable, Val};
+
+    const KEYS: &str = "example:keys/sessions@0.1.0";
+
+    fn issuer(key: &'static str) -> ResourceIssuer {
+        ResourceIssuer::new(Arc::new(key))
+    }
+
+    #[test]
+    fn issuer_travels_with_the_handle_but_not_its_identity() {
+        let first = issuer("key-1");
+        let session = Resource::__owned(KEYS, "session", 0).__with_issuer(first.clone());
+
+        assert_eq!(session.borrow().__issuer(), Some(&first));
+        assert_eq!(session, Resource::__owned(KEYS, "session", 0));
+        let held = HashSet::from([session]);
+        let found = held.get(&Resource::__owned(KEYS, "session", 0)).unwrap();
+        assert_eq!(found.__issuer().unwrap().downcast_ref(), Some(&"key-1"));
+        assert_ne!(found.__issuer(), Some(&issuer("key-1")));
+        assert_eq!(format!("{first:?}"), "ResourceIssuer(..)");
+    }
+
+    #[test]
+    fn lowering_refuses_an_id_held_from_another_provider() {
+        let (first, second) = (issuer("key-1"), issuer("key-2"));
+        let mut held = HeldResources::default();
+        let session = Resource::__owned(KEYS, "session", 0);
+        held.retain_lowered(session.clone().__with_issuer(first.clone()))
+            .unwrap();
+        held.retain_lowered(session.clone().__with_issuer(first.clone()))
+            .unwrap();
+
+        let error = held
+            .retain_lowered(session.clone().__with_issuer(second.clone()))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        assert!(error.to_string().contains("another provider"), "{error}");
+        let issuers = held
+            .drain()
+            .iter()
+            .map(|resource| resource.__issuer().cloned())
+            .collect::<Vec<_>>();
+        assert_eq!(issuers, [Some(first), Some(second)]);
+    }
+
+    #[test]
+    fn lowering_refuses_a_borrow_colliding_with_an_owned_handle() {
+        let mut held = HeldResources::default();
+        held.retain_lowered(Resource::__owned(KEYS, "session", 0).__with_issuer(issuer("key-1")))
+            .unwrap();
+
+        let error = held
+            .retain_lowered(Resource::__borrowed(KEYS, "session", 0).__with_issuer(issuer("key-2")))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        assert_eq!(held.drain().len(), 1);
+    }
+
+    #[test]
+    fn guest_borrow_takes_the_issuer_of_the_held_handle() {
+        let (owner, lender) = (issuer("key-1"), issuer("key-2"));
+        let mut held = HeldResources::default();
+        held.retain_lowered(Resource::__owned(KEYS, "session", 0).__with_issuer(owner.clone()))
+            .unwrap();
+        held.retain_lowered(Resource::__borrowed(KEYS, "session", 1).__with_issuer(lender.clone()))
+            .unwrap();
+
+        let of_owned = held.borrow(Resource::__borrowed(KEYS, "session", 0));
+        let lent = held.borrow(Resource::__borrowed(KEYS, "session", 1));
+        let unheld = held.borrow(Resource::__borrowed(KEYS, "session", 2));
+
+        assert_eq!(of_owned.ownership(), ResourceOwnership::Borrow);
+        assert_eq!(of_owned.__issuer(), Some(&owner));
+        assert_eq!(lent.__issuer(), Some(&lender));
+        assert_eq!(unheld.__issuer(), None);
+        assert_eq!(
+            held.drain().len(),
+            1,
+            "lent borrows are not dropped at cleanup"
+        );
+    }
 
     #[test]
     fn table_debug_names_its_resource() {
