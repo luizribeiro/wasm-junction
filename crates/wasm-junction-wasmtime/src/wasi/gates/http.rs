@@ -84,6 +84,33 @@ type RequestNewParams = (
     Option<Resource<RequestOptions>>,
 );
 
+fn request_fact(context: &RequestContext) -> OutgoingRequest {
+    let method = match &context.0 {
+        Method::Get => FactMethod::Get,
+        Method::Head => FactMethod::Head,
+        Method::Post => FactMethod::Post,
+        Method::Put => FactMethod::Put,
+        Method::Delete => FactMethod::Delete,
+        Method::Connect => FactMethod::Connect,
+        Method::Options => FactMethod::Options,
+        Method::Trace => FactMethod::Trace,
+        Method::Patch => FactMethod::Patch,
+        Method::Other(value) => FactMethod::Other(value.clone()),
+    };
+    let scheme = context.1.as_ref().map(|scheme| match scheme {
+        Scheme::Http => FactScheme::Http,
+        Scheme::Https => FactScheme::Https,
+        Scheme::Other(value) => FactScheme::Other(value.clone()),
+    });
+    OutgoingRequest::new(
+        method,
+        scheme,
+        context.2.clone(),
+        context.3.clone(),
+        context.4.clone(),
+    )
+}
+
 fn request_context(
     store: &mut StoreData,
     request: &Resource<Request>,
@@ -110,38 +137,28 @@ fn apply_request_context(
     authority: Option<String>,
     path: Option<String>,
     headers: Headers,
-) -> wasmtime::Result<()> {
-    use wasmtime_wasi_http::p3::bindings::http::types::{HostFields, HostRequest};
+) -> Result<(), CallError> {
+    use wasmtime_wasi_http::p3::bindings::http::types::HostFields;
 
+    let context = (method, scheme, authority, path, headers);
+    let validated = super::http_validation::validate(&request_fact(&context))?;
     let id = request.rep();
     let mut view = views::http(store);
-    let valid = HostRequest::set_method(&mut view, Resource::new_borrow(id), method)?
-        .and(HostRequest::set_scheme(
-            &mut view,
-            Resource::new_borrow(id),
-            scheme,
-        )?)
-        .and(HostRequest::set_authority(
-            &mut view,
-            Resource::new_borrow(id),
-            authority,
-        )?)
-        .and(HostRequest::set_path_with_query(
-            &mut view,
-            Resource::new_borrow(id),
-            path,
-        )?);
-    if valid.is_err() {
-        return Err(wasmtime::Error::msg(
-            "middleware produced invalid HTTP request metadata",
-        ));
-    }
-    let fields = HostFields::from_list(&mut view, headers)
-        .map_err(|error| wasmtime::Error::msg(error.to_string()))?;
-    let fields = view.table.delete(fields)?;
-    view.table
-        .get_mut(&Resource::<Request>::new_borrow(id))?
-        .headers = fields;
+    let fields = HostFields::from_list(&mut view, validated.headers)
+        .map_err(|_| CallError::refused("middleware produced invalid HTTP request headers"))?;
+    let fields = view
+        .table
+        .delete(fields)
+        .map_err(|error| CallError::trap(error.to_string()))?;
+    let request = view
+        .table
+        .get_mut(&Resource::<Request>::new_borrow(id))
+        .map_err(|error| CallError::trap(error.to_string()))?;
+    request.method = validated.method;
+    request.scheme = validated.scheme;
+    request.authority = validated.authority;
+    request.path_with_query = validated.path_with_query;
+    request.headers = fields;
     Ok(())
 }
 
@@ -602,27 +619,18 @@ fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
         .instance("wasi:http/client@0.3.0")?
         .func_wrap_concurrent("send", |accessor, (request,): (Resource<Request>,)| {
             Box::pin(async move {
-                let (invocation, method, scheme, authority, path, headers) =
-                    accessor.with(|mut access| -> wasmtime::Result<_> {
-                        let store = access.get();
-                        let invocation = store.context.invocation_id().ok_or_else(|| {
-                            wasmtime::Error::msg("WASI call has no invocation id")
-                        })?;
-                        let (method, scheme, authority, path, headers) =
-                            request_context(store, &request)?;
-                        Ok((invocation, method, scheme, authority, path, headers))
-                    })?;
-                let args = scope_values(
-                    vec![
-                        into_val(request),
-                        into_val(method),
-                        into_val(scheme),
-                        into_val(authority),
-                        into_val(path),
-                        into_val(headers),
-                    ],
-                    invocation,
-                );
+                let (invocation, facts) = accessor.with(|mut access| -> wasmtime::Result<_> {
+                    let store = access.get();
+                    let invocation = store
+                        .context
+                        .invocation_id()
+                        .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
+                    let context = request_context(store, &request)?;
+                    let facts =
+                        wasm_junction_core::EngineFacts::outgoing_request(request_fact(&context));
+                    Ok((invocation, facts))
+                })?;
+                let args = scope_values(vec![into_val(request)], invocation);
                 let real: RealConcurrent = |accessor, args| {
                     Box::pin(async move {
                         let [request, method, scheme, authority, path, headers] =
@@ -634,19 +642,17 @@ fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         let authority = try_from_val(authority)?;
                         let path = try_from_val(path)?;
                         let headers = try_from_val(headers)?;
-                        accessor
-                            .with(|mut access| {
-                                apply_request_context(
-                                    access.get(),
-                                    &request,
-                                    method,
-                                    scheme,
-                                    authority,
-                                    path,
-                                    headers,
-                                )
-                            })
-                            .map_err(|error| CallError::trap(error.to_string()))?;
+                        accessor.with(|mut access| {
+                            apply_request_context(
+                                access.get(),
+                                &request,
+                                method,
+                                scheme,
+                                authority,
+                                path,
+                                headers,
+                            )
+                        })?;
                         let view = accessor.with_getter::<WasiHttp>(WasiHttpView::http);
                         let result = HostWithStore::send(&view, request).await;
                         let result = convert_trappable(result)?;
@@ -656,11 +662,12 @@ fn add_send(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         Ok(scope_values(vec![p3_result_value(result)], invocation))
                     })
                 };
-                let outcome = trampoline::gate_concurrent(
+                let outcome = trampoline::gate_concurrent_with_facts(
                     accessor,
                     "wasi:http/client@0.3.0",
                     "send",
                     args,
+                    facts,
                     real,
                 )
                 .await;

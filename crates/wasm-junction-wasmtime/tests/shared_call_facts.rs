@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use support::HttpServer;
-use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals};
+use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals, wasi};
 
 wasm_junction::bindgen!({
     path: "../wasm-junction-test-guests/test-fixtures/call-facts/wit",
@@ -85,28 +85,21 @@ fn policy_context(call: &Call) -> Option<String> {
         let Ok(Val::String(path)) = call.args().get("path") else {
             return None;
         };
-        let [Val::String(root)] = call.args().appended() else {
-            return None;
-        };
+        let root = call
+            .facts()
+            .get::<wasi::filesystem::Preopen>()?
+            .guest_paths
+            .first()?;
         return Some(format!("{}/{path}", root.trim_end_matches('/')));
     }
     if call.interface() == HTTP && call.function() == "handle" {
-        let [_method, _scheme, authority, _path, _headers] = call.args().appended() else {
-            return None;
-        };
-        return optional_string(Some(authority));
+        return call
+            .facts()
+            .get::<wasi::http::OutgoingRequest>()?
+            .authority
+            .clone();
     }
     None
-}
-
-fn optional_string(value: Option<&Val>) -> Option<String> {
-    let Some(Val::Option(Some(value))) = value else {
-        return None;
-    };
-    let Val::String(value) = value.as_ref() else {
-        return None;
-    };
-    Some(value.clone())
 }
 
 struct NotesDirectory(PathBuf);

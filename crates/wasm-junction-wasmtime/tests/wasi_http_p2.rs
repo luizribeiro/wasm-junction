@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
+use wasm_junction::wasi::http::{Method, OutgoingRequest};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, ChannelDirection, Component, Event, LifecycleError,
     Loaded, Middleware, Next, Resource, Val, Vals,
@@ -109,7 +110,7 @@ fn request_with_options(
 
 struct Policy {
     deny: bool,
-    seen: Arc<Mutex<Option<Vals>>>,
+    seen: Arc<Mutex<Option<(Vals, OutgoingRequest)>>>,
 }
 
 impl Middleware for Policy {
@@ -117,18 +118,18 @@ impl Middleware for Policy {
         if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
             return next.run(call).await;
         }
-        *self.seen.lock().unwrap() = Some(call.args().values().cloned().collect());
+        *self.seen.lock().unwrap() = Some((
+            call.args()
+                .iter()
+                .map(|(_, value)| value)
+                .cloned()
+                .collect(),
+            call.facts().get::<OutgoingRequest>().unwrap().clone(),
+        ));
         if self.deny {
             return Err(CallError::refused("origin denied"));
         }
         next.run(call).await
-    }
-}
-
-fn variant(case: &str) -> Val {
-    Val::Variant {
-        case: case.into(),
-        value: None,
     }
 }
 
@@ -150,21 +151,135 @@ fn request_context_is_visible_and_the_request_reaches_the_wire() {
     assert!(wire.starts_with("post /notes?id=7 http/1.1\r\n"));
     assert!(!wire.contains("x-secret:"));
     assert!(wire.contains("guest-body"));
-    let context = seen.lock().unwrap().clone().unwrap();
-    assert!(matches!(&context[0], Val::Resource(resource)
+    let (args, request) = seen.lock().unwrap().clone().unwrap();
+    assert!(matches!(&args[0], Val::Resource(resource)
         if resource.name() == "outgoing-request"));
-    assert_eq!(context[1], Val::Option(None));
-    assert_eq!(context[2], variant("post"));
-    assert_eq!(context[3], Val::Option(Some(Box::new(variant("HTTP")))));
+    assert_eq!(args[1], Val::Option(None));
+    assert_eq!(request.method, Method::Post);
+    assert_eq!(request.authority, Some(authority));
+    assert_eq!(request.path_with_query.as_deref(), Some("/notes?id=7"));
+    assert_eq!(request.headers.len(), 1);
+}
+
+struct AddPolicyHeader;
+
+impl Middleware for AddPolicyHeader {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() == "wasi:http/outgoing-handler@0.2.12" && call.function() == "handle" {
+            call.fact_mut::<OutgoingRequest>()
+                .unwrap()
+                .headers
+                .push(("x-policy".to_owned(), b"edited".to_vec()));
+        }
+        next.run(call).await
+    }
+}
+
+struct ObservePolicyHeader(Arc<Mutex<bool>>);
+
+impl Middleware for ObservePolicyHeader {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() == "wasi:http/outgoing-handler@0.2.12" && call.function() == "handle" {
+            *self.0.lock().unwrap() = call
+                .facts()
+                .get::<OutgoingRequest>()
+                .unwrap()
+                .headers
+                .iter()
+                .any(|(name, value)| name == "x-policy" && value == b"edited");
+        }
+        next.run(call).await
+    }
+}
+
+#[test]
+fn p2_header_edits_reach_later_middleware_and_the_wire() {
+    let observed = Arc::new(Mutex::new(false));
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .middleware(AddPolicyHeader)
+        .middleware(ObservePolicyHeader(observed.clone()))
+        .build()
+        .unwrap();
+    let app = block_on(
+        app.load("http-p2", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap();
+    let server = HttpServer::start(b"edited");
+
     assert_eq!(
-        context[4],
-        Val::Option(Some(Box::new(Val::from(authority))))
+        request(&app, server.authority(), "/edited"),
+        [Val::from("200:edited")]
     );
-    assert_eq!(
-        context[5],
-        Val::Option(Some(Box::new(Val::from("/notes?id=7"))))
+    assert!(*observed.lock().unwrap());
+    assert!(
+        server
+            .finish()
+            .to_ascii_lowercase()
+            .contains("x-policy: edited\r\n")
     );
-    assert!(matches!(&context[6], Val::List(headers) if headers.len() == 1));
+}
+
+#[derive(Clone, Copy)]
+enum InvalidRequestEdit {
+    HeaderName,
+    HeaderValue,
+    Authority,
+    Method,
+    Path,
+}
+
+struct RetryInvalidEdit(InvalidRequestEdit);
+
+impl Middleware for RetryInvalidEdit {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
+            return next.run(call).await;
+        }
+        let original = call.clone();
+        let mut invalid = call;
+        let request = invalid.fact_mut::<OutgoingRequest>().unwrap();
+        request.path_with_query = Some("/partially-edited".to_owned());
+        match self.0 {
+            InvalidRequestEdit::HeaderName => request
+                .headers
+                .push(("bad name".to_owned(), b"value".to_vec())),
+            InvalidRequestEdit::HeaderValue => request
+                .headers
+                .push(("x-bad".to_owned(), b"bad\nvalue".to_vec())),
+            InvalidRequestEdit::Authority => request.authority = Some("bad host".to_owned()),
+            InvalidRequestEdit::Method => {
+                request.method = Method::Other("bad method\n".to_owned());
+            }
+            InvalidRequestEdit::Path => request.path_with_query = Some("relative".to_owned()),
+        }
+        let error = next.clone().run(invalid).await.unwrap_err();
+        assert_eq!(error.kind(), CallErrorKind::Refused);
+        next.run(original).await
+    }
+}
+
+#[test]
+fn invalid_p2_edits_are_atomic_and_refused_before_io() {
+    for edit in [
+        InvalidRequestEdit::HeaderName,
+        InvalidRequestEdit::HeaderValue,
+        InvalidRequestEdit::Authority,
+        InvalidRequestEdit::Method,
+        InvalidRequestEdit::Path,
+    ] {
+        let server = HttpServer::start(b"original");
+        let app = load(RetryInvalidEdit(edit));
+
+        let result = request_result(&app, server.authority(), "/original").unwrap();
+
+        assert_eq!(result, [Val::from("200:original")]);
+        let wire = server.finish().to_ascii_lowercase();
+        assert!(wire.starts_with("post /original http/1.1\r\n"));
+        assert!(!wire.contains("partially-edited"));
+    }
 }
 
 #[test]
@@ -260,7 +375,7 @@ fn middleware_refusal_returns_http_request_denied() {
     );
 }
 
-type BodyContexts = Arc<Mutex<Vec<(String, Val)>>>;
+type BodyContexts = Arc<Mutex<Vec<(String, OutgoingRequest)>>>;
 type ChannelEvents = Arc<Mutex<Vec<(bool, ChannelDirection)>>>;
 
 struct ObserveBodies {
@@ -276,7 +391,7 @@ impl Middleware for ObserveBodies {
         ) {
             self.contexts.lock().unwrap().push((
                 call.function().to_owned(),
-                call.args().appended().last().unwrap().clone(),
+                call.facts().get::<OutgoingRequest>().unwrap().clone(),
             ));
         }
         next.run(call).await
@@ -312,14 +427,8 @@ fn body_streams_carry_request_context_and_channel_lifecycle() {
     let contexts = contexts.lock().unwrap();
     assert_eq!(contexts.len(), 2);
     for (_, context) in contexts.iter() {
-        let Val::Tuple(values) = context else {
-            panic!("body call did not carry request context")
-        };
-        assert_eq!(values[0], variant("post"));
-        assert_eq!(
-            values[3],
-            Val::Option(Some(Box::new(Val::from("/channels"))))
-        );
+        assert_eq!(context.method, Method::Post);
+        assert_eq!(context.path_with_query.as_deref(), Some("/channels"));
     }
     let events = events.lock().unwrap();
     for direction in [ChannelDirection::GuestToHost, ChannelDirection::HostToGuest] {
@@ -345,7 +454,7 @@ impl Middleware for CorruptHandle {
         if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
             return next.run(call).await;
         }
-        let Some(Val::Resource(current)) = call.args().values().next() else {
+        let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next() else {
             return Err(CallError::trap("request handle had the wrong shape"));
         };
         let replacement = match self.fault {

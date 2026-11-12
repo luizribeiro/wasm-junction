@@ -22,16 +22,12 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
                 let (method, scheme, authority, path, headers) =
                     request_context(store.data_mut(), &request)?;
+                let context = (method, scheme, authority, path, headers);
+                let facts = wasm_junction_core::EngineFacts::outgoing_request(
+                    super::context::fact(&context),
+                );
                 let args = scope_values(
-                    vec![
-                        into_http_val(request),
-                        into_http_val(options),
-                        into_http_val(method),
-                        into_http_val(scheme),
-                        into_http_val(authority),
-                        into_http_val(path),
-                        into_http_val(headers),
-                    ],
+                    vec![into_http_val(request), into_http_val(options)],
                     invocation,
                 );
                 let real: Real = |mut store, args| {
@@ -68,8 +64,7 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                             try_from_http_val(path)?,
                             try_from_http_val(headers)?,
                         );
-                        apply_context(store.data_mut(), &request, context.clone())
-                            .map_err(|error| CallError::trap(error.to_string()))?;
+                        apply_context(store.data_mut(), &request, &context)?;
                         let result = codec::convert_http(outgoing_handler::Host::handle(
                             &mut views::http(store.data_mut()),
                             request,
@@ -83,8 +78,15 @@ pub(super) fn add(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         Ok(vec![into_http_val(result)])
                     })
                 };
-                let outcome =
-                    trampoline::gate(&mut store, OUTGOING_HANDLER, "handle", args, real).await;
+                let outcome = trampoline::gate_with_facts(
+                    &mut store,
+                    OUTGOING_HANDLER,
+                    "handle",
+                    args,
+                    facts,
+                    real,
+                )
+                .await;
                 Ok((codec::finish_result::<
                     Resource<HostFutureIncomingResponse>,
                     ErrorCode,

@@ -183,21 +183,6 @@ fn validate_output_borrow(values: &[Val], store: &mut StoreData) -> Result<(), C
     validate_handle_contexts(values, store)
 }
 
-#[allow(
-    dead_code,
-    reason = "some feature sets resolve facts without positional handle context"
-)]
-pub(super) fn add_handle_contexts(values: &mut Vals, store: &StoreData) {
-    let contexts = values
-        .iter()
-        .filter_map(|value| match value {
-            Val::Resource(resource) => store.wasi_handle_context(resource.id()).cloned(),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    values.extend(contexts);
-}
-
 pub(super) fn handle_facts(values: &[Val], store: &StoreData) -> Result<EngineFacts, CallError> {
     let contexts = values
         .iter()
@@ -1665,6 +1650,8 @@ mod filesystem_p3;
 mod http;
 #[cfg(feature = "wasi-http")]
 mod http_p2;
+#[cfg(feature = "wasi-http")]
+mod http_validation;
 #[cfg(feature = "wasi-http")]
 mod http_values;
 mod sockets;

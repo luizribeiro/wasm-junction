@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use support::{HttpServer, TcpProbeServer};
+use wasm_junction::wasi::http::{Method, OutgoingRequest, Scheme};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
     Resource, Val, Vals,
@@ -110,12 +111,23 @@ fn empty_request(
     .map(|result| result.unwrap())
 }
 
-struct RecordSend(Arc<Mutex<Option<Vals>>>);
+struct RecordSend(Arc<Mutex<Option<(Vals, OutgoingRequest)>>>);
 
 impl Middleware for RecordSend {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
         if call.interface() == "wasi:http/client@0.3.0" && call.function() == "send" {
-            *self.0.lock().unwrap() = Some(call.args().values().cloned().collect());
+            call.fact_mut::<OutgoingRequest>()
+                .unwrap()
+                .headers
+                .push(("x-policy".to_owned(), b"edited".to_vec()));
+            *self.0.lock().unwrap() = Some((
+                call.args()
+                    .iter()
+                    .map(|(_, value)| value)
+                    .cloned()
+                    .collect(),
+                call.facts().get::<OutgoingRequest>().unwrap().clone(),
+            ));
         }
         next.run(call).await
     }
@@ -139,26 +151,86 @@ fn send_exposes_policy_context_and_preserves_the_request() {
     let request = server.finish().to_ascii_lowercase();
     assert!(request.starts_with("post /notes?id=7 http/1.1\r\n"));
     assert!(request.contains("x-client: visible\r\n"));
+    assert!(request.contains("x-policy: edited\r\n"));
     assert!(request.contains("guest-body"));
-    let context = seen.lock().unwrap().clone().unwrap();
-    assert!(matches!(&context[0], Val::Resource(resource) if resource.name() == "request"));
-    assert_eq!(context[1], variant("post"));
-    assert_eq!(context[2], Val::Option(Some(Box::new(variant("HTTP")))));
+    let (args, request) = seen.lock().unwrap().clone().unwrap();
+    assert!(matches!(&args[0], Val::Resource(resource) if resource.name() == "request"));
+    assert_eq!(request.method, Method::Post);
+    assert_eq!(request.scheme, Some(Scheme::Http));
+    assert_eq!(request.authority, Some(authority));
+    assert_eq!(request.path_with_query.as_deref(), Some("/notes?id=7"));
     assert_eq!(
-        context[3],
-        Val::Option(Some(Box::new(Val::from(authority))))
+        request.headers,
+        [
+            ("x-client".to_owned(), b"visible".to_vec()),
+            ("x-policy".to_owned(), b"edited".to_vec()),
+        ]
     );
-    assert_eq!(
-        context[4],
-        Val::Option(Some(Box::new(Val::from("/notes?id=7"))))
-    );
-    assert_eq!(
-        context[5],
-        Val::List(vec![Val::Tuple(vec![
-            Val::from("x-client"),
-            Val::from(b"visible".to_vec()),
-        ])])
-    );
+}
+
+#[derive(Clone, Copy)]
+enum InvalidRequestEdit {
+    HeaderName,
+    HeaderValue,
+    Authority,
+    Method,
+    Path,
+}
+
+struct RetryInvalidEdit(InvalidRequestEdit);
+
+impl Middleware for RetryInvalidEdit {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
+            return next.run(call).await;
+        }
+        let original = call.clone();
+        let mut invalid = call;
+        let request = invalid.fact_mut::<OutgoingRequest>().unwrap();
+        request.path_with_query = Some("/partially-edited".to_owned());
+        match self.0 {
+            InvalidRequestEdit::HeaderName => request
+                .headers
+                .push(("bad name".to_owned(), b"value".to_vec())),
+            InvalidRequestEdit::HeaderValue => request
+                .headers
+                .push(("x-bad".to_owned(), b"bad\nvalue".to_vec())),
+            InvalidRequestEdit::Authority => request.authority = Some("bad host".to_owned()),
+            InvalidRequestEdit::Method => {
+                request.method = Method::Other("bad method\n".to_owned());
+            }
+            InvalidRequestEdit::Path => request.path_with_query = Some("relative".to_owned()),
+        }
+        let error = next.clone().run(invalid).await.unwrap_err();
+        assert_eq!(error.kind(), CallErrorKind::Refused);
+        next.run(original).await
+    }
+}
+
+#[test]
+fn invalid_p3_edits_are_atomic_and_refused_before_io() {
+    for edit in [
+        InvalidRequestEdit::HeaderName,
+        InvalidRequestEdit::HeaderValue,
+        InvalidRequestEdit::Authority,
+        InvalidRequestEdit::Method,
+        InvalidRequestEdit::Path,
+    ] {
+        let server = HttpServer::start(b"original");
+        let app = load(RetryInvalidEdit(edit));
+
+        let result = block_on(app.call(
+            EXPORT,
+            "request",
+            vec![Val::from(server.authority()), Val::from("/original")],
+        ))
+        .unwrap();
+
+        assert_eq!(result, [Val::from("200:original")]);
+        let wire = server.finish().to_ascii_lowercase();
+        assert!(wire.starts_with("post /original http/1.1\r\n"));
+        assert!(!wire.contains("partially-edited"));
+    }
 }
 
 #[test]
@@ -346,13 +418,6 @@ fn https_handshake_obeys_request_timeouts() {
     assert_eq!(&server.finish()[..2], &[0x16, 0x03]);
 }
 
-fn variant(case: &str) -> Val {
-    Val::Variant {
-        case: case.into(),
-        value: None,
-    }
-}
-
 struct SendPolicy {
     deny: bool,
 }
@@ -417,7 +482,7 @@ impl Middleware for CorruptHandle {
         if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
             return next.run(call).await;
         }
-        let Some(Val::Resource(current)) = call.args().values().next() else {
+        let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next() else {
             return Err(CallError::trap("send request had the wrong shape"));
         };
         let replacement = match self.fault {

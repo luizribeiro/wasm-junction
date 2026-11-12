@@ -264,11 +264,11 @@ macro_rules! gate_http {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![$(codec::into_http_val($arg)),*],
                     invocation,
                 );
-                add_handle_contexts(&mut args, store.data());
+                let facts = handle_facts(&args, store.data()).map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
@@ -282,7 +282,9 @@ macro_rules! gate_http {
                         .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
                     Ok(scope_values(vec![codec::into_http_val(value)], invocation))
                 });
-                let outcome = trampoline::gate(&mut store, TYPES, $name, args, real).await;
+                let outcome = trampoline::gate_with_facts(
+                    &mut store, TYPES, $name, args, facts, real,
+                ).await;
                 Ok((codec::finish_http::<$ok>(outcome)?,))
             }),
         )?;
@@ -299,11 +301,11 @@ macro_rules! gate_http_unit {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![$(codec::into_http_val($arg)),*],
                     invocation,
                 );
-                add_handle_contexts(&mut args, store.data());
+                let facts = handle_facts(&args, store.data()).map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     let mut args = args.into_iter();
@@ -314,7 +316,9 @@ macro_rules! gate_http_unit {
                         .map_err(|error| CallError::trap(error.to_string()))?;
                     Ok(Vec::new())
                 });
-                let values = trampoline::gate(&mut store, TYPES, $name, args, real)
+                let values = trampoline::gate_with_facts(
+                    &mut store, TYPES, $name, args, facts, real,
+                )
                     .await
                     .map_err(wasmtime::Error::new)?;
                 if !values.is_empty() {
@@ -347,11 +351,11 @@ macro_rules! gate_http_result {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![$(codec::into_http_val($arg)),*],
                     invocation,
                 );
-                add_handle_contexts(&mut args, store.data());
+                let facts = handle_facts(&args, store.data()).map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
@@ -364,7 +368,9 @@ macro_rules! gate_http_result {
                         .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
                     Ok(scope_values(vec![codec::into_http_val(result)], invocation))
                 });
-                let outcome = trampoline::gate(&mut store, TYPES, $name, args, real).await;
+                let outcome = trampoline::gate_with_facts(
+                    &mut store, TYPES, $name, args, facts, real,
+                ).await;
                 Ok((codec::finish_result::<$ok, $error>(outcome, $denied)?,))
             }),
         )?;
@@ -405,12 +411,18 @@ macro_rules! gate_http_drop {
                             Ok(Vec::new())
                         })
                     };
-                    let mut args = vec![Val::Resource(resource)];
-                    add_handle_contexts(&mut args, store.data());
-                    let values =
-                        trampoline::gate(&mut store, TYPES, concat!("[drop]", $name), args, real)
-                            .await
-                            .map_err(wasmtime::Error::new)?;
+                    let args = vec![Val::Resource(resource)];
+                    let facts = handle_facts(&args, store.data()).map_err(wasmtime::Error::new)?;
+                    let values = trampoline::gate_with_facts(
+                        &mut store,
+                        TYPES,
+                        concat!("[drop]", $name),
+                        args,
+                        facts,
+                        real,
+                    )
+                    .await
+                    .map_err(wasmtime::Error::new)?;
                     if !values.is_empty() {
                         return Err(wasmtime::Error::new(shape("no results")));
                     }
