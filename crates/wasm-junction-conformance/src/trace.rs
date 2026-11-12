@@ -18,7 +18,7 @@ struct TraceState {
 pub struct Trace(Arc<Mutex<TraceState>>, bool);
 
 impl Trace {
-    /// Creates a tracer that also records component load, reload, and unload events.
+    /// Creates a tracer that also records component lifecycle events.
     #[must_use]
     pub fn with_lifecycle() -> Self {
         Self(Arc::default(), true)
@@ -78,6 +78,12 @@ impl Middleware for Trace {
                 interfaces(old_exports),
                 interfaces(new_exports)
             )),
+            Event::Relink {
+                component,
+                interfaces: relinked,
+            } if self.1 => {
+                self.record(format!("relink {component} [{}]", interfaces(relinked)));
+            }
             Event::Unload { component } if self.1 => {
                 self.record(format!("unload {component}"));
             }
@@ -402,6 +408,20 @@ mod tests {
                 "channel open stream#0 host-to-guest",
                 "channel close stream#0 host-to-guest",
             ]
+        );
+    }
+
+    #[test]
+    fn lifecycle_trace_renders_relinked_interfaces() {
+        let trace = Trace::with_lifecycle();
+        trace.event(&Event::Relink {
+            component: Arc::from("summariser"),
+            interfaces: vec![Arc::from("example:keys/store@0.1.0")],
+        });
+
+        assert_eq!(
+            trace.entries(),
+            ["relink summariser [example:keys/store@0.1.0]"]
         );
     }
 }
