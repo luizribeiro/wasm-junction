@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-  "cycle-a", "cycle-a-v2", "cycle-b", "dispatch", "notes-summary", "reload-breaking", "reload-v1", "reload-v2",
+  "cycle-a", "cycle-a-v2", "cycle-b", "dispatch", "notes-summary", "reload-breaking", "reload-v1", "reload-v2", "reload-v3",
   "named-value-streams", "relink-summariser", "reload-writer", "resource-client", "resource-stream", "streams", "translator",
   "value-streams", "writer",
 ]

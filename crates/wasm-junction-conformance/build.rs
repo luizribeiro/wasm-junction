@@ -67,6 +67,7 @@ fn main() -> io::Result<()> {
         ("relink_summariser_guest.wasm", "relink-summariser.wasm"),
         ("reload_v1_guest.wasm", "reload-v1.wasm"),
         ("reload_v2_guest.wasm", "reload-v2.wasm"),
+        ("reload_v3_guest.wasm", "reload-v3.wasm"),
         ("reload_breaking_guest.wasm", "reload-breaking.wasm"),
         ("reload_writer_guest.wasm", "reload-writer.wasm"),
     ] {

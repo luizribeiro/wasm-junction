@@ -1,9 +1,11 @@
 //! End-to-end conformance checks for the native engine.
 
 use std::future::{IntoFuture, poll_fn};
+#[cfg(feature = "wasi")]
+use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Barrier, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
@@ -16,14 +18,16 @@ use wasm_junction::{
 };
 #[cfg(feature = "wasi")]
 use wasm_junction::{Caller, Loaded};
+#[cfg(feature = "wasi")]
+use wasm_junction_conformance::ConsentGate;
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER,
-    RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture,
-    RoutedHost, SUMMARIZER, TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component,
-    reload_v1_component, reload_v2_component, resource_component, run, run_cycle,
-    run_dropped_reload, run_guest_resource_forgery, run_host_owned_resource_lending, run_relink,
-    run_reload, run_resource_refusal, run_resources, run_routed, sample_note, translator_component,
-    trap_component, writer_component,
+    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER, RESOURCE_CLIENT,
+    RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
+    TRAP_PROBE, Trace, WRITER, component, cycle_a_component, cycle_b_component,
+    reload_v1_component, reload_v2_component, reload_v3_component, resource_component, run,
+    run_cycle, run_dropped_reload, run_guest_resource_forgery, run_host_owned_resource_lending,
+    run_relink, run_reload, run_resource_refusal, run_resources, run_routed, sample_note,
+    translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -320,52 +324,121 @@ impl Engine for TrackingEngine {
 }
 
 #[test]
-fn retired_generation_drops_after_its_last_call() {
+#[allow(clippy::too_many_lines)]
+fn repeated_reloads_with_calls_pinned_to_each() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let engine = TrackingEngine::new();
     let (sender, receiver) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let old = runtime.block_on(async {
-            let host = ReloadHost::default();
-            let app = App::builder().engine(engine.clone()).build().unwrap();
+        let generations = runtime.block_on(async {
+            let first_host = ReloadHost::default();
+            let second_host = ReloadHost::default();
+            let third_host = ReloadHost::default();
+            let trace = Trace::default();
+            let app = App::builder()
+                .engine(engine.clone())
+                .middleware(trace.clone())
+                .build()
+                .unwrap();
             let loaded = app
                 .load(
                     "greeter",
                     Component::from_bytes(reload_v1_component()).unwrap(),
                 )
-                .link(host.clone().provided())
+                .link(first_host.clone().provided())
                 .await
                 .unwrap();
-            let old = engine.compilation(0);
-            {
-                let greeter = loaded.get::<ReloadGreeter>().unwrap();
-                let slow = greeter.greet_slow("Ada");
-                let mut slow = std::pin::pin!(slow);
-                poll_fn(|context| match slow.as_mut().poll(context) {
-                    Poll::Pending if host.entered() => Poll::Ready(()),
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(result) => panic!("slow call ended early: {result:?}"),
-                })
-                .await;
+            let greeter = loaded.get::<ReloadGreeter>().unwrap();
+            let mut first = Box::pin(greeter.greet_slow("Ada"));
+            poll_fn(|context| match first.as_mut().poll(context) {
+                Poll::Pending if first_host.entered() => Poll::Ready(()),
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(result) => panic!("first call ended early: {result:?}"),
+            })
+            .await;
+            loaded.relink(second_host.clone().provided()).unwrap();
+            loaded
+                .reload(Component::from_bytes(reload_v2_component()).unwrap())
+                .await
+                .unwrap();
+
+            let mut second = Box::pin(greeter.greet_slow("Bob"));
+            poll_fn(|context| match second.as_mut().poll(context) {
+                Poll::Pending if second_host.entered() => Poll::Ready(()),
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(result) => panic!("second call ended early: {result:?}"),
+            })
+            .await;
+            loaded.relink(third_host.provided()).unwrap();
+            loaded
+                .reload(Component::from_bytes(reload_v3_component()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
                 loaded
-                    .reload(Component::from_bytes(reload_v2_component()).unwrap())
+                    .call(RELOAD_GREETER, "greet", vec![Val::from("Cy")])
+                    .await
+                    .unwrap(),
+                [Val::from("v3: hello, Cy")]
+            );
+
+            let first_generation = engine.compilation(0);
+            let second_generation = engine.compilation(1);
+            assert!(first_generation.upgrade().is_some());
+            assert!(second_generation.upgrade().is_some());
+            second_host.release();
+            assert_eq!(second.await.unwrap(), "v2: hello, Bob");
+            assert!(second_generation.upgrade().is_none());
+            first_host.release();
+            assert_eq!(first.await.unwrap(), "v1: hello, Ada");
+            assert!(first_generation.upgrade().is_none());
+
+            for index in 0..50 {
+                let bytes = if index % 2 == 0 {
+                    reload_v1_component()
+                } else {
+                    reload_v2_component()
+                };
+                loaded
+                    .reload(Component::from_bytes(bytes).unwrap())
                     .await
                     .unwrap();
-                assert!(old.upgrade().is_some());
-                host.release();
-                assert_eq!(slow.await.unwrap(), "v1: hello, Ada");
             }
-            old
+            let generations = (0..53)
+                .map(|index| engine.compilation(index))
+                .collect::<Vec<_>>();
+            assert!(
+                generations[..52]
+                    .iter()
+                    .all(|weak| weak.upgrade().is_none())
+            );
+            assert!(generations[52].upgrade().is_some());
+            let entries = trace.entries();
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry.as_str() == "invocation start greeter")
+                    .count(),
+                3
+            );
+            assert_eq!(
+                entries
+                    .iter()
+                    .filter(|entry| entry.as_str() == "invocation end greeter")
+                    .count(),
+                3
+            );
+            generations
         });
-        sender.send(old).unwrap();
+        sender.send(generations).unwrap();
     });
-    let old = receiver
+    let generations = receiver
         .recv_timeout(DEADLOCK_TIMEOUT)
         .expect("generation retirement deadlocked");
     worker.join().unwrap();
-    assert!(old.upgrade().is_none());
+    assert!(generations.iter().all(|weak| weak.upgrade().is_none()));
 }
 
 #[test]

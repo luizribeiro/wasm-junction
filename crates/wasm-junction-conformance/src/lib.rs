@@ -204,6 +204,12 @@ pub fn reload_v2_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/reload-v2.wasm"))
 }
 
+/// Returns the third reload fixture generation.
+#[must_use]
+pub fn reload_v3_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/reload-v3.wasm"))
+}
+
 /// Returns a reload fixture generation without the greeter interface.
 #[must_use]
 pub fn reload_breaking_component() -> &'static [u8] {
@@ -285,7 +291,11 @@ mod tests {
 
     #[test]
     fn reload_callable_generations_import_the_gate() {
-        for bytes in [reload_v1_component(), reload_v2_component()] {
+        for bytes in [
+            reload_v1_component(),
+            reload_v2_component(),
+            reload_v3_component(),
+        ] {
             let component = Component::from_bytes(bytes).unwrap();
             assert_eq!(component.imports(), ["example:reload/gate@0.1.0"]);
         }

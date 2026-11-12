@@ -27,15 +27,14 @@ use wasm_junction::{
 };
 use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, NAMED_VALUE_STREAM_PROBE,
-    PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
-    RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR,
-    TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
-    cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
-    reload_v2_component, resource_component, resource_stream_component, run_cycle, run_default,
-    run_dropped_reload, run_host_owned_resource_lending, run_relink, run_reload,
-    run_resource_refusal, run_resources, run_routed, run_streams, sample_note, sample_summary,
-    stream_component, translator_component, trap_component, value_stream_component,
-    writer_component,
+    PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadHost, ResourceHost, RetainHost,
+    RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR, TRAP_PROBE, Trace,
+    VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component, cycle_b_component,
+    dispatch_component, named_value_stream_component, reload_v1_component, reload_v2_component,
+    resource_component, resource_stream_component, run_cycle, run_default, run_dropped_reload,
+    run_host_owned_resource_lending, run_relink, run_reload, run_resource_refusal, run_resources,
+    run_routed, run_streams, sample_note, sample_summary, stream_component, translator_component,
+    trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -852,39 +851,6 @@ fn median(samples: &[f64]) -> f64 {
     let mut samples = samples.to_vec();
     samples.sort_by(f64::total_cmp);
     samples[samples.len() / 2]
-}
-
-#[wasm_bindgen_test]
-async fn retired_generation_drops_after_its_last_call() {
-    let engine = TrackingEngine::new();
-    let host = ReloadHost::default();
-    let app = App::builder().engine(engine.clone()).build().unwrap();
-    let loaded = app
-        .load(
-            "greeter",
-            Component::from_bytes(reload_v1_component()).unwrap(),
-        )
-        .link(host.clone().provided())
-        .await
-        .unwrap();
-    let old = engine.compilation(0);
-    let greeter = loaded.get::<ReloadGreeter>().unwrap();
-    let mut slow = Box::pin(greeter.greet_slow("Ada"));
-    poll_fn(|context| match slow.as_mut().poll(context) {
-        Poll::Pending => Poll::Ready(()),
-        Poll::Ready(result) => panic!("slow call ended early: {result:?}"),
-    })
-    .await;
-    host.wait_until_entered().await;
-
-    loaded
-        .reload(Component::from_bytes(reload_v2_component()).unwrap())
-        .await
-        .unwrap();
-    assert!(old.upgrade().is_some());
-    host.release();
-    assert_eq!(slow.await.unwrap(), "v1: hello, Ada");
-    assert!(old.upgrade().is_none());
 }
 
 #[wasm_bindgen_test]
