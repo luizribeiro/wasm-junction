@@ -2,15 +2,17 @@
 
 mod support;
 
+use std::future::{Future, IntoFuture};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use support::{
-    CompileState, ConcurrentCompileEngine, FailingEngine, FakeEngine, GatedCompileEngine,
-    GenerationEngine, GenerationState, RoutingGenerationEngine, block_on, component_bytes,
-    component_bytes_from, signed_component,
+    CompileState, ConcurrentCompileEngine, DroppableCompileEngine, FailingEngine, FakeEngine,
+    GatedCompileEngine, GenerationEngine, GenerationState, RoutingGenerationEngine, block_on,
+    component_bytes, component_bytes_from, signed_component,
 };
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
@@ -647,6 +649,71 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
         assert!(component.get::<BatchExport<false>>().is_ok());
         assert!(component.get::<BatchExport<true>>().is_err());
     }
+}
+
+#[test]
+fn dropped_reload_future_changes_nothing() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(DroppableCompileEngine::new(1))
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let translator = block_on(app.load("translator", component())).unwrap();
+    events.lock().unwrap().clear();
+
+    let mut reload = Box::pin(translator.reload(component()).into_future());
+    assert!(poll_once(reload.as_mut()).is_pending());
+    drop(reload);
+    assert_eq!(
+        block_on(translator.call(TRANSLATOR, "translate", vec![Val::from("note")])).unwrap(),
+        [Val::from("old")]
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::Reload { .. }))
+    );
+    block_on(translator.reload(component())).unwrap();
+    assert_eq!(
+        block_on(translator.call(TRANSLATOR, "translate", vec![Val::from("note")])).unwrap(),
+        [Val::from("new")]
+    );
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(DroppableCompileEngine::new(3))
+        .middleware(EventLog(events.clone()))
+        .build()
+        .unwrap();
+    let first = block_on(app.load("first", component())).unwrap();
+    let second = block_on(app.load("second", component())).unwrap();
+    events.lock().unwrap().clear();
+    let mut batch = Box::pin(
+        app.reload_all([first.reload(component()), second.reload(component())])
+            .into_future(),
+    );
+    assert!(poll_once(batch.as_mut()).is_pending());
+    drop(batch);
+    assert_eq!(
+        block_on(first.call(TRANSLATOR, "translate", vec![Val::from("note")])).unwrap(),
+        [Val::from("old")]
+    );
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, Event::Reload { .. }))
+    );
+    block_on(first.reload(component())).unwrap();
+}
+
+fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+    let mut context = Context::from_waker(Waker::noop());
+    future.poll(&mut context)
 }
 
 #[test]

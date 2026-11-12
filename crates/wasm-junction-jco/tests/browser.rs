@@ -32,9 +32,10 @@ use wasm_junction_conformance::{
     TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
     cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
     reload_v2_component, resource_component, resource_stream_component, run_cycle, run_default,
-    run_host_owned_resource_lending, run_relink, run_reload, run_resource_refusal, run_resources,
-    run_routed, run_streams, sample_note, sample_summary, stream_component, translator_component,
-    trap_component, value_stream_component, writer_component,
+    run_dropped_reload, run_host_owned_resource_lending, run_relink, run_reload,
+    run_resource_refusal, run_resources, run_routed, run_streams, sample_note, sample_summary,
+    stream_component, translator_component, trap_component, value_stream_component,
+    writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -714,6 +715,11 @@ async fn later_import_sees_target_reload_mid_call() {
 #[wasm_bindgen_test]
 async fn relink_closes_cycle_then_unload_needs_force() {
     run_cycle(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn dropped_reload_future_changes_nothing() {
+    run_dropped_reload(JcoEngine::new()).await.unwrap();
 }
 
 #[wasm_bindgen_test]

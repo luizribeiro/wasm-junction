@@ -20,9 +20,10 @@ use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER, RESOURCE_CLIENT,
     RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
     TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
-    reload_v2_component, resource_component, run, run_cycle, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_relink, run_reload, run_resource_refusal, run_resources,
-    run_routed, sample_note, translator_component, trap_component, writer_component,
+    reload_v2_component, resource_component, run, run_cycle, run_dropped_reload,
+    run_guest_resource_forgery, run_host_owned_resource_lending, run_relink, run_reload,
+    run_resource_refusal, run_resources, run_routed, sample_note, translator_component,
+    trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -193,6 +194,11 @@ fn later_import_sees_target_reload_mid_call() {
 #[test]
 fn relink_closes_cycle_then_unload_needs_force() {
     block_on(run_cycle(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn dropped_reload_future_changes_nothing() {
+    block_on(run_dropped_reload(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

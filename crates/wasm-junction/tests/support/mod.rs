@@ -505,6 +505,43 @@ impl Engine for GatedCompileEngine {
     }
 }
 
+/// An engine whose selected compilation remains pending until its future is dropped.
+pub struct DroppableCompileEngine {
+    compilations: AtomicUsize,
+    pending: usize,
+}
+
+impl DroppableCompileEngine {
+    /// Creates an engine that parks compilation number `pending`, counted from zero.
+    pub const fn new(pending: usize) -> Self {
+        Self {
+            compilations: AtomicUsize::new(0),
+            pending,
+        }
+    }
+}
+
+impl Engine for DroppableCompileEngine {
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
+        let compilation = self.compilations.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if compilation == self.pending {
+                std::future::pending::<()>().await;
+            }
+            Ok(signed_component(
+                &bytes,
+                Arc::new(GenerationComponent {
+                    value: if compilation == 0 { "old" } else { "new" },
+                    gate: None,
+                }) as Arc<dyn CompiledComponent>,
+            ))
+        })
+    }
+}
+
 /// An engine that releases two replacement compilations at the same time.
 pub struct ConcurrentCompileEngine {
     compilations: AtomicUsize,

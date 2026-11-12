@@ -1039,6 +1039,52 @@ pub async fn run_cycle(engine: impl Engine + 'static) -> Result<(), FixtureError
     Ok(())
 }
 
+/// Drops a replacement compilation and verifies that the active generation is unchanged.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if compilation completes synchronously or the dropped operation
+/// changes the component or emits a reload event.
+pub async fn run_dropped_reload(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let host = ReloadHost::default();
+    let greeter = app
+        .load("greeter", reload_component(reload_v1_component())?)
+        .link(host.provided())
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
+
+    let reload = greeter.reload(reload_component(reload_v2_component())?);
+    let mut reload = Box::pin(reload.into_future());
+    poll_fn(|context| match reload.as_mut().poll(context) {
+        Poll::Pending => Poll::Ready(Ok(())),
+        Poll::Ready(result) => Poll::Ready(Err(FixtureError::new(format!(
+            "reload completed before it could be dropped: {result:?}"
+        )))),
+    })
+    .await?;
+    drop(reload);
+    expect_call(&greeter, RELOAD_GREETER, "greet", "Ada", "v1: hello, Ada").await?;
+    if trace
+        .entries()
+        .iter()
+        .any(|entry| entry.starts_with("reload "))
+    {
+        return Err(FixtureError::new("dropped reload emitted an event"));
+    }
+    greeter
+        .reload(reload_component(reload_v2_component())?)
+        .await
+        .map_err(FixtureError::source)?;
+    expect_call(&greeter, RELOAD_GREETER, "greet", "Ada", "v2: hello, Ada").await
+}
+
 async fn expect_pending<F: Future<Output = Result<Vals, CallError>>>(
     mut future: std::pin::Pin<&mut F>,
     point: &str,
