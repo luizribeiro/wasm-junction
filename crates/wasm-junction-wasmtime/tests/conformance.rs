@@ -185,6 +185,21 @@ fn reload_scenario_progresses_on_a_current_thread_runtime() {
 }
 
 #[test]
+fn later_import_sees_target_reload_mid_call() {
+    block_on(run_reload(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn typed_handles_across_reload_and_forced_break() {
+    block_on(run_reload(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn forced_break_then_heal_and_dangling_dependents() {
+    block_on(run_reload(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
 fn call_completes_while_reload_compiles_on_a_current_thread_runtime() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

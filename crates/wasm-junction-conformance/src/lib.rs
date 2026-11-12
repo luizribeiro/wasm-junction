@@ -268,6 +268,30 @@ mod tests {
     }
 
     #[test]
+    fn reload_writer_imports_the_gate_and_greeter() {
+        let component = Component::from_bytes(reload_writer_component()).unwrap();
+        assert_eq!(
+            component.imports(),
+            ["example:reload/gate@0.1.0", RELOAD_GREETER]
+        );
+        assert_eq!(component.exports(), [RELOAD_WRITER]);
+    }
+
+    #[test]
+    fn reload_callable_generations_import_the_gate() {
+        for bytes in [reload_v1_component(), reload_v2_component()] {
+            let component = Component::from_bytes(bytes).unwrap();
+            assert_eq!(component.imports(), ["example:reload/gate@0.1.0"]);
+        }
+        assert!(
+            Component::from_bytes(reload_breaking_component())
+                .unwrap()
+                .imports()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn resource_component_imports_only_the_host_resource() {
         let component = Component::from_bytes(resource_component()).unwrap();
         assert_eq!(component.imports(), [RESOURCE_HOST]);

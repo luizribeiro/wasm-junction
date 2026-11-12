@@ -706,6 +706,21 @@ async fn reload_scenario_matches_the_engine_neutral_trace() {
 }
 
 #[wasm_bindgen_test]
+async fn later_import_sees_target_reload_mid_call() {
+    run_reload(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn typed_handles_across_reload_and_forced_break() {
+    run_reload(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn forced_break_then_heal_and_dangling_dependents() {
+    run_reload(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
 #[ignore = "run through scripts/browser-bench"]
 async fn browser_dispatch_benchmark() {
     const CALLS: u32 = 100_000;

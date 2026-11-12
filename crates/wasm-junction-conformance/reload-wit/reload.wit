@@ -15,6 +15,7 @@ interface legacy {
 
 interface writer {
   write: func(name: string) -> string;
+  write-across-reload: async func(name: string) -> string;
 }
 
 world greeter-component {
@@ -29,6 +30,7 @@ world breaking-component {
 }
 
 world writer-component {
+  import gate;
   import greeter;
   export writer;
 }

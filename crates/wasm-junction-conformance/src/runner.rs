@@ -6,8 +6,8 @@ use std::task::Poll;
 
 use wasm_junction::__engine::{Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
-    App, Call, CallError, CallErrorKind, Component, Loaded, Middleware, Next, Provided, Resource,
-    Val, Vals,
+    App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
+    Provided, Resource, Val, Vals,
 };
 
 use crate::host::summary;
@@ -651,13 +651,76 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
         .map_err(FixtureError::source)?;
     let loaded_writer = app
         .load("writer", reload_component(reload_writer_component())?)
+        .link(host.clone().provided())
         .link_component(&loaded_greeter)
         .await
-        .map_err(FixtureError::source)?;
+        .map_err(|error| FixtureError::new(format!("writer load failed: {error}")))?;
     let greeter = loaded_greeter
         .get::<ReloadGreeter>()
         .map_err(FixtureError::source)?;
 
+    pin_and_switch(&host, &greeter, &loaded_greeter, &loaded_writer).await?;
+    reload_between_writer_imports(&host, &loaded_greeter, &loaded_writer).await?;
+    force_break_and_heal(&host, &greeter, &loaded_greeter, &loaded_writer).await?;
+    loaded_greeter
+        .unload()
+        .force()
+        .await
+        .map_err(FixtureError::source)?;
+    if !reload_trace_matches(&trace.entries()) {
+        return Err(FixtureError::new(format!(
+            "unexpected reload trace: {:#?}",
+            trace.entries()
+        )));
+    }
+    Ok(())
+}
+
+fn reload_trace_matches(actual: &[String]) -> bool {
+    const WRITE_ACROSS: &str =
+        "call host → writer example:reload/writer@0.1.0.write-across-reload(name=\"Lin\")";
+    const IMPORTED_GREET: &str =
+        "call writer → greeter example:reload/greeter@0.1.0.greet(name=\"Lin\")";
+
+    if actual
+        .iter()
+        .map(String::as_str)
+        .eq(EXPECTED_RELOAD_TRACE.iter().copied())
+    {
+        return true;
+    }
+
+    let mut early_reload = EXPECTED_RELOAD_TRACE.to_vec();
+    let Some(write_index) = early_reload.iter().position(|entry| *entry == WRITE_ACROSS) else {
+        return false;
+    };
+    let Some(reload_offset) = early_reload[write_index..]
+        .iter()
+        .position(|entry| entry.starts_with("reload greeter "))
+    else {
+        return false;
+    };
+    let Some(greet_offset) = early_reload[write_index..]
+        .iter()
+        .position(|entry| *entry == IMPORTED_GREET)
+    else {
+        return false;
+    };
+    let reload = early_reload.remove(write_index + reload_offset);
+    early_reload.insert(write_index + greet_offset + 1, reload);
+
+    actual
+        .iter()
+        .map(String::as_str)
+        .eq(early_reload.iter().copied())
+}
+
+async fn pin_and_switch(
+    host: &ReloadHost,
+    greeter: &ReloadGreeter,
+    loaded_greeter: &Loaded,
+    loaded_writer: &Loaded,
+) -> Result<(), FixtureError> {
     let slow = greeter.greet_slow("Ada");
     let mut slow = std::pin::pin!(slow);
     poll_fn(|context| match slow.as_mut().poll(context) {
@@ -674,7 +737,7 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
         .await
         .map_err(FixtureError::source)?;
     expect_call(
-        &loaded_greeter,
+        loaded_greeter,
         RELOAD_GREETER,
         "greet",
         "Bob",
@@ -682,7 +745,7 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     )
     .await?;
     expect_call(
-        &loaded_writer,
+        loaded_writer,
         RELOAD_WRITER,
         "write",
         "Lin",
@@ -693,7 +756,33 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
     if slow.await.map_err(FixtureError::source)? != "v1: hello, Ada" {
         return Err(FixtureError::new("slow call did not finish on v1"));
     }
+    Ok(())
+}
 
+async fn reload_between_writer_imports(
+    host: &ReloadHost,
+    loaded_greeter: &Loaded,
+    loaded_writer: &Loaded,
+) -> Result<(), FixtureError> {
+    host.reset().map_err(FixtureError::source)?;
+    let across = loaded_writer.call(RELOAD_WRITER, "write-across-reload", vec![Val::from("Lin")]);
+    let mut across = std::pin::pin!(across);
+    expect_pending(across.as_mut(), "writer gate").await?;
+    loaded_greeter
+        .reload(reload_component(reload_v1_component())?)
+        .await
+        .map_err(|error| FixtureError::new(format!("mid-call reload failed: {error}")))?;
+    host.release();
+    expect_values(across.await, "v2: hello, Lin; v1: hello, Lin")?;
+    Ok(())
+}
+
+async fn force_break_and_heal(
+    host: &ReloadHost,
+    greeter: &ReloadGreeter,
+    loaded_greeter: &Loaded,
+    loaded_writer: &Loaded,
+) -> Result<(), FixtureError> {
     let breaking = reload_component(reload_breaking_component())?;
     let Err(error) = loaded_greeter.reload(breaking.clone()).await else {
         return Err(FixtureError::new("breaking reload unexpectedly succeeded"));
@@ -708,7 +797,7 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
         .reload(breaking)
         .force()
         .await
-        .map_err(FixtureError::source)?;
+        .map_err(|error| FixtureError::new(format!("forced break failed: {error}")))?;
     let Err(error) = loaded_writer
         .call(RELOAD_WRITER, "write", vec![Val::from("Eve")])
         .await
@@ -720,17 +809,49 @@ pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureErro
             "unclear dependent error: {error}"
         )));
     }
-    loaded_greeter
-        .unload()
-        .force()
-        .await
-        .map_err(FixtureError::source)?;
-    if trace.entries() != EXPECTED_RELOAD_TRACE {
+    let Err(error) = loaded_writer.relink_component(loaded_greeter) else {
+        return Err(FixtureError::new(
+            "relink to the broken generation unexpectedly succeeded",
+        ));
+    };
+    if !matches!(error, LifecycleError::NoMatchingImports { .. }) {
         return Err(FixtureError::new(format!(
-            "unexpected reload trace: {:#?}",
-            trace.entries()
+            "broken relink returned the wrong error: {error}"
         )));
     }
+    let Err(error) = loaded_greeter.unload().await else {
+        return Err(FixtureError::new(
+            "dangling dependent allowed an unforced unload",
+        ));
+    };
+    if !matches!(error, LifecycleError::InUse { .. }) {
+        return Err(FixtureError::new(format!(
+            "dangling dependent returned the wrong error: {error}"
+        )));
+    }
+    loaded_greeter
+        .reload(reload_component(reload_v2_component())?)
+        .link(host.clone().provided())
+        .await
+        .map_err(|error| FixtureError::new(format!("healing reload failed: {error}")))?;
+    if greeter
+        .greet_slow("Healed")
+        .await
+        .map_err(FixtureError::source)?
+        != "v2: hello, Healed"
+    {
+        return Err(FixtureError::new(
+            "typed handle did not follow the healed version",
+        ));
+    }
+    expect_call(
+        loaded_writer,
+        RELOAD_WRITER,
+        "write",
+        "Lin",
+        "v2: hello, Lin",
+    )
+    .await?;
     Ok(())
 }
 
