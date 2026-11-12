@@ -309,18 +309,22 @@ impl App {
     /// Returns generated handles for every component exporting `I`.
     #[must_use]
     pub fn all<I: InterfaceHandle>(&self) -> Vec<(Loaded, I)> {
-        self.lock_components()
+        let loaded = self
+            .lock_components()
             .iter()
             .filter(|(_, component)| component.exports_interface(I::INTERFACE))
-            .map(|(_, component)| {
-                (
-                    Loaded {
-                        app: self.clone(),
-                        name: component.name.clone(),
-                        identity: component.identity.clone(),
-                    },
-                    I::from_app(self.clone(), component.name.clone()),
-                )
+            .map(|(_, component)| Loaded {
+                app: self.clone(),
+                name: component.name.clone(),
+                identity: component.identity.clone(),
+            })
+            .collect::<Vec<_>>();
+        // Handle construction reacquires components while recording its dependency lease.
+        loaded
+            .into_iter()
+            .map(|loaded| {
+                let handle = I::from_app(self.clone(), loaded.name.clone());
+                (loaded, handle)
             })
             .collect()
     }
@@ -431,7 +435,7 @@ impl App {
     async fn call_with_context(
         &self,
         component: &str,
-        identity: Option<&Arc<()>>,
+        binding: ExportBinding<'_>,
         interface: &str,
         function: Arc<str>,
         args: Vals,
@@ -444,7 +448,10 @@ impl App {
             let loaded = components
                 .get(component)
                 .ok_or_else(|| self.component_unavailable(component))?;
-            if identity.is_some_and(|identity| !Arc::ptr_eq(&loaded.identity, identity)) {
+            if binding
+                .identity()
+                .is_some_and(|identity| !Arc::ptr_eq(&loaded.identity, identity))
+            {
                 return Err(CallError::unavailable(format!(
                     "component `{component}` was unloaded"
                 )));
@@ -459,8 +466,26 @@ impl App {
                 .compiled
                 .export_signature(&resolved, &function)
                 .ok_or_else(|| {
-                    CallError::refused(format!("unknown component export `{resolved}.{function}`"))
+                    if binding.expected_signature().is_some() {
+                        CallError::unavailable(format!(
+                            "component `{component}` no longer exports function `{resolved}.{function}`"
+                        ))
+                    } else {
+                        CallError::refused(format!(
+                            "unknown component export `{resolved}.{function}`"
+                        ))
+                    }
                 })?;
+            if binding.expected_signature().is_some_and(|expected| {
+                !Arc::ptr_eq(expected, &signature)
+                    && expected
+                        .mismatch(&signature, interfaces_compatible)
+                        .is_some()
+            }) {
+                return Err(CallError::unavailable(format!(
+                    "function `{resolved}.{function}` changed signature after reload"
+                )));
+            }
             (
                 loaded.generation.compiled.clone(),
                 loaded.name.clone(),
@@ -873,6 +898,28 @@ enum ResolvedImport {
     },
 }
 
+#[derive(Clone, Copy)]
+enum ExportBinding<'a> {
+    Loaded(&'a Arc<()>),
+    Handle(Option<&'a Arc<Signature>>),
+}
+
+impl<'a> ExportBinding<'a> {
+    const fn identity(self) -> Option<&'a Arc<()>> {
+        match self {
+            Self::Loaded(identity) => Some(identity),
+            Self::Handle(_) => None,
+        }
+    }
+
+    const fn expected_signature(self) -> Option<&'a Arc<Signature>> {
+        match self {
+            Self::Loaded(_) => None,
+            Self::Handle(signature) => signature,
+        }
+    }
+}
+
 fn resolution_call_error(interface: &str, error: ResolveError) -> CallError {
     match error {
         ResolveError::Missing => CallError::unavailable(format!("no provider for `{interface}`")),
@@ -1177,6 +1224,7 @@ pub struct Handle {
     _lease: Arc<HandleLease>,
     app: App,
     component: Arc<str>,
+    signatures: Arc<[Arc<Signature>]>,
     context: InvocationContext,
 }
 
@@ -1202,10 +1250,25 @@ impl Handle {
         )
     )]
     pub fn new(app: App, component: Arc<str>, interface: &'static str) -> Self {
+        let components = app.lock_components();
+        let signatures = components
+            .get(component.as_ref())
+            .map(|component| {
+                component
+                    .generation
+                    .compiled
+                    .export_signatures()
+                    .into_iter()
+                    .filter(|signature| interfaces_compatible(interface, signature.interface()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let key = (component.to_string(), interface);
-        *lock_or_recover(&app.0.handle_counts)
-            .entry(key.clone())
-            .or_default() += 1;
+        {
+            let mut handles = lock_or_recover(&app.0.handle_counts);
+            *handles.entry(key.clone()).or_default() += 1;
+        }
+        drop(components);
         Self {
             _lease: Arc::new(HandleLease {
                 app: app.0.clone(),
@@ -1213,6 +1276,7 @@ impl Handle {
             }),
             app,
             component,
+            signatures,
             context: InvocationContext::default(),
         }
     }
@@ -1247,10 +1311,14 @@ impl Handle {
         function: &'static str,
         args: Vals,
     ) -> Result<Vals, CallError> {
+        let expected = self
+            .signatures
+            .iter()
+            .find(|signature| signature.function() == function);
         self.app
             .call_with_context(
                 &self.component,
-                None,
+                ExportBinding::Handle(expected),
                 interface,
                 Arc::from(function),
                 args,
@@ -1439,7 +1507,7 @@ impl Loaded {
     /// Returns a generated handle for calling one exported interface.
     ///
     /// The typed handle follows reloads and, while alive, counts as a dependent that can prevent a
-    /// breaking reload or unload.
+    /// breaking reload or unload. Every function in the handled interface counts as used.
     ///
     /// # Errors
     ///
@@ -1457,7 +1525,10 @@ impl Loaded {
                 interface: I::INTERFACE.to_owned(),
             });
         }
-        Ok(I::from_app(self.app.clone(), component.name.clone()))
+        let name = component.name.clone();
+        // Handle construction reacquires components while recording its dependency lease.
+        drop(components);
+        Ok(I::from_app(self.app.clone(), name))
     }
 
     /// Calls an exported function without generated bindings.
@@ -1476,7 +1547,7 @@ impl Loaded {
         self.app
             .call_with_context(
                 self.name(),
-                Some(&self.identity),
+                ExportBinding::Loaded(&self.identity),
                 interface,
                 function.into(),
                 args,

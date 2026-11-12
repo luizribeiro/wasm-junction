@@ -337,6 +337,11 @@ const MARKER_WIT: &str = r"
     interface marker { mark: func(); }
     world service { export marker; }
 ";
+const HANDLE_SHAPE_WIT: &str = r"
+    package test:handles@1.0.1;
+    interface summaries { accepted: func() -> u32; }
+    world plugin { export summaries; }
+";
 const RESOURCE_WIT: &str = r"
     package example:owned@1.0.0;
     interface sessions { resource session; open: func() -> session; }
@@ -741,6 +746,7 @@ fn derived_typed_handles_share_a_dependency_lease() {
     let with_data = handle.with(42_u32);
     let context = CallContext::for_test("writer");
     let within_call = handle.within(&context);
+    let (_, discovered) = app.all::<handles::summaries::Summaries>().pop().unwrap();
     drop(handle);
 
     let replacement = || Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap();
@@ -761,7 +767,35 @@ fn derived_typed_handles_share_a_dependency_lease() {
     ));
 
     drop(within_call);
+    assert!(matches!(
+        block_on(journal.reload(replacement())),
+        Err(LifecycleError::InUse { .. })
+    ));
+    drop(discovered);
     block_on(journal.reload(replacement())).unwrap();
+}
+
+#[test]
+fn reload_changing_function_shape_is_refused_under_live_handles() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let component = Component::from_bytes(component_bytes(
+        include_str!("fixtures/handles/wit/package.wit"),
+        "plugin",
+    ))
+    .unwrap();
+    let journal = block_on(app.load("journal", component)).unwrap();
+    let handle = journal.get::<handles::summaries::Summaries>().unwrap();
+    let replacement =
+        || Component::from_bytes(component_bytes(HANDLE_SHAPE_WIT, "plugin")).unwrap();
+
+    assert!(matches!(
+        block_on(journal.reload(replacement())),
+        Err(LifecycleError::InUse { .. })
+    ));
+    block_on(journal.reload(replacement()).force()).unwrap();
+    let error = block_on(handle.accepted()).unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("accepted"));
 }
 
 #[test]
