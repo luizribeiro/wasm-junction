@@ -44,6 +44,10 @@ type ItemMap = Arc<dyn Fn(Val) -> Val + Send + Sync>;
 #[cfg(target_arch = "wasm32")]
 type ItemMap = Arc<dyn Fn(Val) -> Val>;
 #[cfg(not(target_arch = "wasm32"))]
+type ItemCheck = Arc<dyn Fn(Val) -> Result<Val, CallError> + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+type ItemCheck = Arc<dyn Fn(Val) -> Result<Val, CallError>>;
+#[cfg(not(target_arch = "wasm32"))]
 type ItemFilter = Arc<dyn Fn(&Val) -> bool + Send + Sync>;
 #[cfg(target_arch = "wasm32")]
 type ItemFilter = Arc<dyn Fn(&Val) -> bool>;
@@ -70,6 +74,7 @@ impl ChunkFlush {
 #[derive(Clone)]
 enum Transform {
     MapItems(ItemMap),
+    CheckItems(ItemCheck),
     FilterItems(ItemFilter),
     MapChunks {
         map: ChunkMap,
@@ -161,6 +166,19 @@ impl StreamHandle {
     #[must_use]
     pub fn map_items(mut self, map: impl Fn(Val) -> Val + HostBound + 'static) -> Self {
         self.transforms.push(Transform::MapItems(Arc::new(map)));
+        self
+    }
+
+    /// Maps each item when the stream is read, failing the read with the first refused item.
+    ///
+    /// This runtime-internal method is not part of the public API and may change in any release.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __check_items(
+        mut self,
+        check: impl Fn(Val) -> Result<Val, CallError> + HostBound + 'static,
+    ) -> Self {
+        self.transforms.push(Transform::CheckItems(Arc::new(check)));
         self
     }
 
@@ -694,6 +712,13 @@ fn apply_transforms(
                     .map(|item| map(item))
                     .collect(),
             ),
+            (Transform::CheckItems(check), chunk) => StreamChunk::Values(
+                chunk
+                    .into_values()?
+                    .into_iter()
+                    .map(|item| check(item).map_err(|error| StreamError(error.to_string())))
+                    .collect::<Result<_, _>>()?,
+            ),
             (Transform::FilterItems(predicate), chunk) => StreamChunk::Values(
                 chunk
                     .into_values()?
@@ -934,6 +959,36 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(ready(input.read_all()).unwrap(), resources);
+    }
+
+    #[test]
+    fn a_refused_item_fails_the_read_that_reaches_it() {
+        let (writer, output) = OutputStream::<String>::channel();
+        let handle = StreamHandle::from(output).__check_items(|item| match &item {
+            Val::String(note) if note.starts_with("secret") => {
+                Err(CallError::unavailable(format!("note `{note}` is sealed")))
+            }
+            _ => Ok(Val::String(format!("checked {}", item_text(&item)))),
+        });
+        let mut input = InputStream::<String>::from_handle(handle).unwrap();
+
+        ready(writer.write(["draft".to_owned()])).unwrap();
+        assert_eq!(
+            ready(input.read()).unwrap(),
+            Some(vec!["checked draft".to_owned()])
+        );
+        ready(writer.write(["summary".to_owned(), "secret plan".to_owned()])).unwrap();
+        assert_eq!(
+            ready(input.read()).unwrap_err().to_string(),
+            "note `secret plan` is sealed"
+        );
+    }
+
+    fn item_text(item: &Val) -> &str {
+        match item {
+            Val::String(text) => text,
+            _ => "",
+        }
     }
 
     #[test]
