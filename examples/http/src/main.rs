@@ -32,7 +32,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let allowed = fetch(&http, &authority, "/message").await?;
     println!("allowed: {allowed}");
     let request = String::from_utf8_lossy(&server.finish()?).to_ascii_lowercase();
-    if !request.contains("x-client: visible\r\n") || !request.contains("example-body") {
+    if !request.contains("x-client: visible\r\n")
+        || !request.contains("x-policy: allowed\r\n")
+        || !request.contains("example-body")
+    {
         return Err("server did not receive the guest request".into());
     }
     println!("server received guest header and request body");

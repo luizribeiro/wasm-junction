@@ -1,6 +1,6 @@
 //! Trace and origin policy local to this example.
 
-use wasm_junction::{Call, CallError, Caller, Middleware, Next, Val, Vals};
+use wasm_junction::{Call, CallError, Caller, Middleware, Next, Vals, wasi};
 
 /// Prints application calls and the outgoing request boundary.
 pub struct Trace;
@@ -29,16 +29,19 @@ impl OriginPolicy {
 }
 
 impl Middleware for OriginPolicy {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
         if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
             return next.run(call).await;
         }
-        let [method, _scheme, authority, path, _headers] = call.args().appended() else {
-            return Err(CallError::trap("send policy context had the wrong shape"));
+        let Some(request) = call.facts().get::<wasi::http::OutgoingRequest>() else {
+            return Err(CallError::trap("send request fact is missing"));
         };
-        let method = variant_name(method, "method")?;
-        let authority = optional_string(authority, "authority")?;
-        let path = optional_string(path, "path")?;
+        let method = request.method.to_string();
+        let authority = request
+            .authority
+            .clone()
+            .ok_or_else(|| CallError::trap("request had no authority"))?;
+        let path = request.path_with_query.clone().unwrap_or_default();
         let origin = if authority == self.allowed {
             "local"
         } else {
@@ -49,23 +52,12 @@ impl Middleware for OriginPolicy {
             return Err(CallError::refused("origin is not allowed"));
         }
         println!("policy allow {method} http://{origin}{path}");
+        let request = call
+            .fact_mut::<wasi::http::OutgoingRequest>()
+            .ok_or_else(|| CallError::trap("send request fact disappeared"))?;
+        request
+            .headers
+            .push(("x-policy".to_owned(), b"allowed".to_vec()));
         next.run(call).await
     }
-}
-
-fn variant_name(value: &Val, expected: &str) -> Result<String, CallError> {
-    let Val::Variant { case, value: None } = value else {
-        return Err(CallError::trap(format!("expected {expected}")));
-    };
-    Ok(case.to_ascii_uppercase())
-}
-
-fn optional_string(value: &Val, expected: &str) -> Result<String, CallError> {
-    let Val::Option(Some(value)) = value else {
-        return Err(CallError::trap(format!("expected {expected}")));
-    };
-    let Val::String(value) = value.as_ref() else {
-        return Err(CallError::trap(format!("expected {expected}")));
-    };
-    Ok(value.clone())
 }
