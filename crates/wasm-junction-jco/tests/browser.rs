@@ -30,17 +30,18 @@ use wasm_junction::{
     Signature, TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, NAMED_VALUE_STREAM_PROBE,
-    PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
-    RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR,
-    TRAP_PROBE, Trace, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
-    cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
-    reload_v2_component, reload_v3_component, resource_component, resource_stream_component,
-    run_cycle, run_default, run_dropped_reload, run_failed_relinks, run_failed_reloads,
-    run_forced_break_and_heal, run_host_owned_resource_lending, run_relink, run_relink_refusal,
-    run_reload, run_reload_between_imports, run_resource_refusal, run_resources, run_routed,
-    run_streams, run_typed_handles, sample_note, sample_summary, stream_component,
-    translator_component, trap_component, value_stream_component, writer_component,
+    CYCLE_A, CYCLE_B, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, LifecycleStressShape,
+    NAMED_VALUE_STREAM_PROBE, PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter,
+    ReloadHost, ResourceHost, RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER,
+    StreamHost, TRANSLATOR, TRAP_PROBE, Trace, VALUE_STREAM_PROBE, ValueStreamHost, WRITER,
+    component, cycle_a_component, cycle_b_component, dispatch_component,
+    named_value_stream_component, reload_v1_component, reload_v2_component, reload_v3_component,
+    resource_component, resource_stream_component, run_cycle, run_default, run_dropped_reload,
+    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
+    run_host_owned_resource_lending, run_relink, run_relink_refusal, run_reload,
+    run_reload_between_imports, run_resource_refusal, run_resources, run_routed, run_streams,
+    run_typed_handles, sample_note, sample_summary, stream_component, translator_component,
+    trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -769,6 +770,16 @@ async fn typed_handles_across_reload_and_forced_break() {
 #[wasm_bindgen_test]
 async fn forced_break_then_heal_and_dangling_dependents() {
     run_forced_break_and_heal(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn concurrent_calls_reloads_and_relinks_stress() {
+    wasm_junction_conformance::run_lifecycle_stress(
+        JcoEngine::new(),
+        LifecycleStressShape::new(4, 20, 10),
+    )
+    .await
+    .unwrap();
 }
 
 #[wasm_bindgen_test]

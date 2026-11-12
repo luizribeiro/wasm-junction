@@ -42,12 +42,14 @@ pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use relink::{KeyStore, OpenGate};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
+pub use runner::run_lifecycle_stress;
 pub use runner::{
-    Fixture, FixtureError, ResourceFixture, RoutedFixture, StreamFixture, run, run_consent_gate,
-    run_cycle, run_default, run_dropped_reload, run_failed_relinks, run_failed_reloads,
-    run_forced_break_and_heal, run_guest_resource_forgery, run_host_owned_resource_lending,
-    run_relink, run_relink_refusal, run_reload, run_reload_between_imports, run_resource_refusal,
-    run_resources, run_routed, run_streams, run_typed_handles,
+    Fixture, FixtureError, LifecycleStressShape, ResourceFixture, RoutedFixture, StreamFixture,
+    run, run_consent_gate, run_cycle, run_default, run_dropped_reload, run_failed_relinks,
+    run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
+    run_host_owned_resource_lending, run_relink, run_relink_refusal, run_reload,
+    run_reload_between_imports, run_resource_refusal, run_resources, run_routed, run_streams,
+    run_typed_handles,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{

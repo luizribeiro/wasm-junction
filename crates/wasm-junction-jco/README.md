@@ -11,6 +11,10 @@ Firefox and in Safari 27 or newer. Generated modules are imported through Blob U
 Content Security Policy must allow `script-src blob:`. Transpiling happens on the application's
 thread and can pause it for a few milliseconds during a load or reload.
 
+The lifecycle stress suite uses four concurrent callers over 20 rounds. Higher fan-out creates
+one WebAssembly instance per in-flight call and can exceed Chromium's WebAssembly memory budget
+before garbage collection runs; sequential calls and completed generations are reclaimed.
+
 Browser tests run in dedicated Workers on Chromium, Firefox, and WebKit. From the repository root:
 
 ```sh

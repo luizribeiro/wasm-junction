@@ -1,10 +1,14 @@
+#[cfg(target_family = "wasm")]
+use std::cell::RefCell;
 use std::error::Error;
 use std::fmt::{self, Display};
 use std::future::{Future, poll_fn};
-use std::sync::Arc;
-use std::task::Poll;
+#[cfg(target_family = "wasm")]
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, Weak};
+use std::task::{Poll, Waker};
 
-use wasm_junction::__engine::{Engine, ImportDispatcher, InvocationContext};
+use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
     Provided, Resource, Val, Vals,
@@ -16,14 +20,195 @@ use crate::{
     EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
     FixtureHost, KEY_STORE, KEY_SUMMARIES, KeyStore, OpenGate, RELOAD_GREETER, RELOAD_WRITER,
     RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
-    RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, component,
+    RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, WRITER, component,
     cycle_a_component, cycle_a_v2_component, cycle_b_component, relink_summariser_component,
     reload_breaking_component, reload_v1_component, reload_v2_component, reload_writer_component,
     resource_component, resource_forger_component, stream_component, summarizer,
-    translator_component, writer, writer_component,
+    translator_component, translator_v2_component, writer, writer_component,
 };
 
 struct CycleStub;
+
+struct LifecycleTrackingEngine<E> {
+    inner: E,
+    compiled: CompiledGenerations,
+}
+
+#[derive(Clone, Default)]
+struct CompiledGenerations {
+    #[cfg(not(target_family = "wasm"))]
+    inner: Arc<Mutex<Vec<Weak<dyn CompiledComponent>>>>,
+    #[cfg(target_family = "wasm")]
+    inner: Rc<RefCell<Vec<Weak<dyn CompiledComponent>>>>,
+}
+
+impl CompiledGenerations {
+    fn track(&self, compiled: &Arc<dyn CompiledComponent>) {
+        #[cfg(not(target_family = "wasm"))]
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Arc::downgrade(compiled));
+        #[cfg(target_family = "wasm")]
+        self.inner.borrow_mut().push(Arc::downgrade(compiled));
+    }
+
+    fn retained(&self) -> Vec<usize> {
+        #[cfg(not(target_family = "wasm"))]
+        let compiled = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        #[cfg(target_family = "wasm")]
+        let compiled = self.inner.borrow();
+        compiled
+            .iter()
+            .enumerate()
+            .filter_map(|(index, weak)| weak.upgrade().is_some().then_some(index))
+            .collect()
+    }
+}
+
+struct LifecycleStress {
+    deepl: Loaded,
+    google: Loaded,
+    writer: Loaded,
+    summarizer: Loaded,
+    first_notes: FixtureHost,
+    second_notes: FixtureHost,
+}
+
+/// Controls the amount of concurrency and lifecycle churn in a stress run.
+#[derive(Clone, Copy, Debug)]
+pub struct LifecycleStressShape {
+    workers: usize,
+    rounds: usize,
+    changes: usize,
+}
+
+impl LifecycleStressShape {
+    /// Creates a stress shape with concurrent callers, total rounds, and changing rounds.
+    #[must_use]
+    pub const fn new(workers: usize, rounds: usize, changes: usize) -> Self {
+        Self {
+            workers,
+            rounds,
+            changes,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct ConcurrentCallGate(Arc<Mutex<ConcurrentCallState>>);
+
+#[derive(Default)]
+struct ConcurrentCallState {
+    armed: bool,
+    phase: u64,
+    entered: usize,
+    call_wakers: Vec<Waker>,
+    observer: Option<Waker>,
+}
+
+impl ConcurrentCallGate {
+    fn arm(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.armed = true;
+        state.entered = 0;
+    }
+
+    async fn wait_until_entered(&self, expected: usize) {
+        poll_fn(|context| {
+            let mut state = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.entered == expected {
+                Poll::Ready(())
+            } else {
+                state.observer = Some(context.waker().clone());
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    fn release(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.armed = false;
+        state.phase += 1;
+        state.entered = 0;
+        for waker in state.call_wakers.drain(..) {
+            waker.wake();
+        }
+    }
+}
+
+impl Middleware for ConcurrentCallGate {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.caller() == &wasm_junction::Caller::Host
+            && call.interface() == WRITER
+            && call.function() == "write-twice"
+        {
+            let phase = {
+                let mut state = self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.armed {
+                    let phase = state.phase;
+                    state.entered += 1;
+                    if let Some(waker) = state.observer.take() {
+                        waker.wake();
+                    }
+                    Some(phase)
+                } else {
+                    None
+                }
+            };
+            if let Some(phase) = phase {
+                poll_fn(|context| {
+                    let mut state = self
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if state.phase > phase {
+                        Poll::Ready(())
+                    } else {
+                        state.call_wakers.push(context.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await;
+            }
+        }
+        next.run(call).await
+    }
+}
+
+impl<E: Engine> Engine for LifecycleTrackingEngine<E> {
+    fn provider_interfaces(&self, provider: &str) -> Option<&'static [&'static str]> {
+        self.inner.provider_interfaces(provider)
+    }
+
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        Box::pin(async move {
+            let compiled = self.inner.compile(bytes).await?;
+            self.compiled.track(&compiled);
+            Ok(compiled)
+        })
+    }
+}
 
 impl crate::cycle_b::Host for CycleStub {
     fn recurse(
@@ -1446,6 +1631,214 @@ pub async fn run_dropped_reload(engine: impl Engine + 'static) -> Result<(), Fix
     expect_call(&greeter, RELOAD_GREETER, "greet", "Ada", "v2: hello, Ada").await
 }
 
+/// Interleaves routed calls with reloads and relinks under sustained load.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if any call or lifecycle operation fails, an invocation returns the
+/// wrong shape, or the lifecycle event counts do not match the successful operations.
+pub async fn run_lifecycle_stress(
+    engine: impl Engine + 'static,
+    shape: LifecycleStressShape,
+) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let gate = ConcurrentCallGate::default();
+    let compiled = CompiledGenerations::default();
+    let app = App::builder()
+        .engine(LifecycleTrackingEngine {
+            inner: engine,
+            compiled: compiled.clone(),
+        })
+        .middleware(trace.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let components = load_lifecycle_stress(&app).await?;
+    trace.clear();
+
+    let mut last_versions = vec![0; shape.workers];
+    for round in 0..shape.rounds {
+        gate.arm();
+        let mut calls = (0..shape.workers)
+            .map(|_| {
+                Box::pin(
+                    components
+                        .writer
+                        .call(WRITER, "write-twice", vec![Val::from("draft")]),
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut ready = (0..shape.workers).map(|_| None).collect::<Vec<_>>();
+        poll_fn(|context| {
+            for (call, result) in calls.iter_mut().zip(&mut ready) {
+                if let Poll::Ready(output) = call.as_mut().poll(context) {
+                    *result = Some(output);
+                }
+            }
+            Poll::Ready(())
+        })
+        .await;
+        if ready.iter().any(Option::is_some) {
+            return Err(FixtureError::new(
+                "stress call bypassed the concurrency gate",
+            ));
+        }
+        gate.wait_until_entered(shape.workers).await;
+
+        if round < shape.changes {
+            apply_stress_change(round, &components).await?;
+        }
+        gate.release();
+
+        for ((call, ready), last_version) in calls.into_iter().zip(ready).zip(&mut last_versions) {
+            let values = match ready {
+                Some(result) => result,
+                None => call.await,
+            }
+            .map_err(|error| FixtureError::new(format!("stress round {round}: {error}")))?;
+            *last_version = check_stress_output(&values, *last_version)?;
+        }
+    }
+    app.reload_all([
+        components
+            .deepl
+            .reload(reload_component(translator_v2_component())?),
+        components
+            .google
+            .reload(reload_component(translator_v2_component())?),
+    ])
+    .await
+    .map_err(FixtureError::source)?;
+    let values = components
+        .writer
+        .call(WRITER, "write-twice", vec![Val::from("final")])
+        .await
+        .map_err(|error| FixtureError::new(format!("final stress call: {error}")))?;
+    if check_stress_output(&values, 1)? != 1 {
+        return Err(FixtureError::new("batch reload did not install v2"));
+    }
+
+    check_stress_events(&trace.entries(), shape.changes)?;
+    check_retired_generations(&compiled, shape.changes)
+}
+
+async fn load_lifecycle_stress(app: &App) -> Result<LifecycleStress, FixtureError> {
+    let decoration = RoutedHost::default();
+    let deepl = app
+        .load("deepl", reload_component(translator_component())?)
+        .link(decoration.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let google = app
+        .load("google", reload_component(translator_component())?)
+        .link(decoration.provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let writer = app
+        .load("writer", reload_component(writer_component())?)
+        .link_component(&deepl)
+        .await
+        .map_err(FixtureError::source)?;
+    let first_notes = FixtureHost::default();
+    let second_notes = FixtureHost::default();
+    let summarizer = app
+        .load("summarizer", reload_component(component())?)
+        .link(first_notes.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    Ok(LifecycleStress {
+        deepl,
+        google,
+        writer,
+        summarizer,
+        first_notes,
+        second_notes,
+    })
+}
+
+async fn apply_stress_change(
+    round: usize,
+    components: &LifecycleStress,
+) -> Result<(), FixtureError> {
+    let target = if round.is_multiple_of(2) {
+        &components.google
+    } else {
+        &components.deepl
+    };
+    target
+        .reload(reload_component(translator_v2_component())?)
+        .await
+        .map_err(FixtureError::source)?;
+    components
+        .writer
+        .relink_component(target)
+        .map_err(FixtureError::source)?;
+    let notes = if round.is_multiple_of(2) {
+        components.second_notes.clone().provided()
+    } else {
+        components.first_notes.clone().provided()
+    };
+    components
+        .summarizer
+        .relink(notes)
+        .map_err(FixtureError::source)
+}
+
+fn check_stress_output(values: &[Val], previous: u8) -> Result<u8, FixtureError> {
+    let [Val::String(value)] = values else {
+        return Err(FixtureError::new(format!(
+            "stress call returned the wrong shape: {values:?}"
+        )));
+    };
+    let Some((first, second)) = value.split_once(',') else {
+        return Err(FixtureError::new(format!(
+            "stress call missed one translator hop: {value}"
+        )));
+    };
+    let version = |part: &str| u8::from(part.starts_with("v2:"));
+    let first = version(first);
+    let second = version(second);
+    if first < previous || second < first {
+        return Err(FixtureError::new(format!(
+            "translator generations went backwards: {value}"
+        )));
+    }
+    Ok(second)
+}
+
+fn check_stress_events(entries: &[String], changes: usize) -> Result<(), FixtureError> {
+    let reloads = entries
+        .iter()
+        .filter(|entry| entry.starts_with("reload "))
+        .count();
+    let relinks = entries
+        .iter()
+        .filter(|entry| entry.starts_with("relink "))
+        .count();
+    if reloads == changes + 2 && relinks == changes * 2 {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "unexpected lifecycle counts: {reloads} reloads, {relinks} relinks"
+        )))
+    }
+}
+
+fn check_retired_generations(
+    compiled: &CompiledGenerations,
+    changes: usize,
+) -> Result<(), FixtureError> {
+    let current = [2, 3, changes + 4, changes + 5];
+    let retained = compiled.retained();
+    if retained == current {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "unexpected retained compiled generations: {retained:?}"
+        )))
+    }
+}
+
 async fn expect_summary(handle: &summarizer::Summarizer) -> Result<(), FixtureError> {
     let result = handle
         .summarize("daily")
@@ -1495,7 +1888,7 @@ fn expect_refused(result: Result<Vals, CallError>) -> Result<(), FixtureError> {
     match result {
         Err(error) if error.kind() == CallErrorKind::Refused => Ok(()),
         other => Err(FixtureError::new(format!(
-            "expected a refused call, got: {other:?}"
+            "expected refusal, got: {other:?}"
         ))),
     }
 }

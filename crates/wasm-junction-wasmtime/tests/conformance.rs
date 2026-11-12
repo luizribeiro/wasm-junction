@@ -22,15 +22,15 @@ use wasm_junction::{Caller, Loaded};
 #[cfg(feature = "wasi")]
 use wasm_junction_conformance::ConsentGate;
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER, RESOURCE_CLIENT,
-    RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
-    TRAP_PROBE, Trace, WRITER, component, cycle_a_component, cycle_b_component,
-    reload_v1_component, reload_v2_component, reload_v3_component, resource_component, run,
-    run_consent_gate, run_cycle, run_dropped_reload, run_failed_relinks, run_failed_reloads,
-    run_forced_break_and_heal, run_guest_resource_forgery, run_host_owned_resource_lending,
-    run_relink, run_relink_refusal, run_reload, run_reload_between_imports, run_resource_refusal,
-    run_resources, run_routed, run_typed_handles, sample_note, translator_component,
-    trap_component, writer_component,
+    CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, LifecycleStressShape, NOTES,
+    RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
+    RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE, Trace, WRITER, component, cycle_a_component,
+    cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
+    resource_component, run, run_consent_gate, run_cycle, run_dropped_reload, run_failed_relinks,
+    run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
+    run_host_owned_resource_lending, run_relink, run_relink_refusal, run_reload,
+    run_reload_between_imports, run_resource_refusal, run_resources, run_routed, run_typed_handles,
+    sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -1432,4 +1432,13 @@ fn middleware_can_await_a_timer_during_a_plain_import() {
     let values = block_on(summarizer.call(SUMMARIZER, "echo", vec![sample_note()])).unwrap();
     assert_eq!(values, [sample_note()]);
     assert!(waited.load(Ordering::Acquire));
+}
+
+#[test]
+fn concurrent_calls_reloads_and_relinks_stress() {
+    block_on(wasm_junction_conformance::run_lifecycle_stress(
+        WasmtimeEngine::new().unwrap(),
+        LifecycleStressShape::new(32, 200, 50),
+    ))
+    .unwrap();
 }
