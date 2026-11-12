@@ -31,7 +31,7 @@ use wasm_junction_conformance::{
     RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR,
     TRAP_PROBE, VALUE_STREAM_PROBE, ValueStreamHost, WRITER, component, cycle_a_component,
     cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
-    reload_v2_component, resource_component, resource_stream_component, run_default,
+    reload_v2_component, resource_component, resource_stream_component, run_cycle, run_default,
     run_host_owned_resource_lending, run_relink, run_reload, run_resource_refusal, run_resources,
     run_routed, run_streams, sample_note, sample_summary, stream_component, translator_component,
     trap_component, value_stream_component, writer_component,
@@ -708,6 +708,12 @@ async fn reload_scenario_matches_the_engine_neutral_trace() {
 #[wasm_bindgen_test]
 async fn later_import_sees_target_reload_mid_call() {
     run_reload(JcoEngine::new()).await.unwrap();
+    run_cycle(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn relink_closes_cycle_then_unload_needs_force() {
+    run_cycle(JcoEngine::new()).await.unwrap();
 }
 
 #[wasm_bindgen_test]
@@ -1416,7 +1422,7 @@ async fn cyclic_routed_calls_stop_at_the_depth_limit_without_leaking_errors() {
         .unwrap();
 
     let error = a
-        .call(CYCLE_A, "recurse", vec![Val::U32(0)])
+        .call(CYCLE_A, "recurse", vec![Val::U32(0), Val::U32(u32::MAX)])
         .await
         .unwrap_err();
     assert_eq!(

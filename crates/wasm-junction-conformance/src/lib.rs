@@ -43,9 +43,9 @@ pub use relink::{KeyStore, OpenGate};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
 pub use runner::{
-    Fixture, FixtureError, ResourceFixture, RoutedFixture, StreamFixture, run, run_default,
-    run_guest_resource_forgery, run_host_owned_resource_lending, run_relink, run_reload,
-    run_resource_refusal, run_resources, run_routed, run_streams,
+    Fixture, FixtureError, ResourceFixture, RoutedFixture, StreamFixture, run, run_cycle,
+    run_default, run_guest_resource_forgery, run_host_owned_resource_lending, run_relink,
+    run_reload, run_resource_refusal, run_resources, run_routed, run_streams,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
@@ -142,6 +142,12 @@ pub fn writer_component() -> &'static [u8] {
 #[must_use]
 pub fn cycle_a_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/cycle-a.wasm"))
+}
+
+/// Returns the replacement generation for the first cyclic component.
+#[must_use]
+pub fn cycle_a_v2_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/cycle-a-v2.wasm"))
 }
 
 /// Returns the second component in the cyclic routed-call fixture.

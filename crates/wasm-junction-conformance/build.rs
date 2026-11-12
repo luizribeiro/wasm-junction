@@ -35,6 +35,11 @@ fn main() -> io::Result<()> {
     )?;
     build("guest/Cargo.toml", "writer_guest.wasm", "writer.wasm")?;
     build("guest/Cargo.toml", "cycle_a_guest.wasm", "cycle-a.wasm")?;
+    build(
+        "guest/Cargo.toml",
+        "cycle_a_v2_guest.wasm",
+        "cycle-a-v2.wasm",
+    )?;
     build("guest/Cargo.toml", "cycle_b_guest.wasm", "cycle-b.wasm").and_then(|()| {
         build(
             "guest/Cargo.toml",

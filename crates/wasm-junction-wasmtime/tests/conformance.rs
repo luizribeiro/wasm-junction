@@ -20,7 +20,7 @@ use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, DECORATION, Fixture, FixtureHost, NOTES, RELOAD_GREETER, RESOURCE_CLIENT,
     RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
     TRAP_PROBE, WRITER, component, cycle_a_component, cycle_b_component, reload_v1_component,
-    reload_v2_component, resource_component, run, run_guest_resource_forgery,
+    reload_v2_component, resource_component, run, run_cycle, run_guest_resource_forgery,
     run_host_owned_resource_lending, run_relink, run_reload, run_resource_refusal, run_resources,
     run_routed, sample_note, translator_component, trap_component, writer_component,
 };
@@ -187,6 +187,12 @@ fn reload_scenario_progresses_on_a_current_thread_runtime() {
 #[test]
 fn later_import_sees_target_reload_mid_call() {
     block_on(run_reload(WasmtimeEngine::new().unwrap())).unwrap();
+    block_on(run_cycle(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn relink_closes_cycle_then_unload_needs_force() {
+    block_on(run_cycle(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
@@ -1138,7 +1144,8 @@ fn cyclic_routed_calls_stop_at_the_depth_limit() {
     let a = block_on(app.load("a", a).link_component(&b)).unwrap();
     *cycle_back.0.lock().unwrap() = Some(a.get::<CycleA>().unwrap());
 
-    let error = block_on(a.call(CYCLE_A, "recurse", vec![Val::U32(0)])).unwrap_err();
+    let error =
+        block_on(a.call(CYCLE_A, "recurse", vec![Val::U32(0), Val::U32(u32::MAX)])).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(
         error

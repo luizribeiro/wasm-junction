@@ -13,8 +13,12 @@ use bindings::example::notes::cycle_a;
 struct Component;
 
 impl bindings::exports::example::notes::cycle_b::Guest for Component {
-    fn recurse(depth: u32) -> u32 {
-        cycle_a::recurse(depth + 1)
+    fn recurse(depth: u32, max: u32) -> String {
+        if depth >= max {
+            "b".to_owned()
+        } else {
+            format!("b>{}", cycle_a::recurse(depth + 1, max))
+        }
     }
 }
 

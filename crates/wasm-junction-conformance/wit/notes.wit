@@ -79,11 +79,11 @@ world translator-component {
 }
 
 interface cycle-a {
-  recurse: func(depth: u32) -> u32;
+  recurse: func(depth: u32, max: u32) -> string;
 }
 
 interface cycle-b {
-  recurse: func(depth: u32) -> u32;
+  recurse: func(depth: u32, max: u32) -> string;
 }
 
 world cycle-a-component {

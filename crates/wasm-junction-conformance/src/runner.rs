@@ -12,15 +12,29 @@ use wasm_junction::{
 
 use crate::host::summary;
 use crate::{
-    ConsentGate, EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,
-    EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, FixtureHost, KEY_STORE,
-    KEY_SUMMARIES, KeyStore, OpenGate, RELOAD_GREETER, RELOAD_WRITER, RESOURCE_CLIENT,
-    RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedHost,
-    STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, component, relink_summariser_component,
+    CYCLE_A, CYCLE_B, ConsentGate, EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE,
+    EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
+    FixtureHost, KEY_STORE, KEY_SUMMARIES, KeyStore, OpenGate, RELOAD_GREETER, RELOAD_WRITER,
+    RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
+    RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, component,
+    cycle_a_component, cycle_a_v2_component, cycle_b_component, relink_summariser_component,
     reload_breaking_component, reload_v1_component, reload_v2_component, reload_writer_component,
     resource_component, resource_forger_component, stream_component, summarizer,
     translator_component, writer, writer_component,
 };
+
+struct CycleStub;
+
+impl crate::cycle_b::Host for CycleStub {
+    fn recurse(
+        &self,
+        _context: &wasm_junction::CallContext,
+        _depth: u32,
+        _max: u32,
+    ) -> Result<String, CallError> {
+        Ok("stub".to_owned())
+    }
+}
 
 /// A loaded conformance fixture available for additional engine assertions.
 #[derive(Debug)]
@@ -933,6 +947,94 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
         .any(|entry| entry == "relink summariser [example:keys/store@0.1.0]")
     {
         return Err(FixtureError::new("relink trace entry was missing"));
+    }
+    Ok(())
+}
+
+/// Runs a bounded component cycle through relink, reload, and forced teardown.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] when routing, generation pinning, dependency tracking, or teardown
+/// differs.
+pub async fn run_cycle(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let gate = ConsentGate::new(CYCLE_B, "recurse");
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .max_call_depth(64)
+        .middleware(trace.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let first = app
+        .load(
+            "first",
+            Component::from_bytes(cycle_a_component()).map_err(FixtureError::source)?,
+        )
+        .link(crate::cycle_b::provider(CycleStub))
+        .await
+        .map_err(FixtureError::source)?;
+    let second = app
+        .load(
+            "second",
+            Component::from_bytes(cycle_b_component()).map_err(FixtureError::source)?,
+        )
+        .link_component(&first)
+        .await
+        .map_err(FixtureError::source)?;
+    first
+        .relink_component(&second)
+        .map_err(FixtureError::source)?;
+
+    gate.park_next().map_err(FixtureError::source)?;
+    let nested = first.call(CYCLE_A, "recurse", vec![Val::U32(0), Val::U32(2)]);
+    let mut nested = std::pin::pin!(nested);
+    expect_pending(nested.as_mut(), "cycle callback").await?;
+    first
+        .reload(Component::from_bytes(cycle_a_v2_component()).map_err(FixtureError::source)?)
+        .await
+        .map_err(FixtureError::source)?;
+    gate.release();
+    expect_values(nested.await, "a1>b>a2")?;
+    expect_values(
+        first
+            .call(CYCLE_A, "recurse", vec![Val::U32(0), Val::U32(4)])
+            .await,
+        "a2>b>a2>b>a2",
+    )?;
+
+    for component in [&first, &second] {
+        if !matches!(component.unload().await, Err(LifecycleError::InUse { .. })) {
+            return Err(FixtureError::new(
+                "cycle component did not name its dependent",
+            ));
+        }
+    }
+    first.unload().force().await.map_err(FixtureError::source)?;
+    let Err(error) = second
+        .call(CYCLE_B, "recurse", vec![Val::U32(0), Val::U32(2)])
+        .await
+    else {
+        return Err(FixtureError::new(
+            "cycle call unexpectedly reached an unloaded component",
+        ));
+    };
+    if error.kind() != CallErrorKind::Unavailable || !error.to_string().contains("first") {
+        return Err(FixtureError::new(format!(
+            "unavailable cycle target was unclear: {error}"
+        )));
+    }
+    second.unload().await.map_err(FixtureError::source)?;
+    let entries = trace.entries();
+    if !entries
+        .iter()
+        .any(|entry| entry.starts_with("call first → second"))
+        || !entries
+            .iter()
+            .any(|entry| entry.starts_with("call second → first"))
+    {
+        return Err(FixtureError::new("cycle trace lost a caller or callee"));
     }
     Ok(())
 }
