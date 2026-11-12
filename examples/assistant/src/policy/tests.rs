@@ -2,9 +2,9 @@ use std::fs;
 use std::io::Cursor;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use wasm_junction::{Call, CallErrorKind, Caller, Signature, Val, ValType};
+use wasm_junction::{Call, CallErrorKind, Caller, Signature, Val, ValType, wasi};
 
-use super::event::value_text;
+use super::event::{TestFacts, value_text};
 use super::{Event, Policy, PolicyMiddleware, Verdict, Why};
 use crate::console::Console;
 use crate::test_support::SharedOutput;
@@ -16,27 +16,69 @@ fn test_call(
     function: &str,
     args: Vec<Val>,
 ) -> Call {
-    test_call_with_appended(origin, destination, interface, function, args, 0)
+    test_call_with_facts(origin, destination, interface, function, args, 0)
 }
 
-fn test_call_with_appended(
+fn test_call_with_facts(
     origin: Caller,
     destination: impl Into<Arc<str>>,
     interface: &str,
     function: &str,
     args: Vec<Val>,
-    appended: usize,
+    fact_values: usize,
 ) -> Call {
-    let declared = args.len() - appended;
+    let declared = args.len() - fact_values;
     let params = (0..declared)
         .map(|index| (Arc::from(format!("arg-{index}")), ValType::String))
         .collect::<Vec<_>>();
-    Call::new(
+    let mut declared_args = args;
+    let facts = if interface.starts_with("wasi:filesystem/") {
+        let values = declared_args.split_off(declared);
+        Some(TestFacts::Filesystem(wasi::filesystem::Preopen::new(
+            values
+                .into_iter()
+                .map(|value| match value {
+                    Val::String(value) => value,
+                    _ => panic!("filesystem test fact was not a string"),
+                })
+                .collect(),
+        )))
+    } else if interface.starts_with("wasi:http/") {
+        let values = declared_args.split_off(declared);
+        let [_method, _scheme, authority, path, _headers] = values.as_slice() else {
+            panic!("HTTP test fact had the wrong shape");
+        };
+        Some(TestFacts::Http(wasi::http::OutgoingRequest::new(
+            wasi::http::Method::Post,
+            Some(wasi::http::Scheme::Https),
+            optional_test_string(authority),
+            optional_test_string(path),
+            Vec::new(),
+        )))
+    } else {
+        None
+    };
+    let mut call = Call::new(
         origin,
         destination,
         Arc::new(Signature::new(interface, function, false, params, None)),
-        args,
-    )
+        declared_args,
+    );
+    if let Some(facts) = facts {
+        call.extensions_mut().insert(facts);
+    }
+    call
+}
+
+fn optional_test_string(value: &Val) -> Option<String> {
+    let Val::Option(value) = value else {
+        return None;
+    };
+    let Some(value) = value else { return None };
+    let Val::String(value) = value.as_ref() else {
+        return None;
+    };
+    Some(value.clone())
 }
 
 #[test]
@@ -71,7 +113,7 @@ fn builds_filesystem_events_with_resolved_paths() {
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(base.join("notes/private")).unwrap();
     fs::write(base.join("notes/private/diary.md"), "private").unwrap();
-    let call = test_call_with_appended(
+    let call = test_call_with_facts(
         Caller::Component("notes-tools".into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
@@ -409,7 +451,13 @@ fn refuses_handle_writes_without_guest_path_context() {
             vec!["descriptor".into(), timestamp(), timestamp()],
         ),
     ] {
-        let call = filesystem_call_for("notes-tools", function, arguments);
+        let call = test_call(
+            Caller::Component("notes-tools".into()),
+            "wasi:filesystem/types@0.3.0",
+            "wasi:filesystem/types@0.3.0",
+            function,
+            arguments,
+        );
         assert!(Event::from_call(&call, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).is_err());
     }
 }
@@ -1049,7 +1097,12 @@ async fn consent_result(answer: Option<bool>) -> Result<Vec<Val>, wasm_junction:
 }
 
 async fn stub_next(call: Call) -> Result<Vec<Val>, wasm_junction::CallError> {
-    Ok(call.args().values().cloned().collect())
+    Ok(call
+        .args()
+        .iter()
+        .map(|(_, value)| value)
+        .cloned()
+        .collect())
 }
 
 fn filesystem_call(caller: &str, path: &str, flags: &[&str]) -> Call {
@@ -1062,7 +1115,7 @@ fn filesystem_event(caller: &str, function: &str, arguments: Vec<Val>) -> Event 
 }
 
 fn filesystem_call_for(caller: &str, function: &str, arguments: Vec<Val>) -> Call {
-    let appended = if matches!(
+    let fact_values = if matches!(
         function,
         "[method]descriptor.rename-at" | "[method]descriptor.link-at"
     ) {
@@ -1070,13 +1123,13 @@ fn filesystem_call_for(caller: &str, function: &str, arguments: Vec<Val>) -> Cal
     } else {
         1
     };
-    test_call_with_appended(
+    test_call_with_facts(
         Caller::Component(caller.into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
         function,
         arguments,
-        appended,
+        fact_values,
     )
 }
 
@@ -1217,7 +1270,7 @@ fn filesystem_call_with_directory(
     open_flags: &[&str],
     descriptor_flags: &[&str],
 ) -> Call {
-    test_call_with_appended(
+    test_call_with_facts(
         Caller::Component(caller.into()),
         "wasi:filesystem/types@0.3.0",
         "wasi:filesystem/types@0.3.0",
@@ -1244,7 +1297,7 @@ fn http_call(caller: &str, host: &str) -> Call {
 }
 
 fn http_call_to(caller: &str, host: &str, path: &str) -> Call {
-    test_call_with_appended(
+    test_call_with_facts(
         Caller::Component(caller.into()),
         "wasi:http/client@0.3.0",
         "wasi:http/client@0.3.0",

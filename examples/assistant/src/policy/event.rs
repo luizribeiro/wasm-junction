@@ -1,10 +1,17 @@
 use std::path::Path;
 
-use wasm_junction::{Call, Val};
+use wasm_junction::{Call, Val, wasi};
 
 use super::Event;
 
 const FILESYSTEM: &str = "wasi:filesystem/types@0.3.0";
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) enum TestFacts {
+    Filesystem(wasi::filesystem::Preopen),
+    Http(wasi::http::OutgoingRequest),
+}
 
 impl Event {
     pub(super) fn from_call(call: &Call, base: &Path) -> Result<Self, String> {
@@ -13,12 +20,11 @@ impl Event {
             .iter()
             .map(|(_, value)| value_text(value))
             .collect::<Vec<_>>();
-        let mut appended = call
-            .args()
-            .appended()
-            .iter()
-            .map(value_text)
-            .collect::<Vec<_>>();
+        let mut fact_paths =
+            filesystem_fact(call).map_or_else(Vec::new, |fact| fact.guest_paths.clone());
+        if let Some(request) = http_fact(call) {
+            arguments.extend(http_request_text(request));
+        }
         if call.interface() == FILESYSTEM {
             let paths: &[(usize, usize)] = match call.function() {
                 "[method]descriptor.open-at"
@@ -47,14 +53,14 @@ impl Event {
                 call.function(),
                 "[method]descriptor.set-size" | "[method]descriptor.set-times"
             ) {
-                let guest_path = string_arg(Some(from_end(call, 1)?), "filesystem guest path")?;
-                let argument = appended
+                let guest_path = from_end(call, 1)?;
+                let argument = fact_paths
                     .last_mut()
                     .ok_or_else(|| "filesystem guest path is missing".to_owned())?;
                 *argument = crate::path::resolve(base, guest_path, ".")?;
             }
         }
-        arguments.append(&mut appended);
+        arguments.append(&mut fact_paths);
         Ok(Self {
             caller: call.caller().to_string(),
             callee: call.callee().to_string(),
@@ -75,10 +81,88 @@ impl Event {
     }
 }
 
-fn from_end(call: &Call, offset: usize) -> Result<&Val, String> {
+fn filesystem_fact(call: &Call) -> Option<&wasi::filesystem::Preopen> {
+    call.facts()
+        .get::<wasi::filesystem::Preopen>()
+        .or_else(|| test_filesystem_fact(call))
+}
+
+fn http_fact(call: &Call) -> Option<&wasi::http::OutgoingRequest> {
+    call.facts()
+        .get::<wasi::http::OutgoingRequest>()
+        .or_else(|| test_http_fact(call))
+}
+
+#[cfg(test)]
+fn test_filesystem_fact(call: &Call) -> Option<&wasi::filesystem::Preopen> {
+    match call.extensions().get::<TestFacts>()? {
+        TestFacts::Filesystem(fact) => Some(fact),
+        TestFacts::Http(_) => None,
+    }
+}
+
+#[cfg(not(test))]
+const fn test_filesystem_fact(_call: &Call) -> Option<&wasi::filesystem::Preopen> {
+    None
+}
+
+#[cfg(test)]
+fn test_http_fact(call: &Call) -> Option<&wasi::http::OutgoingRequest> {
+    match call.extensions().get::<TestFacts>()? {
+        TestFacts::Filesystem(_) => None,
+        TestFacts::Http(fact) => Some(fact),
+    }
+}
+
+#[cfg(not(test))]
+const fn test_http_fact(_call: &Call) -> Option<&wasi::http::OutgoingRequest> {
+    None
+}
+
+fn http_request_text(request: &wasi::http::OutgoingRequest) -> [String; 5] {
+    let method = match &request.method {
+        wasi::http::Method::Other(value) => format!("other({value})"),
+        method => method.to_string().to_lowercase(),
+    };
+    let scheme = request.scheme.as_ref().map_or_else(
+        || "none".to_owned(),
+        |scheme| match scheme {
+            wasi::http::Scheme::Http => "HTTP".to_owned(),
+            wasi::http::Scheme::Https => "HTTPS".to_owned(),
+            wasi::http::Scheme::Other(value) => format!("other({value})"),
+        },
+    );
+    let authority = request
+        .authority
+        .clone()
+        .unwrap_or_else(|| "none".to_owned());
+    let path = request
+        .path_with_query
+        .clone()
+        .unwrap_or_else(|| "none".to_owned());
+    let headers = format!(
+        "[{}]",
+        request
+            .headers
+            .iter()
+            .map(|(name, value)| format!("({name}, <{} bytes>)", value.len()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    [method, scheme, authority, path, headers]
+}
+
+fn from_end(call: &Call, offset: usize) -> Result<&str, String> {
     offset
         .checked_sub(1)
-        .and_then(|offset| call.args().appended().iter().rev().nth(offset))
+        .and_then(|offset| {
+            filesystem_fact(call)?
+                .guest_paths
+                .iter()
+                .rev()
+                .nth(offset)
+                .map(String::as_str)
+        })
         .ok_or_else(|| "filesystem guest path is missing".to_owned())
 }
 
@@ -87,7 +171,7 @@ fn resolve_path(
     call: &Call,
     base: &Path,
     path_position: usize,
-    directory: &Val,
+    directory: &str,
 ) -> Result<(), String> {
     let path = string_arg(
         call.args()
@@ -96,7 +180,6 @@ fn resolve_path(
             .map(|(_, value)| value),
         "filesystem path",
     )?;
-    let directory = string_arg(Some(directory), "filesystem guest directory")?;
     let argument = arguments
         .get_mut(path_position)
         .ok_or_else(|| "filesystem path is missing".to_owned())?;
