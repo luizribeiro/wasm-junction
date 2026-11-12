@@ -6,6 +6,7 @@
 mod context;
 mod engine;
 mod error;
+mod facts;
 mod future;
 mod future_value;
 mod interface;
@@ -22,6 +23,8 @@ pub use engine::{
     ImportDispatcher, ImportTarget, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
 };
 pub use error::{CallError, CallErrorKind, GuestBacktrace, GuestFrame, TrapCode};
+pub use facts::wasi;
+pub use facts::{EditableFact, EngineFacts, Facts};
 pub use future::{BoxFuture, HostBound, MaybeSend};
 pub use future_value::FutureHandle;
 pub use interface::interfaces_compatible;
