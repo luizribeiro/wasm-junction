@@ -4,9 +4,7 @@
 
 mod support;
 
-use std::sync::Arc;
-
-use wasm_junction::{App, CallContext, CallErrorKind, Component, InterfaceHandle};
+use wasm_junction::{App, CallContext, Component};
 
 wasm_junction::bindgen!({ path: "tests/fixtures/handles/wit" });
 
@@ -67,13 +65,9 @@ fn handles_encode_borrowed_arguments_and_decode_every_result_shape() {
     let handle = handle.clone();
     assert_eq!(support::block_on(handle.clone_("copy")).unwrap(), "copy");
     assert_eq!(
-        support::block_on(handle.from_app_("constructor")).unwrap(),
+        support::block_on(handle.from_loaded_("constructor")).unwrap(),
         "constructor"
     );
     assert_eq!(support::block_on(handle.with_("value")).unwrap(), "value");
     assert_eq!(support::block_on(handle.within_("scope")).unwrap(), "scope");
-
-    let missing = summaries::Summaries::from_app(app, Arc::from("missing"));
-    let error = support::block_on(missing.accepted()).unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Unavailable);
 }

@@ -535,7 +535,7 @@ impl SignatureViewExt for SignatureView {
 fn breaking_dependents(
     components: &std::collections::BTreeMap<String, LoadedComponent>,
     consumers: &std::collections::BTreeMap<String, LinkedImports>,
-    handles: &HashMap<(String, &'static str), usize>,
+    handles: &HashMap<(super::IdentityKey, &'static str), usize>,
     name: &str,
     exports: &[String],
     signatures: Option<&SignatureView>,
@@ -559,8 +559,8 @@ fn breaking_dependents(
         }
     }
     if let Some(component) = components.get(name) {
-        for ((handle_component, interface), count) in handles {
-            if handle_component == name
+        for ((handle_identity, interface), count) in handles {
+            if handle_identity.matches(&component.identity)
                 && *count > 0
                 && handle_breaks(component, interface, exports, signatures)
             {

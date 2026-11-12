@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
 use wasm_junction::__private::Handle;
-use wasm_junction::{App, CallContext, CallError, InterfaceHandle, Provided, Val};
+use wasm_junction::{CallContext, CallError, InterfaceHandle, Provided, Val};
 
 use crate::reload_bindings::gate;
 
@@ -113,8 +113,8 @@ pub struct ReloadGreeter(Handle);
 impl InterfaceHandle for ReloadGreeter {
     const INTERFACE: &'static str = crate::RELOAD_GREETER;
 
-    fn from_app(app: App, component: Arc<str>) -> Self {
-        Self(Handle::new(app, component, Self::INTERFACE))
+    fn from_loaded(handle: Handle) -> Self {
+        Self(handle)
     }
 }
 

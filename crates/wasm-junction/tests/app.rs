@@ -161,12 +161,8 @@ struct Summaries(wasm_junction::__private::Handle);
 impl InterfaceHandle for Summaries {
     const INTERFACE: &'static str = SUMMARIES;
 
-    fn from_app(app: App, component: Arc<str>) -> Self {
-        Self(wasm_junction::__private::Handle::new(
-            app,
-            component,
-            Self::INTERFACE,
-        ))
+    fn from_loaded(handle: wasm_junction::__private::Handle) -> Self {
+        Self(handle)
     }
 }
 
@@ -1207,6 +1203,27 @@ fn relink_component_to_unloaded_or_reused_name_target() {
     .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Unavailable);
     assert_eq!(error.to_string(), "component `deepl` was unloaded");
+}
+
+#[test]
+fn stale_typed_handle_does_not_bind_or_lease_reused_name() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let load = || {
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(journal_bindings::clock::provider(UnusedHost))
+    };
+    let old = block_on(load()).unwrap();
+    let stale = old.get::<Summaries>().unwrap();
+
+    block_on(old.unload().force()).unwrap();
+    let replacement = block_on(load()).unwrap();
+    let error = block_on(stale.summarize("private")).unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("was unloaded"));
+
+    block_on(replacement.reload(component("replacement"))).unwrap();
+    block_on(replacement.unload()).unwrap();
 }
 
 #[test]

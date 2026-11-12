@@ -407,7 +407,7 @@ impl<const MARKER: bool> InterfaceHandle for Export<MARKER> {
         TRANSLATOR
     };
 
-    fn from_app(_app: App, _component: Arc<str>) -> Self {
+    fn from_loaded(_handle: wasm_junction::__private::Handle) -> Self {
         Self
     }
 }
@@ -1366,7 +1366,7 @@ struct GlossaryExport;
 impl InterfaceHandle for GlossaryExport {
     const INTERFACE: &'static str = GLOSSARY;
 
-    fn from_app(_app: App, _component: Arc<str>) -> Self {
+    fn from_loaded(_handle: wasm_junction::__private::Handle) -> Self {
         Self
     }
 }
@@ -1382,7 +1382,7 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
             TRANSLATOR
         };
 
-        fn from_app(_app: App, _component: Arc<str>) -> Self {
+        fn from_loaded(_handle: wasm_junction::__private::Handle) -> Self {
             Self
         }
     }

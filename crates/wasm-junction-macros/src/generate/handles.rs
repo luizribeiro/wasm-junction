@@ -44,13 +44,8 @@ impl Generator<'_> {
             impl ::wasm_junction::InterfaceHandle for #handle {
                 const INTERFACE: &'static str = INTERFACE;
 
-                fn from_app(
-                    app: ::wasm_junction::App,
-                    component: ::std::sync::Arc<str>,
-                ) -> Self {
-                    Self {
-                        handle: ::wasm_junction::__private::Handle::new(app, component, INTERFACE),
-                    }
+                fn from_loaded(handle: ::wasm_junction::__private::Handle) -> Self {
+                    Self { handle }
                 }
             }
         })

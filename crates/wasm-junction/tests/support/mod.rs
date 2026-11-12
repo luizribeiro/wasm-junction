@@ -984,7 +984,7 @@ fn handle_call(function: &str, args: Vals) -> Result<Vals, CallError> {
         "rejected" => Ok(vec![Val::Result(Err(Some(Box::new(Val::String(
             "denied".into(),
         )))))]),
-        "clone" | "f" | "from-app" | "g" | "with" | "within" => Ok(args),
+        "clone" | "f" | "from-loaded" | "g" | "with" | "within" => Ok(args),
         "inspect" => {
             let expected = vec![
                 Val::Result(Ok(Some(Box::new(Val::String("done".into()))))),

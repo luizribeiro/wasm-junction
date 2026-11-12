@@ -12,7 +12,7 @@ interface summaries {
   inspect: func(outcome: result<string, u32>, pair: tuple<string, u32>);
   context: func() -> u32;
   %clone: func(value: string) -> string;
-  %from-app: func(value: string) -> string;
+  %from-loaded: func(value: string) -> string;
   %with: func(value: string) -> string;
   %within: func(value: string) -> string;
 }

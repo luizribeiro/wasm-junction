@@ -5,11 +5,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use wasm_junction::__private::Handle;
-use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, Loaded, TrapCode, Val};
+use wasm_junction::{
+    App, CallContext, CallError, CallErrorKind, Component, InterfaceHandle, Loaded, TrapCode, Val,
+};
 use wasm_junction_conformance::{RESOURCE_CLIENT, resource_component};
 use wasm_junction_jco::JcoEngine;
 
@@ -22,6 +23,16 @@ wasm_bindgen_test_configure!(run_in_dedicated_worker);
 
 #[derive(Clone, Copy)]
 struct DropMarker(u32);
+
+struct Client(Handle);
+
+impl InterfaceHandle for Client {
+    const INTERFACE: &'static str = RESOURCE_CLIENT;
+
+    fn from_loaded(handle: Handle) -> Self {
+        Self(handle)
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct DropAttempt {
@@ -114,9 +125,8 @@ impl host::Host for FailingDropHost {
 #[wasm_bindgen_test]
 async fn successful_calls_report_cleanup_failures_after_attempting_every_drop() {
     let provider = FailingDropHost::default();
-    let (app, _) = provider.app().await;
-    let handle =
-        Handle::new(app, Arc::from("resource-client"), RESOURCE_CLIENT).with(DropMarker(42));
+    let (_, component) = provider.app().await;
+    let handle = component.get::<Client>().unwrap().0.with(DropMarker(42));
     let error = handle
         .call(RESOURCE_CLIENT, "retain", Vec::new())
         .await

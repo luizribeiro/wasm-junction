@@ -1454,8 +1454,8 @@ struct CycleA(Handle);
 impl InterfaceHandle for CycleA {
     const INTERFACE: &'static str = CYCLE_A;
 
-    fn from_app(app: App, component: Arc<str>) -> Self {
-        Self(Handle::new(app, component, Self::INTERFACE))
+    fn from_loaded(handle: Handle) -> Self {
+        Self(handle)
     }
 }
 

@@ -982,7 +982,8 @@ pub async fn run_reload_between_imports(engine: impl Engine + 'static) -> Result
 ///
 /// # Errors
 ///
-/// Returns [`FixtureError`] when handle discovery, dispatch, or breaking-reload behavior differs.
+/// Returns [`FixtureError`] when handle discovery, dispatch, or breaking-reload behavior differs, or
+/// a stale handle reaches or blocks a component that reuses its name.
 pub async fn run_typed_handles(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let host = FixtureHost::default();
     let app = App::builder()
@@ -1040,7 +1041,7 @@ pub async fn run_typed_handles(engine: impl Engine + 'static) -> Result<(), Fixt
 
     notes
         .reload(reload_component(component())?)
-        .link(host.provided())
+        .link(host.clone().provided())
         .await
         .map_err(FixtureError::source)?;
     expect_summary(&summary).await?;
@@ -1051,7 +1052,45 @@ pub async fn run_typed_handles(engine: impl Engine + 'static) -> Result<(), Fixt
         .await
         .map_err(|error| {
             FixtureError::new(format!("released handle still blocked reload: {error}"))
-        })
+        })?;
+    expect_stale_handle_ignores_reused_name(&app, &host).await
+}
+
+async fn expect_stale_handle_ignores_reused_name(
+    app: &App,
+    host: &FixtureHost,
+) -> Result<(), FixtureError> {
+    let load = async || {
+        app.load("journal", reload_component(component())?)
+            .link(host.clone().provided())
+            .await
+            .map_err(FixtureError::source)
+    };
+    let old = load().await?;
+    let stale = old
+        .get::<summarizer::Summarizer>()
+        .map_err(FixtureError::source)?;
+    old.unload().force().await.map_err(FixtureError::source)?;
+    let newcomer = load().await?;
+    match stale.summarize("daily").await {
+        Err(error)
+            if error.kind() == CallErrorKind::Unavailable
+                && error.to_string().contains("was unloaded") => {}
+        other => {
+            return Err(FixtureError::new(format!(
+                "stale handle reached the reused name: {other:?}"
+            )));
+        }
+    }
+    newcomer
+        .reload(reload_component(reload_breaking_component())?)
+        .await
+        .map_err(|error| {
+            FixtureError::new(format!(
+                "stale handle blocked the newcomer's reload: {error}"
+            ))
+        })?;
+    newcomer.unload().await.map_err(FixtureError::source)
 }
 
 /// Checks reloads that keep an interface name while changing one function's WIT shape.

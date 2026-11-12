@@ -328,8 +328,8 @@ mod tests {
         );
         assert_eq!(super::collisions::method_ident("clone").unwrap(), "clone_");
         assert_eq!(
-            super::collisions::method_ident("from-app").unwrap(),
-            "from_app_"
+            super::collisions::method_ident("from-loaded").unwrap(),
+            "from_loaded_"
         );
     }
 

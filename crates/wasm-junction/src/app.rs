@@ -2,6 +2,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::{self, Display};
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
 
@@ -55,7 +56,7 @@ pub(crate) struct AppInner {
     middleware: Arc<[Arc<dyn ErasedMiddleware>]>,
     max_call_depth: usize,
     components: Mutex<BTreeMap<String, LoadedComponent>>,
-    handle_counts: Mutex<HashMap<(String, &'static str), usize>>,
+    handle_counts: Mutex<HashMap<(IdentityKey, &'static str), usize>>,
     unloaded: Mutex<BTreeMap<String, Vec<Arc<str>>>>,
     lifecycle_events: LifecycleEvents,
     next_invocation: AtomicU64,
@@ -76,6 +77,29 @@ struct LifecycleEventState {
 struct LifecycleEventDelivery<'a> {
     events: &'a LifecycleEvents,
     ticket: u64,
+}
+
+#[derive(Clone)]
+struct IdentityKey(Arc<()>);
+
+impl IdentityKey {
+    fn matches(&self, identity: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.0, identity)
+    }
+}
+
+impl PartialEq for IdentityKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for IdentityKey {}
+
+impl Hash for IdentityKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::ptr::hash(Arc::as_ptr(&self.0), state);
+    }
 }
 
 #[derive(Clone)]
@@ -400,22 +424,17 @@ impl App {
     /// Returns generated handles for every component exporting `I`.
     #[must_use]
     pub fn all<I: InterfaceHandle>(&self) -> Vec<(Loaded, I)> {
-        let loaded = self
-            .lock_components()
-            .iter()
-            .filter(|(_, component)| component.exports_interface(I::INTERFACE))
-            .map(|(_, component)| Loaded {
-                app: self.clone(),
-                name: component.name.clone(),
-                identity: component.identity.clone(),
-            })
-            .collect::<Vec<_>>();
-        // Handle construction reacquires components while recording its dependency lease.
-        loaded
-            .into_iter()
-            .map(|loaded| {
-                let handle = I::from_app(self.clone(), loaded.name.clone());
-                (loaded, handle)
+        self.lock_components()
+            .values()
+            .filter(|component| component.exports_interface(I::INTERFACE))
+            .map(|component| {
+                let loaded = Loaded {
+                    app: self.clone(),
+                    name: component.name.clone(),
+                    identity: component.identity.clone(),
+                };
+                let handle = Handle::for_loaded(self.clone(), component, I::INTERFACE);
+                (loaded, I::from_loaded(handle))
             })
             .collect()
     }
@@ -554,10 +573,7 @@ impl App {
             let loaded = components
                 .get(component)
                 .ok_or_else(|| self.component_unavailable(component))?;
-            if binding
-                .identity()
-                .is_some_and(|identity| !Arc::ptr_eq(&loaded.identity, identity))
-            {
+            if !binding.matches(&loaded.identity) {
                 return Err(CallError::unavailable(format!(
                     "component `{component}` was unloaded"
                 )));
@@ -1068,21 +1084,20 @@ enum ResolvedImport {
 #[derive(Clone, Copy)]
 enum ExportBinding<'a> {
     Loaded(&'a Arc<()>),
-    Handle(Option<&'a Arc<Signature>>),
+    Handle(&'a Arc<()>, Option<&'a Arc<Signature>>),
 }
 
 impl<'a> ExportBinding<'a> {
-    const fn identity(self) -> Option<&'a Arc<()>> {
+    fn matches(self, identity: &Arc<()>) -> bool {
         match self {
-            Self::Loaded(identity) => Some(identity),
-            Self::Handle(_) => None,
+            Self::Loaded(expected) | Self::Handle(expected, _) => Arc::ptr_eq(expected, identity),
         }
     }
 
     const fn expected_signature(self) -> Option<&'a Arc<Signature>> {
         match self {
             Self::Loaded(_) => None,
-            Self::Handle(signature) => signature,
+            Self::Handle(_, signature) => signature,
         }
     }
 }
@@ -1391,6 +1406,7 @@ pub struct Handle {
     _lease: Arc<HandleLease>,
     app: App,
     component: Arc<str>,
+    identity: Arc<()>,
     signatures: Arc<[Arc<Signature>]>,
     context: InvocationContext,
 }
@@ -1406,9 +1422,6 @@ impl fmt::Debug for Handle {
 }
 
 impl Handle {
-    /// Creates the backing state for a generated interface handle.
-    #[doc(hidden)]
-    #[must_use]
     #[cfg_attr(
         target_family = "wasm",
         allow(
@@ -1416,33 +1429,26 @@ impl Handle {
             reason = "generated handles share one lease through Arc on both native and browser engines"
         )
     )]
-    pub fn new(app: App, component: Arc<str>, interface: &'static str) -> Self {
-        let components = app.lock_components();
-        let signatures = components
-            .get(component.as_ref())
-            .map(|component| {
-                component
-                    .generation
-                    .compiled
-                    .export_signatures()
-                    .into_iter()
-                    .filter(|signature| interfaces_compatible(interface, signature.interface()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let key = (component.to_string(), interface);
-        {
-            let mut handles = lock_or_recover(&app.0.handle_counts);
-            *handles.entry(key.clone()).or_default() += 1;
-        }
-        drop(components);
+    fn for_loaded(app: App, component: &LoadedComponent, interface: &'static str) -> Self {
+        let signatures = component
+            .generation
+            .compiled
+            .export_signatures()
+            .into_iter()
+            .filter(|signature| interfaces_compatible(interface, signature.interface()))
+            .collect();
+        let key = (IdentityKey(component.identity.clone()), interface);
+        *lock_or_recover(&app.0.handle_counts)
+            .entry(key.clone())
+            .or_default() += 1;
         Self {
             _lease: Arc::new(HandleLease {
                 app: app.0.clone(),
                 key,
             }),
             app,
-            component,
+            component: component.name.clone(),
+            identity: component.identity.clone(),
             signatures,
             context: InvocationContext::default(),
         }
@@ -1485,7 +1491,7 @@ impl Handle {
         self.app
             .call_with_context(
                 &self.component,
-                ExportBinding::Handle(expected),
+                ExportBinding::Handle(&self.identity, expected),
                 interface,
                 Arc::from(function),
                 args,
@@ -1497,7 +1503,7 @@ impl Handle {
 
 struct HandleLease {
     app: Arc<AppInner>,
-    key: (String, &'static str),
+    key: (IdentityKey, &'static str),
 }
 
 impl Drop for HandleLease {
@@ -1751,10 +1757,8 @@ impl Loaded {
                 interface: I::INTERFACE.to_owned(),
             });
         }
-        let name = component.name.clone();
-        // Handle construction reacquires components while recording its dependency lease.
-        drop(components);
-        Ok(I::from_app(self.app.clone(), name))
+        let handle = Handle::for_loaded(self.app.clone(), component, I::INTERFACE);
+        Ok(I::from_loaded(handle))
     }
 
     /// Calls an exported function without generated bindings.
@@ -2062,8 +2066,10 @@ pub trait InterfaceHandle: Sized {
     /// The fully qualified WIT interface name.
     const INTERFACE: &'static str;
 
-    /// Creates a handle that routes calls to `component` through `app`.
-    fn from_app(app: App, component: Arc<str>) -> Self;
+    /// Wraps call state bound to one loaded component identity.
+    #[doc(hidden)]
+    #[must_use]
+    fn from_loaded(handle: Handle) -> Self;
 }
 
 /// A failure to load, relink, reload, or unload a component.
@@ -3083,10 +3089,28 @@ mod tests {
         ));
     }
 
+    fn stream_component(name: &str, identity: Arc<()>) -> LoadedComponent {
+        LoadedComponent {
+            name: Arc::from(name),
+            identity,
+            generation: Arc::new(Generation {
+                validation_identity: Arc::new(()),
+                imports: Vec::new(),
+                exports: Vec::new(),
+                compiled: Arc::new(StreamGeneration),
+            }),
+            links: LinkTable::default(),
+        }
+    }
+
     #[test]
     fn handle_debug_reports_component_name() {
         let app = App::builder().engine(ExplicitEngine).build().unwrap();
-        let handle = Handle::new(app, Arc::from("greeter"), "example:greet/greeter@1.0.0");
+        let handle = Handle::for_loaded(
+            app,
+            &stream_component("greeter", Arc::new(())),
+            "example:greet/greeter@1.0.0",
+        );
         assert!(format!("{handle:?}").contains("greeter"));
     }
 
@@ -3218,9 +3242,14 @@ mod tests {
     #[test]
     fn handle_clones_share_one_live_interface_lease() {
         let app = App::builder().engine(ExplicitEngine).build().unwrap();
-        let handle = Handle::new(app.clone(), Arc::from("journal"), "example:journal/notes");
+        let identity = Arc::new(());
+        let handle = Handle::for_loaded(
+            app.clone(),
+            &stream_component("journal", identity.clone()),
+            "example:journal/notes",
+        );
         let clone = handle.clone();
-        let key = ("journal".to_owned(), "example:journal/notes");
+        let key = (IdentityKey(identity), "example:journal/notes");
         assert_eq!(app.0.handle_counts.lock().unwrap().get(&key), Some(&1));
 
         drop(handle);

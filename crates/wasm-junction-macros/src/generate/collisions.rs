@@ -29,7 +29,7 @@ pub(super) fn method_ident(name: &str) -> syn::Result<proc_macro2::Ident> {
         &name.to_snake_case(),
         &[
             "clone".to_owned(),
-            "from_app".to_owned(),
+            "from_loaded".to_owned(),
             "with".to_owned(),
             "within".to_owned(),
         ],

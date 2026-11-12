@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
 use wasm_junction::__private::Handle;
-use wasm_junction::{App, CallContext, CallError, CallErrorKind, Component, Loaded, TrapCode, Val};
+use wasm_junction::{
+    App, CallContext, CallError, CallErrorKind, Component, InterfaceHandle, Loaded, TrapCode, Val,
+};
 use wasm_junction_conformance::{RESOURCE_CLIENT, resource_component};
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -20,6 +22,16 @@ struct ThreadWake(std::thread::Thread);
 
 #[derive(Clone, Copy)]
 struct DropMarker(u32);
+
+struct Client(Handle);
+
+impl InterfaceHandle for Client {
+    const INTERFACE: &'static str = RESOURCE_CLIENT;
+
+    fn from_loaded(handle: Handle) -> Self {
+        Self(handle)
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct DropAttempt {
@@ -130,9 +142,8 @@ impl host::Host for FailingDropHost {
 #[test]
 fn successful_calls_report_cleanup_failures_after_attempting_every_drop() {
     let provider = FailingDropHost::default();
-    let (app, _) = provider.app();
-    let handle =
-        Handle::new(app, Arc::from("resource-client"), RESOURCE_CLIENT).with(DropMarker(42));
+    let (_, component) = provider.app();
+    let handle = component.get::<Client>().unwrap().0.with(DropMarker(42));
     let error = block_on(handle.call(RESOURCE_CLIENT, "retain", Vec::new())).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Trap);
     assert!(error.to_string().contains("drop refused for session#0"));
