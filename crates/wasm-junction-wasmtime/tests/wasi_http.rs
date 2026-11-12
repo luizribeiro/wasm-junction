@@ -16,6 +16,7 @@ use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
     Resource, Val, Vals,
 };
+use wasm_junction_conformance::ConsentGate;
 use wasm_junction_wasmtime::__engine::WASI_HTTP_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -663,6 +664,93 @@ fn http_grant_across_reload() {
         [Val::from("200:restored")]
     );
     server.finish();
+}
+
+fn http_agent(app: &App) -> Loaded {
+    block_on(
+        app.load("agent", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .link(wasm_junction::wasi::http::provider()),
+    )
+    .unwrap()
+}
+
+fn gated_app() -> (App, ConsentGate) {
+    let gate = ConsentGate::new("wasi:http/types@0.3.0", "[static]fields.from-list");
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    (app, gate)
+}
+
+fn request_across(
+    agent: &Loaded,
+    gate: &ConsentGate,
+    authority: String,
+    change: impl FnOnce(),
+) -> Result<Vals, CallError> {
+    gate.park_next().unwrap();
+    let calling = agent.clone();
+    let request = std::thread::spawn(move || {
+        block_on(calling.call(
+            EXPORT,
+            "request",
+            vec![Val::from(authority), Val::from("/parked")],
+        ))
+    });
+    block_on(gate.wait_until_entered());
+    change();
+    gate.release();
+    request.join().unwrap()
+}
+
+#[test]
+fn in_flight_request_never_uses_a_reused_name_grant() {
+    let server = HttpServer::start(b"granted");
+    let (app, gate) = gated_app();
+    let old = http_agent(&app);
+
+    let mut newcomer = None;
+    let error = request_across(&old, &gate, server.authority(), || {
+        block_on(old.unload().force()).unwrap();
+        newcomer = Some(http_agent(&app));
+    })
+    .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("was unloaded"), "{error}");
+    let newcomer = newcomer.unwrap();
+    assert_eq!(
+        block_on(newcomer.call(
+            EXPORT,
+            "request",
+            vec![Val::from(server.authority()), Val::from("/newcomer")],
+        ))
+        .unwrap(),
+        [Val::from("200:granted")]
+    );
+    assert!(server.finish().starts_with("POST /newcomer HTTP/1.1\r\n"));
+}
+
+#[test]
+fn pinned_request_after_reload_without_http_is_unavailable() {
+    let (app, gate) = gated_app();
+    let agent = http_agent(&app);
+
+    let error = request_across(&agent, &gate, "127.0.0.1:9".to_owned(), || {
+        block_on(agent.reload(Component::from_bytes(NON_HTTP_COMPONENT).unwrap())).unwrap();
+    })
+    .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(
+        error
+            .to_string()
+            .contains("reloaded without `wasi:http/types@0.3.0`"),
+        "{error}"
+    );
 }
 
 #[test]
