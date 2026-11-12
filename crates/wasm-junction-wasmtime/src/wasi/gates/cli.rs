@@ -93,6 +93,7 @@ fn add_output(
                 interface,
                 "write-via-stream",
                 vec![stream],
+                wasm_junction_core::EngineFacts::none(),
                 real,
                 ErrorCode::Io,
             )?;

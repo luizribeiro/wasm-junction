@@ -19,10 +19,10 @@ use crate::wasi::gates::filesystem::gate::{
 };
 
 fn add_context(
-    args: &mut Vals,
+    args: &[Val],
     positions: &[usize],
     store: &mut StoreData,
-) -> Result<(), CallError> {
+) -> Result<wasm_junction_core::EngineFacts, CallError> {
     add_context_for(INTERFACE, args, positions, store)
 }
 
@@ -119,8 +119,10 @@ macro_rules! gate_descriptor {
             |accessor, ($($arg,)*): ($($ty,)*)| Box::pin(async move {
                 let invocation = accessor.with(|mut access| access.get().context.invocation_id())
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![$(into_p3_val($arg)),*], invocation);
-                accessor.with(|mut access| add_context(&mut args, &[$($position),+], access.get()))
+                let args = scope_values(vec![$(into_p3_val($arg)),*], invocation);
+                let facts = accessor.with(
+                    |mut access| add_context(&args, &[$($position),+], access.get()),
+                )
                     .map_err(wasmtime::Error::new)?;
                 let real: RealConcurrent = |accessor, args| Box::pin(async move {
                     accessor.with(|mut access| validate_context(
@@ -133,8 +135,8 @@ macro_rules! gate_descriptor {
                     let result = $method(&view $(, $arg)*).await;
                     Ok(vec![result_value(convert_trappable(result)?)])
                 });
-                let outcome = trampoline::gate_concurrent(
-                    accessor, INTERFACE, $name, args, real,
+                let outcome = trampoline::gate_concurrent_with_facts(
+                    accessor, INTERFACE, $name, args, facts, real,
                 ).await;
                 Ok((finish_p3_error(
                     outcome, ErrorCode::Access, decode_result::<$ok>,
@@ -246,12 +248,12 @@ pub(super) fn add_identity(linker: &mut Linker<StoreData>) -> wasmtime::Result<(
                 let invocation = accessor
                     .with(|mut access| access.get().context.invocation_id())
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![into_p3_val(descriptor), into_p3_val(other)],
                     invocation,
                 );
-                accessor
-                    .with(|mut access| add_context(&mut args, &[0, 1], access.get()))
+                let facts = accessor
+                    .with(|mut access| add_context(&args, &[0, 1], access.get()))
                     .map_err(wasmtime::Error::new)?;
                 let real: RealConcurrent = |accessor, args| {
                     Box::pin(async move {
@@ -273,8 +275,10 @@ pub(super) fn add_identity(linker: &mut Linker<StoreData>) -> wasmtime::Result<(
                         Ok(vec![into_val(same)])
                     })
                 };
-                let outcome =
-                    trampoline::gate_concurrent(accessor, INTERFACE, NAME, args, real).await;
+                let outcome = trampoline::gate_concurrent_with_facts(
+                    accessor, INTERFACE, NAME, args, facts, real,
+                )
+                .await;
                 Ok((finish::<bool>(outcome)?,))
             })
         },
@@ -346,7 +350,8 @@ mod tests {
                         ],
                         invocation,
                     );
-                    add_context(&mut args, &[0, 2], access.get()).unwrap();
+                    let facts = add_context(&args, &[0, 2], access.get()).unwrap();
+                    crate::wasi::gates::apply_fact_context(&mut args, &facts);
                     assert!(matches!(args.get(4), Some(Val::String(root)) if root == "/first"));
                     assert!(matches!(args.get(5), Some(Val::String(root)) if root == "/second"));
                 });

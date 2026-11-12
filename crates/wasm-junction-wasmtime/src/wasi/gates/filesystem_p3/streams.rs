@@ -14,7 +14,10 @@ use super::{
 use crate::streams::{lift_static_stream, lower_static_stream};
 use crate::wasi::gates::filesystem::gate::{add_context_for, validate_context_for};
 
-fn add_context(args: &mut Vals, store: &mut StoreData) -> Result<(), CallError> {
+fn add_context(
+    args: &[Val],
+    store: &mut StoreData,
+) -> Result<wasm_junction_core::EngineFacts, CallError> {
     add_context_for(INTERFACE, args, &[0], store)
 }
 
@@ -176,7 +179,7 @@ fn add_write(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 stream,
                 ChannelDirection::GuestToHost,
             )?;
-            let mut args = scope_values(
+            let args = scope_values(
                 vec![
                     resource_to_val(&descriptor, INTERFACE, DESCRIPTOR),
                     stream,
@@ -184,12 +187,13 @@ fn add_write(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 ],
                 invocation,
             );
-            add_context(&mut args, store.data_mut()).map_err(wasmtime::Error::new)?;
+            let facts = add_context(&args, store.data_mut()).map_err(wasmtime::Error::new)?;
             let future = deferred::spawn(
                 &mut store,
                 INTERFACE,
                 "[method]descriptor.write-via-stream",
                 args,
+                facts,
                 write_at_real as RealConcurrent,
                 ErrorCode::Access,
             )?;
@@ -209,16 +213,17 @@ fn add_write(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                 stream,
                 ChannelDirection::GuestToHost,
             )?;
-            let mut args = scope_values(
+            let args = scope_values(
                 vec![resource_to_val(&descriptor, INTERFACE, DESCRIPTOR), stream],
                 invocation,
             );
-            add_context(&mut args, store.data_mut()).map_err(wasmtime::Error::new)?;
+            let facts = add_context(&args, store.data_mut()).map_err(wasmtime::Error::new)?;
             let future = deferred::spawn(
                 &mut store,
                 INTERFACE,
                 "[method]descriptor.append-via-stream",
                 args,
+                facts,
                 append_real as RealConcurrent,
                 ErrorCode::Access,
             )?;
@@ -238,19 +243,20 @@ fn add_read(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![
                         resource_to_val(&descriptor, INTERFACE, DESCRIPTOR),
                         Val::U64(offset),
                     ],
                     invocation,
                 );
-                add_context(&mut args, store.data_mut()).map_err(wasmtime::Error::new)?;
-                let outcome = trampoline::gate(
+                let facts = add_context(&args, store.data_mut()).map_err(wasmtime::Error::new)?;
+                let outcome = trampoline::gate_with_facts(
                     &mut store,
                     INTERFACE,
                     "[method]descriptor.read-via-stream",
                     args,
+                    facts,
                     read_plain_real,
                 )
                 .await;
@@ -297,16 +303,17 @@ fn add_read_directory(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![resource_to_val(&descriptor, INTERFACE, DESCRIPTOR)],
                     invocation,
                 );
-                add_context(&mut args, store.data_mut()).map_err(wasmtime::Error::new)?;
-                let outcome = trampoline::gate(
+                let facts = add_context(&args, store.data_mut()).map_err(wasmtime::Error::new)?;
+                let outcome = trampoline::gate_with_facts(
                     &mut store,
                     INTERFACE,
                     "[method]descriptor.read-directory",
                     args,
+                    facts,
                     read_directory_plain_real,
                 )
                 .await;
@@ -398,7 +405,8 @@ mod tests {
         accessor.with(|mut access| {
             let invocation = access.get().context.invocation_id().unwrap();
             let mut args = scope_values(args, invocation);
-            add_context(&mut args, access.get()).unwrap();
+            let facts = add_context(&args, access.get()).unwrap();
+            crate::wasi::gates::apply_fact_context(&mut args, &facts);
             args
         })
     }
@@ -579,6 +587,7 @@ mod tests {
                         INTERFACE,
                         "[method]descriptor.write-via-stream",
                         write,
+                        wasm_junction_core::EngineFacts::none(),
                         write_at_real,
                         ErrorCode::Access,
                     )?;

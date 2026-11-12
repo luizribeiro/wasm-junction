@@ -1,4 +1,5 @@
-use wasm_junction_core::{CallError, CallErrorKind, Val, Vals};
+use wasm_junction_core::wasi::filesystem::Preopen;
+use wasm_junction_core::{CallError, CallErrorKind, EngineFacts, Val, Vals};
 use wasmtime_wasi::p2::FsResult;
 use wasmtime_wasi::p2::bindings::filesystem::types::{self, ErrorCode};
 
@@ -48,30 +49,28 @@ fn descriptor_guest_path(
 }
 
 pub(super) fn add_context(
-    args: &mut Vals,
+    args: &[Val],
     descriptor_positions: &[usize],
     store: &mut StoreData,
-) -> Result<(), CallError> {
+) -> Result<EngineFacts, CallError> {
     add_context_for(super::INTERFACE, args, descriptor_positions, store)
 }
 
 pub(in crate::wasi::gates) fn add_context_for(
     interface: &str,
-    args: &mut Vals,
+    args: &[Val],
     descriptor_positions: &[usize],
     store: &mut StoreData,
-) -> Result<(), CallError> {
+) -> Result<EngineFacts, CallError> {
     let contexts = descriptor_positions
         .iter()
         .map(|position| {
             args.get(*position)
                 .ok_or_else(|| CallError::trap("missing descriptor argument"))
                 .and_then(|value| descriptor_guest_path(value, interface, store))
-                .map(Val::String)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    args.extend(contexts);
-    Ok(())
+    Ok(EngineFacts::filesystem(Preopen::new(contexts)))
 }
 
 pub(super) fn validate_context(
@@ -110,9 +109,9 @@ pub(in crate::wasi::gates) fn validate_context_for(
 }
 
 pub(super) fn add_directory_stream_context(
-    args: &mut Vals,
+    args: &[Val],
     store: &mut StoreData,
-) -> Result<(), CallError> {
+) -> Result<EngineFacts, CallError> {
     let Some(Val::Resource(resource)) = args.first() else {
         return Err(CallError::refused("expected directory-entry-stream handle"));
     };
@@ -126,8 +125,7 @@ pub(super) fn add_directory_stream_context(
             ))
         })?
         .to_owned();
-    args.push(Val::String(guest_path));
-    Ok(())
+    Ok(EngineFacts::filesystem(Preopen::new(vec![guest_path])))
 }
 
 pub(super) fn validate_directory_stream_context(
@@ -139,10 +137,13 @@ pub(super) fn validate_directory_stream_context(
             "missing directory-entry-stream guest path context",
         ));
     };
-    let mut expected = args[..1].to_vec();
-    add_directory_stream_context(&mut expected, store)?;
-    match expected.last() {
-        Some(Val::String(expected)) if expected == context => Ok(()),
+    let facts = add_directory_stream_context(&args[..1], store)?;
+    match facts
+        .facts()
+        .get::<Preopen>()
+        .and_then(|fact| fact.guest_paths.first())
+    {
+        Some(expected) if expected == context => Ok(()),
         _ => Err(CallError::refused(
             "directory-entry-stream guest path context does not match",
         )),
@@ -181,11 +182,11 @@ macro_rules! gate_fs {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![$($crate::wasi::gates::into_val($arg)),*],
                     invocation,
                 );
-                add_context(&mut args, &[$($position),+], store.data_mut())
+                let facts = add_context(&args, &[$($position),+], store.data_mut())
                     .map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| Box::pin(async move {
                     validate_context(&args, &[$($position),+], store.data_mut())?;
@@ -198,7 +199,9 @@ macro_rules! gate_fs {
                     let result = convert(store.data_mut(), result)?;
                     Ok(vec![$crate::wasi::gates::into_val(result)])
                 });
-                let outcome = trampoline::gate(&mut store, INTERFACE, $name, args, real).await;
+                let outcome = trampoline::gate_with_facts(
+                    &mut store, INTERFACE, $name, args, facts, real,
+                ).await;
                 Ok((finish_result::<$ok>(outcome)?,))
             }),
         )?;
@@ -307,7 +310,7 @@ mod tests {
         let resource = JunctionResource::__borrowed_for_invocation(
             INTERFACE, DESCRIPTOR, descriptor, invocation,
         );
-        let error = add_context(&mut vec![Val::Resource(resource)], &[0], &mut store).unwrap_err();
+        let error = add_context(&[Val::Resource(resource)], &[0], &mut store).unwrap_err();
         assert_eq!(error.kind(), CallErrorKind::Refused);
     }
 }

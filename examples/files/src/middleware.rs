@@ -1,6 +1,6 @@
 //! Trace and preopen policy local to the filesystem example.
 
-use wasm_junction::{Call, CallError, Caller, Middleware, Next, Val, Vals};
+use wasm_junction::{Call, CallError, Caller, Middleware, Next, Vals, wasi};
 
 const FILESYSTEM_TYPES: &str = "wasi:filesystem/types@0.2.12";
 const OPEN_AT: &str = "[method]descriptor.open-at";
@@ -37,8 +37,11 @@ impl Middleware for PreopenPolicy {
         if call.interface() != FILESYSTEM_TYPES || call.function() != OPEN_AT {
             return next.run(call).await;
         }
-        let [Val::String(preopen)] = call.args().appended() else {
+        let Some(preopen) = call.facts().get::<wasi::filesystem::Preopen>() else {
             return Err(CallError::trap("open-at has no preopen context"));
+        };
+        let [preopen] = preopen.guest_paths.as_slice() else {
+            return Err(CallError::trap("open-at has ambiguous preopen context"));
         };
         if preopen == self.denied {
             println!("policy deny preopen {preopen}");

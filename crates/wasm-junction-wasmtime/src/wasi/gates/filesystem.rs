@@ -357,8 +357,8 @@ fn add_directory_entry_stream(linker: &mut Linker<StoreData>) -> wasmtime::Resul
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(vec![into_val(stream)], invocation);
-                add_directory_stream_context(&mut args, store.data_mut())
+                let args = scope_values(vec![into_val(stream)], invocation);
+                let facts = add_directory_stream_context(&args, store.data_mut())
                     .map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| {
                     Box::pin(async move {
@@ -376,11 +376,12 @@ fn add_directory_entry_stream(linker: &mut Linker<StoreData>) -> wasmtime::Resul
                         Ok(vec![into_val(convert(store.data_mut(), result)?)])
                     })
                 };
-                let outcome = trampoline::gate(
+                let outcome = trampoline::gate_with_facts(
                     &mut store,
                     INTERFACE,
                     "[method]directory-entry-stream.read-directory-entry",
                     args,
+                    facts,
                     real,
                 )
                 .await;
@@ -439,11 +440,15 @@ macro_rules! filesystem_drop {
                             Ok(Vec::new())
                         })
                     };
-                    let values = trampoline::gate(
+                    let facts = wasm_junction_core::EngineFacts::filesystem(
+                        wasm_junction_core::wasi::filesystem::Preopen::new(vec![guest_path]),
+                    );
+                    let values = trampoline::gate_with_facts(
                         &mut store,
                         INTERFACE,
                         $drop_name,
-                        vec![Val::Resource(resource), Val::String(guest_path)],
+                        vec![Val::Resource(resource)],
+                        facts,
                         real,
                     )
                     .await;
@@ -489,9 +494,9 @@ fn add_is_same_object(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                     .context
                     .invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args =
-                    scope_values(vec![into_val(descriptor), into_val(other)], invocation);
-                add_context(&mut args, &[0, 1], store.data_mut()).map_err(wasmtime::Error::new)?;
+                let args = scope_values(vec![into_val(descriptor), into_val(other)], invocation);
+                let facts =
+                    add_context(&args, &[0, 1], store.data_mut()).map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| {
                     Box::pin(async move {
                         validate_context(&args, &[0, 1], store.data_mut())?;
@@ -512,11 +517,12 @@ fn add_is_same_object(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         Ok(vec![into_val(same)])
                     })
                 };
-                let outcome = trampoline::gate(
+                let outcome = trampoline::gate_with_facts(
                     &mut store,
                     INTERFACE,
                     "[method]descriptor.is-same-object",
                     args,
+                    facts,
                     real,
                 )
                 .await;

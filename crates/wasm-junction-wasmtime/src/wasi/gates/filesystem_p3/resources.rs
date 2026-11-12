@@ -140,11 +140,15 @@ fn add_drop(linker: &mut Linker<StoreData>) -> wasmtime::Result<()> {
                         Ok(Vec::new())
                     })
                 };
-                let outcome = trampoline::gate_concurrent(
+                let facts = wasm_junction_core::EngineFacts::filesystem(
+                    wasm_junction_core::wasi::filesystem::Preopen::new(vec![guest_path]),
+                );
+                let outcome = trampoline::gate_concurrent_with_facts(
                     accessor,
                     INTERFACE,
                     "[drop]descriptor",
-                    vec![Val::Resource(resource), Val::String(guest_path)],
+                    vec![Val::Resource(resource)],
+                    facts,
                     real,
                 )
                 .await;

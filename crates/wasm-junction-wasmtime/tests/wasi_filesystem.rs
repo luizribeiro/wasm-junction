@@ -64,6 +64,7 @@ struct ObserveFilesystem {
 struct ObservedCall {
     function: String,
     args: Vals,
+    guest_paths: Vec<String>,
     signature: wasm_junction::Signature,
 }
 
@@ -77,11 +78,22 @@ impl Middleware for ObserveFilesystem {
                     | "[method]descriptor.link-at"
                     | "[method]descriptor.read-directory"
                     | "[method]directory-entry-stream.read-directory-entry"
+                    | "[drop]descriptor"
+                    | "[drop]directory-entry-stream"
             )
         {
             self.seen.lock().unwrap().push(ObservedCall {
                 function: call.function().to_owned(),
-                args: call.args().values().cloned().collect(),
+                args: call
+                    .args()
+                    .iter()
+                    .map(|(_, value)| value)
+                    .cloned()
+                    .collect(),
+                guest_paths: call
+                    .facts()
+                    .get::<wasm_junction::wasi::filesystem::Preopen>()
+                    .map_or_else(Vec::new, |fact| fact.guest_paths.clone()),
                 signature: call.signature().clone(),
             });
         }
@@ -370,18 +382,15 @@ fn descriptor_calls_carry_guest_paths_in_descriptor_order() {
             .iter()
             .any(|(name, ty)| { name.as_ref() == "path" && *ty == wasm_junction::ValType::String })
     );
-    assert_eq!(open.args.last(), Some(&Val::from("/data")));
+    assert_eq!(open.guest_paths, ["/data"]);
     assert!(seen.iter().any(|call| {
-        call.function == "[method]descriptor.stat" && call.args.last() == Some(&Val::from("/data"))
+        call.function == "[method]descriptor.stat" && call.guest_paths == ["/data"]
     }));
     let link = seen
         .iter()
         .find(|call| call.function == "[method]descriptor.link-at")
         .unwrap();
-    assert_eq!(
-        link.args[link.args.len() - 2..],
-        [Val::from("/data"), Val::from("/peer")]
-    );
+    assert_eq!(link.guest_paths, ["/data", "/peer"]);
 }
 
 #[test]
@@ -408,24 +417,33 @@ fn derived_descriptors_carry_their_lexical_guest_paths() {
                 call.function == "[method]descriptor.open-at"
                     && call.args.get(2) == Some(&Val::from(path))
             })
-            .and_then(|call| call.args.last())
+            .and_then(|call| call.guest_paths.first())
     };
-    assert_eq!(open_context("private"), Some(&Val::from("/data")));
+    assert_eq!(open_context("private").map(String::as_str), Some("/data"));
     assert_eq!(
-        open_context("passwords.md"),
-        Some(&Val::from("/data/private"))
+        open_context("passwords.md").map(String::as_str),
+        Some("/data/private")
     );
-    assert_eq!(open_context("./nested"), Some(&Val::from("/data/private")));
     assert_eq!(
-        open_context("diary.md"),
-        Some(&Val::from("/data/private/nested"))
+        open_context("./nested").map(String::as_str),
+        Some("/data/private")
+    );
+    assert_eq!(
+        open_context("diary.md").map(String::as_str),
+        Some("/data/private/nested")
     );
     for function in [
         "[method]descriptor.read-directory",
         "[method]directory-entry-stream.read-directory-entry",
     ] {
+        assert!(
+            seen.iter()
+                .any(|call| { call.function == function && call.guest_paths == ["/data/private"] })
+        );
+    }
+    for function in ["[drop]descriptor", "[drop]directory-entry-stream"] {
         assert!(seen.iter().any(|call| {
-            call.function == function && call.args.last() == Some(&Val::from("/data/private"))
+            call.function == function && call.args.len() == 1 && !call.guest_paths.is_empty()
         }));
     }
     for path in [
@@ -434,7 +452,7 @@ fn derived_descriptors_carry_their_lexical_guest_paths() {
         "/data/private/nested/diary.md",
     ] {
         assert!(seen.iter().any(|call| {
-            call.function == "[method]descriptor.stat" && call.args.last() == Some(&Val::from(path))
+            call.function == "[method]descriptor.stat" && call.guest_paths == [path]
         }));
     }
 }
@@ -548,7 +566,7 @@ impl Middleware for RewriteHandle {
         if call.function() != self.target {
             return next.run(call).await;
         }
-        let Some(Val::Resource(current)) = call.args().values().next() else {
+        let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next() else {
             panic!("filesystem handle call did not receive a resource")
         };
         let replacement = match self.replacement {

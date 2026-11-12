@@ -10,6 +10,7 @@ use wasmtime::component::{
 use super::{
     CallErrorKind, RealConcurrent, StoreContextMut, StoreData, Val, Vals, shape, trampoline,
 };
+use wasm_junction_core::EngineFacts;
 
 type Completion<E> = wasmtime::Result<Result<(), E>>;
 
@@ -47,6 +48,7 @@ struct Gate<E> {
     interface: &'static str,
     function: &'static str,
     args: Vals,
+    facts: EngineFacts,
     real: RealConcurrent,
     denied: E,
     completion: oneshot::Sender<Completion<E>>,
@@ -54,11 +56,12 @@ struct Gate<E> {
 
 impl<E: ComponentType + Lift + Send + 'static> AccessorTask<StoreData> for Gate<E> {
     async fn run(self, accessor: &Accessor<StoreData>) -> wasmtime::Result<()> {
-        let outcome = trampoline::gate_concurrent(
+        let outcome = trampoline::gate_concurrent_with_facts(
             accessor,
             self.interface,
             self.function,
             self.args,
+            self.facts,
             self.real,
         )
         .await;
@@ -90,6 +93,7 @@ pub(super) fn spawn<E: ComponentType + Lift + Lower + Send + Sync + 'static>(
     interface: &'static str,
     function: &'static str,
     args: Vals,
+    facts: EngineFacts,
     real: RealConcurrent,
     denied: E,
 ) -> wasmtime::Result<FutureReader<Result<(), E>>> {
@@ -103,6 +107,7 @@ pub(super) fn spawn<E: ComponentType + Lift + Lower + Send + Sync + 'static>(
         interface,
         function,
         args,
+        facts,
         real,
         denied,
         completion,

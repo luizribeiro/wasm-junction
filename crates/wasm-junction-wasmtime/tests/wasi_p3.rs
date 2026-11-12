@@ -23,6 +23,8 @@ use wasm_junction::LifecycleError;
 use wasm_junction::Loaded;
 #[cfg(feature = "wasi-p3")]
 use wasm_junction::wasi::Access;
+#[cfg(feature = "wasi-p3")]
+use wasm_junction::wasi::sockets::{Address, Addresses};
 use wasm_junction::{App, Component};
 #[cfg(feature = "wasi-p3")]
 use wasm_junction::{
@@ -185,28 +187,15 @@ fn sockets_app(middleware: impl Middleware + 'static) -> Loaded {
 }
 
 #[cfg(feature = "wasi-p3")]
-fn socket_port(value: &Val) -> Option<u16> {
-    let Val::Variant {
-        case,
-        value: Some(value),
-    } = value
-    else {
-        return None;
-    };
-    if case != "ipv4" {
-        return None;
-    }
-    let Val::Record(fields) = value.as_ref() else {
-        return None;
-    };
-    fields.iter().find_map(|(name, value)| {
-        (name == "port")
-            .then_some(value)
-            .and_then(|value| match value {
-                Val::U16(port) => Some(*port),
-                _ => None,
-            })
-    })
+fn socket_port(call: &Call) -> Option<u16> {
+    call.facts()
+        .get::<Addresses>()?
+        .values
+        .iter()
+        .find_map(|address| match address {
+            Address::Ip(address) => Some(address.port()),
+            Address::Name(_) => None,
+        })
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -217,7 +206,7 @@ impl Middleware for AnnounceListener {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         let port = (call.interface() == "wasi:sockets/types@0.3.0"
             && call.function() == "[method]tcp-socket.listen")
-            .then(|| call.args().appended().first().and_then(socket_port))
+            .then(|| socket_port(&call))
             .flatten();
         if let Some(port) = port
             && let Some(sender) = self.0.lock().unwrap().take()
@@ -300,7 +289,7 @@ impl Middleware for FilterAccepted {
         let listen = call.interface() == "wasi:sockets/types@0.3.0"
             && call.function() == "[method]tcp-socket.listen";
         if listen
-            && let Some(port) = call.args().appended().first().and_then(socket_port)
+            && let Some(port) = socket_port(&call)
             && let Some(sender) = self.sender.lock().unwrap().take()
         {
             sender.send(port).unwrap();
@@ -437,7 +426,7 @@ impl Middleware for ForeignAccepted {
     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
         let listen = call.interface() == "wasi:sockets/types@0.3.0"
             && call.function() == "[method]tcp-socket.listen";
-        if listen && let Some(port) = call.args().appended().first().and_then(socket_port) {
+        if listen && let Some(port) = socket_port(&call) {
             self.sender.send(port).unwrap();
         }
         let mut values = next.run(call).await?;
@@ -595,9 +584,12 @@ fn dropping_accept_stream_stops_its_pump_and_preserves_the_next_call() {
 }
 
 #[cfg(feature = "wasi-p3")]
+type ObservedSocketCalls = Arc<Mutex<Vec<(String, Vals, Vec<Address>)>>>;
+
+#[cfg(feature = "wasi-p3")]
 struct ObserveUdp {
     sender: Mutex<Option<std::sync::mpsc::Sender<u16>>>,
-    calls: Arc<Mutex<Vec<(String, Vals)>>>,
+    calls: ObservedSocketCalls,
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -612,11 +604,18 @@ impl Middleware for ObserveUdp {
         if observed {
             self.calls.lock().unwrap().push((
                 call.function().to_owned(),
-                call.args().values().cloned().collect(),
+                call.args()
+                    .iter()
+                    .map(|(_, value)| value)
+                    .cloned()
+                    .collect(),
+                call.facts()
+                    .get::<Addresses>()
+                    .map_or_else(Vec::new, |fact| fact.values.clone()),
             ));
         }
         if call.function() == "[method]udp-socket.receive"
-            && let Some(port) = call.args().appended().last().and_then(socket_port)
+            && let Some(port) = socket_port(&call)
             && let Some(sender) = self.sender.lock().unwrap().take()
         {
             sender.send(port).unwrap();
@@ -657,17 +656,17 @@ fn udp_and_lookup_cross_middleware_with_socket_context() {
 
     let calls = calls.lock().unwrap();
     for function in ["[method]udp-socket.receive", "[method]udp-socket.send"] {
-        let (_, args) = calls
+        let (_, _, facts) = calls
             .iter()
-            .find(|(observed, _)| observed == function)
+            .find(|(observed, _, _)| observed == function)
             .unwrap();
         assert!(
-            args.last()
-                .and_then(socket_port)
-                .is_some_and(|port| port > 0)
+            facts
+                .iter()
+                .any(|address| { matches!(address, Address::Ip(address) if address.port() > 0) })
         );
     }
-    assert!(calls.iter().any(|(function, args)| {
+    assert!(calls.iter().any(|(function, args, _)| {
         function == "resolve-addresses" && args.first() == Some(&Val::from("localhost"))
     }));
 }
@@ -697,7 +696,10 @@ fn filesystem_streams_write_append_read_and_list() {
 }
 
 #[cfg(feature = "wasi-p3")]
-struct ObserveFilesystemPaths(Arc<Mutex<Vec<(String, Vals)>>>);
+type ObservedFilesystemCalls = Arc<Mutex<Vec<(String, Vals, Vec<String>)>>>;
+
+#[cfg(feature = "wasi-p3")]
+struct ObserveFilesystemPaths(ObservedFilesystemCalls);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for ObserveFilesystemPaths {
@@ -708,11 +710,19 @@ impl Middleware for ObserveFilesystemPaths {
                 "[method]descriptor.open-at"
                     | "[method]descriptor.stat"
                     | "[method]descriptor.read-directory"
+                    | "[drop]descriptor"
             )
         {
             self.0.lock().unwrap().push((
                 call.function().to_owned(),
-                call.args().values().cloned().collect(),
+                call.args()
+                    .iter()
+                    .map(|(_, value)| value)
+                    .cloned()
+                    .collect(),
+                call.facts()
+                    .get::<wasm_junction::wasi::filesystem::Preopen>()
+                    .map_or_else(Vec::new, |fact| fact.guest_paths.clone()),
             ));
         }
         next.run(call).await
@@ -734,32 +744,37 @@ fn derived_p3_descriptors_carry_their_lexical_guest_paths() {
     let seen = seen.lock().unwrap();
     let open_context = |path: &str| {
         seen.iter()
-            .find(|(function, args)| {
+            .find(|(function, args, _)| {
                 function == "[method]descriptor.open-at" && args.get(2) == Some(&Val::from(path))
             })
-            .and_then(|(_, args)| args.last())
+            .and_then(|(_, _, paths)| paths.first())
     };
-    assert_eq!(open_context("private"), Some(&Val::from("/data")));
+    assert_eq!(open_context("private").map(String::as_str), Some("/data"));
     assert_eq!(
-        open_context("passwords.md"),
-        Some(&Val::from("/data/private"))
+        open_context("passwords.md").map(String::as_str),
+        Some("/data/private")
     );
-    assert_eq!(open_context("./nested"), Some(&Val::from("/data/private")));
     assert_eq!(
-        open_context("diary.md"),
-        Some(&Val::from("/data/private/nested"))
+        open_context("./nested").map(String::as_str),
+        Some("/data/private")
     );
-    assert!(seen.iter().any(|(function, args)| {
-        function == "[method]descriptor.read-directory"
-            && args.last() == Some(&Val::from("/data/private"))
+    assert_eq!(
+        open_context("diary.md").map(String::as_str),
+        Some("/data/private/nested")
+    );
+    assert!(seen.iter().any(|(function, _, paths)| {
+        function == "[method]descriptor.read-directory" && paths == &["/data/private"]
+    }));
+    assert!(seen.iter().any(|(function, args, paths)| {
+        function == "[drop]descriptor" && args.len() == 1 && !paths.is_empty()
     }));
     for path in [
         "/data",
         "/data/private/passwords.md",
         "/data/private/nested/diary.md",
     ] {
-        assert!(seen.iter().any(|(function, args)| {
-            function == "[method]descriptor.stat" && args.last() == Some(&Val::from(path))
+        assert!(seen.iter().any(|(function, _, paths)| {
+            function == "[method]descriptor.stat" && paths == &[path]
         }));
     }
 }
@@ -1284,7 +1299,11 @@ impl Middleware for RefuseExit {
         if call.interface() == "wasi:cli/exit@0.3.0" {
             *self.0.lock().unwrap() = Some((
                 call.function().to_owned(),
-                call.args().values().cloned().collect(),
+                call.args()
+                    .iter()
+                    .map(|(_, value)| value)
+                    .cloned()
+                    .collect(),
             ));
             Err(CallError::refused("Preview 3 exit denied"))
         } else {
@@ -1320,7 +1339,8 @@ impl Middleware for RewriteTerminalInput {
         if call.interface() == "wasi:cli/terminal-input@0.3.0"
             && call.function() == "[drop]terminal-input"
         {
-            let Some(Val::Resource(current)) = call.args().values().next() else {
+            let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
+            else {
                 panic!("terminal drop did not receive a resource");
             };
             let replacement = match self {
