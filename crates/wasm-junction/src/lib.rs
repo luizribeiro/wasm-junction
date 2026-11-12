@@ -98,8 +98,9 @@ pub mod __engine {
     }
 
     pub use wasm_junction_core::{
-        Access, CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget,
-        InvocationContext, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
+        Access, CompiledComponent, Engine, EngineCall, EngineCallParts, EngineEvent, EngineFacts,
+        EngineTargetCall, ImportDispatcher, ImportTarget, InvocationContext,
+        WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
     };
 }
 
@@ -116,10 +117,10 @@ pub use context::CallContext;
 pub use middleware::{Event, Middleware, Next};
 pub use provider::Provided;
 pub use wasm_junction_core::{
-    BoxFuture, CallError, CallErrorKind, ChannelDirection, EngineError, Extensions, FutureHandle,
-    GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId, MaybeSend, OutputStream,
-    OutputStreamWriter, Resource, ResourceOwnership, Signature, StreamError, StreamHandle,
-    TrapCode, TypeError, Val, ValType, Vals, interfaces_compatible,
+    BoxFuture, CallError, CallErrorKind, ChannelDirection, EditableFact, EngineError, Extensions,
+    Facts, FutureHandle, GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId,
+    MaybeSend, OutputStream, OutputStreamWriter, Resource, ResourceOwnership, Signature,
+    StreamError, StreamHandle, TrapCode, TypeError, Val, ValType, Vals, interfaces_compatible,
 };
 /// Generates bindings for every interface in a local WIT package.
 ///

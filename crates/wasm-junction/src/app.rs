@@ -11,6 +11,7 @@ use crate::__engine::{
     CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget, InvocationContext,
     WasiSettings,
 };
+use crate::__engine::{EngineCall, EngineTargetCall};
 use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{ProvidedKind, Provider};
@@ -549,15 +550,8 @@ impl App {
             reason = "engine import targets use Arc on native and remain single-threaded in browsers"
         )
     )]
-    async fn call_engine_import(
-        &self,
-        context: InvocationContext,
-        caller: Arc<str>,
-        interface: Arc<str>,
-        function: Arc<str>,
-        args: Vals,
-        target: Arc<dyn ImportTarget>,
-    ) -> Result<Vals, CallError> {
+    async fn call_engine_import(&self, call: EngineCall) -> Result<Vals, CallError> {
+        let (context, caller, interface, function, args, facts, target) = call.into_parts();
         #[cfg(feature = "wasi")]
         let linked = self.engine_link_provides(&caller, &interface);
         #[cfg(not(feature = "wasi"))]
@@ -573,7 +567,8 @@ impl App {
             .ok_or_else(|| missing_signature(&interface, &function))?;
         let call = call_for_invocation(
             &context,
-            Call::new(Caller::Component(caller), HOST.clone(), signature, args),
+            Call::new(Caller::Component(caller), HOST.clone(), signature, args)
+                .with_engine_facts(facts),
         );
         self.dispatch(
             Arc::new(EngineTarget {
@@ -846,16 +841,8 @@ impl ImportDispatcher for App {
         Box::pin(self.call_import(context, caller, interface, function, args))
     }
 
-    fn call_engine(
-        &self,
-        context: InvocationContext,
-        caller: Arc<str>,
-        interface: Arc<str>,
-        function: Arc<str>,
-        args: Vals,
-        target: Arc<dyn ImportTarget>,
-    ) -> BoxFuture<'_, Result<Vals, CallError>> {
-        Box::pin(self.call_engine_import(context, caller, interface, function, args, target))
+    fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
+        Box::pin(self.call_engine_import(call))
     }
 
     fn drop_resource(
@@ -945,10 +932,17 @@ struct EngineTarget {
 impl CallTarget for EngineTarget {
     fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
         self.received_signature.record(&call);
-        self.target.call(
-            self.context.with_extensions(call.extensions().clone()),
-            call.into_args(),
-        )
+        let context = self.context.with_extensions(call.extensions().clone());
+        let (args, facts) = call.into_engine_parts();
+        let Some(facts) = facts else {
+            return Box::pin(async {
+                Err(CallError::refused(
+                    "engine call was rebuilt without its host facts",
+                ))
+            });
+        };
+        self.target
+            .call(EngineTargetCall::new(context, args, facts))
     }
 
     fn received_signature(&self) -> Option<Arc<Signature>> {
@@ -2345,11 +2339,8 @@ mod tests {
 
     #[cfg(feature = "wasi")]
     impl ImportTarget for EchoTarget {
-        fn call(
-            &self,
-            _context: InvocationContext,
-            args: Vals,
-        ) -> BoxFuture<'static, Result<Vals, CallError>> {
+        fn call(&self, call: EngineTargetCall) -> BoxFuture<'static, Result<Vals, CallError>> {
+            let (_context, args, _facts) = call.into_parts();
             Box::pin(async move { Ok(args) })
         }
     }
@@ -2660,14 +2651,15 @@ mod tests {
                 },
             },
         );
-        let values = ready(app.call_engine(
+        let values = ready(app.call_engine(EngineCall::new(
             InvocationContext::default(),
             Arc::from("guest"),
             Arc::from(INTERFACE),
             Arc::from("read"),
             vec!["original".into()],
+            crate::__engine::EngineFacts::none(),
             Arc::new(EchoTarget),
-        ))
+        )))
         .unwrap();
 
         assert_eq!(values, [crate::Val::from("rewritten")]);

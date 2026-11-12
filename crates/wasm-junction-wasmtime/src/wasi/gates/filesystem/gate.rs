@@ -224,8 +224,8 @@ mod tests {
     use std::sync::Arc;
 
     use wasm_junction_core::{
-        BoxFuture, CallError, CallErrorKind, ImportDispatcher, ImportTarget, InvocationContext,
-        InvocationId, Resource as JunctionResource, Val, Vals,
+        BoxFuture, CallError, CallErrorKind, ImportDispatcher, InvocationContext, InvocationId,
+        Resource as JunctionResource, Val, Vals,
     };
     use wasmtime_wasi::p2::bindings::filesystem::preopens;
     use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
@@ -252,12 +252,7 @@ mod tests {
 
         fn call_engine(
             &self,
-            _context: InvocationContext,
-            _caller: Arc<str>,
-            _interface: Arc<str>,
-            _function: Arc<str>,
-            _args: Vals,
-            _target: Arc<dyn ImportTarget>,
+            _call: wasm_junction_core::EngineCall,
         ) -> BoxFuture<'_, Result<Vals, CallError>> {
             Box::pin(async { Err(CallError::trap("unexpected engine call")) })
         }

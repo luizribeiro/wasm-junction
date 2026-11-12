@@ -16,6 +16,16 @@ use crate::Provided;
 
 pub use crate::__engine::Access;
 
+/// Typed filesystem facts available to middleware.
+pub mod filesystem {
+    pub use wasm_junction_core::wasi::filesystem::Preopen;
+}
+
+/// Typed socket facts available to middleware.
+pub mod sockets {
+    pub use wasm_junction_core::wasi::sockets::{Address, Addresses};
+}
+
 /// A configurable link to the selected engine's WASI implementation.
 ///
 /// Build one with [`provider`], then pass it directly to [`crate::Load::link`],
@@ -116,21 +126,14 @@ impl From<WasiProvider> for Provided {
 /// The component receives only the capabilities configured on this link, and every WASI call
 /// passes through application middleware.
 ///
-/// Preview 2 and Preview 3 filesystem descriptor methods expose their declared WIT arguments
-/// first, followed by the guest path of each descriptor argument in the same order, with the
-/// receiver first. Descriptor drops likewise place their handle's guest path after the owned
-/// handle. A Preview 2 directory-entry-stream read places its directory's guest path after the
-/// borrowed stream handle. Paths for handles opened beneath a preopen are lexical: `.` and `..`
-/// are collapsed, but symlinks are not resolved. Middleware should combine this context with
-/// relative path arguments when making policy decisions.
+/// Middleware reads host-resolved context through [`crate::Call::facts`]. Filesystem descriptor
+/// calls carry [`filesystem::Preopen`], whose guest paths follow descriptor-argument order with a
+/// method receiver first. Paths opened beneath a preopen are lexical: `.` and `..` are collapsed,
+/// but symlinks are not resolved. Socket-derived handles carry [`sockets::Addresses`] in
+/// handle-argument order, including the lookup name for name-resolution streams. CLI calls carry
+/// no additional facts. A call's arguments always contain exactly its declared WIT parameters.
 ///
-/// Socket calls expose declared WIT arguments first. Addresses on connect, bind, UDP stream, and
-/// datagram send calls therefore keep their declared position, as does the name on
-/// `resolve-addresses`. Handle-only calls append one policy value per socket-derived handle in
-/// handle-argument order: an `ip-socket-address` value for TCP sockets, byte streams, UDP sockets,
-/// and datagram streams, or the queried string for resolve streams. A connected handle uses its
-/// peer address; an unconnected UDP handle uses its local address. Resource drops use the owned
-/// handle followed by the same policy value.
+/// The jco browser engine does not currently implement these WASI links.
 ///
 /// ```
 /// use wasm_junction::{App, Component, LifecycleError, wasi};
@@ -177,6 +180,8 @@ pub mod http {
     use crate::__engine::WASI_HTTP_PROVIDER_NAME;
     use crate::Provided;
 
+    pub use wasm_junction_core::wasi::http::{Method, OutgoingRequest, Scheme};
+
     /// Returns a link to the selected engine's WASI outgoing HTTP implementation.
     ///
     /// Linking this provider is the component's outgoing HTTP grant. Use it together with
@@ -189,11 +194,11 @@ pub mod http {
     /// Raw TCP, UDP, and name lookup are a separate capability, enabled with
     /// [`super::WasiProvider::sockets`], and are off by default.
     ///
-    /// Middleware sees the declared arguments first: the request and optional request-options for
-    /// Preview 2 `outgoing-handler.handle`, or the request for Preview 3 `client.send`. The
-    /// temporary appended context then contains method, optional scheme, optional authority,
-    /// optional path-with-query, and a list of `(name, bytes)` headers. Changes to declared
-    /// arguments are applied before network I/O.
+    /// The declared arguments are the request and optional request-options for Preview 2
+    /// `outgoing-handler.handle`, or the request for Preview 3 `client.send`. Middleware reads the
+    /// method, optional scheme, optional authority, optional path-with-query, and raw headers from
+    /// [`OutgoingRequest`]. It may edit that fact; the engine validates and applies the edited
+    /// request before network I/O.
     ///
     /// ```
     /// use wasm_junction::{App, Component, LifecycleError, Loaded, wasi};

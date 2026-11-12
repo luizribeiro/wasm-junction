@@ -246,7 +246,7 @@ mod tests {
     impl CallTarget for Target {
         fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
             self.0.lock().unwrap().push("target");
-            Box::pin(async move { Ok(call.into_args()) })
+            Box::pin(async move { Ok(call.into_engine_parts().0) })
         }
     }
 

@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::{error::Error, fmt};
 
 use crate::{
-    BoxFuture, CallError, HostBound, InvocationContext, InvocationId, Resource, Signature, Vals,
+    BoxFuture, CallError, EngineFacts, HostBound, InvocationContext, InvocationId, Resource,
+    Signature, Vals,
 };
 
 /// Name shared by applications and engines for the built-in WASI provider.
@@ -210,14 +211,114 @@ pub enum EngineEvent {
     },
 }
 
+/// One engine-provided import entering the application middleware chain.
+#[doc(hidden)]
+pub struct EngineCall {
+    context: InvocationContext,
+    caller: Arc<str>,
+    interface: Arc<str>,
+    function: Arc<str>,
+    args: Vals,
+    facts: EngineFacts,
+    target: Arc<dyn ImportTarget>,
+}
+
+/// The routing, values, facts, and target carried by an [`EngineCall`].
+#[doc(hidden)]
+pub type EngineCallParts = (
+    InvocationContext,
+    Arc<str>,
+    Arc<str>,
+    Arc<str>,
+    Vals,
+    EngineFacts,
+    Arc<dyn ImportTarget>,
+);
+
+impl std::fmt::Debug for EngineCall {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EngineCall")
+            .field("context", &self.context)
+            .field("caller", &self.caller)
+            .field("interface", &self.interface)
+            .field("function", &self.function)
+            .field("args", &self.args)
+            .field("facts", &self.facts)
+            .field("target", &"<import target>")
+            .finish()
+    }
+}
+
+impl EngineCall {
+    /// Groups the routing, values, facts, and target for one engine import.
+    #[must_use]
+    pub fn new(
+        context: InvocationContext,
+        caller: Arc<str>,
+        interface: Arc<str>,
+        function: Arc<str>,
+        args: Vals,
+        facts: EngineFacts,
+        target: Arc<dyn ImportTarget>,
+    ) -> Self {
+        Self {
+            context,
+            caller,
+            interface,
+            function,
+            args,
+            facts,
+            target,
+        }
+    }
+
+    /// Separates this call for application dispatch.
+    #[must_use]
+    pub fn into_parts(self) -> EngineCallParts {
+        (
+            self.context,
+            self.caller,
+            self.interface,
+            self.function,
+            self.args,
+            self.facts,
+            self.target,
+        )
+    }
+}
+
+/// The final values and fact envelope returned to an engine import target.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct EngineTargetCall {
+    context: InvocationContext,
+    args: Vals,
+    facts: EngineFacts,
+}
+
+impl EngineTargetCall {
+    /// Creates the target call after middleware has run.
+    #[must_use]
+    pub const fn new(context: InvocationContext, args: Vals, facts: EngineFacts) -> Self {
+        Self {
+            context,
+            args,
+            facts,
+        }
+    }
+
+    /// Separates the final target values and facts.
+    #[must_use]
+    pub fn into_parts(self) -> (InvocationContext, Vals, EngineFacts) {
+        (self.context, self.args, self.facts)
+    }
+}
+
 /// The engine-provided implementation at the end of an imported call's middleware chain.
 pub trait ImportTarget: HostBound {
-    /// Invokes the implementation with middleware's final arguments.
-    fn call(
-        &self,
-        context: InvocationContext,
-        args: Vals,
-    ) -> BoxFuture<'static, Result<Vals, CallError>>;
+    /// Invokes the implementation with middleware's final arguments and host facts.
+    fn call(&self, call: EngineTargetCall) -> BoxFuture<'static, Result<Vals, CallError>>;
 }
 
 /// A compiled component whose exports can be invoked by an application dispatcher.
@@ -266,15 +367,7 @@ pub trait ImportDispatcher: HostBound {
     ) -> BoxFuture<'_, Result<Vals, CallError>>;
 
     /// Invokes an engine-provided import through the application middleware chain.
-    fn call_engine(
-        &self,
-        context: InvocationContext,
-        caller: Arc<str>,
-        interface: Arc<str>,
-        function: Arc<str>,
-        args: Vals,
-        target: Arc<dyn ImportTarget>,
-    ) -> BoxFuture<'_, Result<Vals, CallError>>;
+    fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>>;
 
     /// Drops a host resource owned by `caller` without passing through call middleware.
     fn drop_resource(

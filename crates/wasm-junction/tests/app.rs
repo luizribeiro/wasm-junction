@@ -13,7 +13,8 @@ use support::{
     hosted_bindings, journal_bindings,
 };
 use wasm_junction::__engine::{
-    CompiledComponent, Engine, ImportDispatcher, ImportTarget, InvocationContext,
+    CompiledComponent, Engine, EngineCall, EngineFacts, EngineTargetCall, ImportDispatcher,
+    ImportTarget, InvocationContext,
 };
 use wasm_junction::__private::provided;
 use wasm_junction::{
@@ -211,14 +212,15 @@ impl CompiledComponent for ImportsWithoutDeclaring {
     ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
         Box::pin(async move {
             imports
-                .call_engine(
+                .call_engine(EngineCall::new(
                     context,
                     component,
                     Arc::from("system:settings/config@1.0.0"),
                     Arc::from("read"),
                     Vec::new(),
+                    EngineFacts::none(),
                     Arc::new(UnusedEngineTarget),
-                )
+                ))
                 .await
         })
     }
@@ -229,8 +231,7 @@ struct UnusedEngineTarget;
 impl ImportTarget for UnusedEngineTarget {
     fn call(
         &self,
-        _context: InvocationContext,
-        _args: Vals,
+        _call: EngineTargetCall,
     ) -> wasm_junction::BoxFuture<'static, Result<Vals, CallError>> {
         Box::pin(async { Ok(Vec::new()) })
     }

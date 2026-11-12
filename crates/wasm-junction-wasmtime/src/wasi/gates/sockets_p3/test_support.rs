@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use wasm_junction_core::{
-    BoxFuture, ImportDispatcher, ImportTarget, InvocationContext, InvocationId,
+    BoxFuture, EngineCall, EngineTargetCall, ImportDispatcher, InvocationContext, InvocationId,
     Resource as JunctionResource, Vals, WasiSettings,
 };
 use wasmtime::{Config, Engine, Store};
@@ -24,16 +24,9 @@ impl ImportDispatcher for Pass {
         Box::pin(async { Err(CallError::trap("unexpected imported call")) })
     }
 
-    fn call_engine(
-        &self,
-        context: InvocationContext,
-        _caller: Arc<str>,
-        _interface: Arc<str>,
-        _function: Arc<str>,
-        args: Vals,
-        target: Arc<dyn ImportTarget>,
-    ) -> BoxFuture<'_, Result<Vals, CallError>> {
-        target.call(context, args)
+    fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
+        let (context, _caller, _interface, _function, args, facts, target) = call.into_parts();
+        target.call(EngineTargetCall::new(context, args, facts))
     }
 
     fn drop_resource(

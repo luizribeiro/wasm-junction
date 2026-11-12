@@ -117,6 +117,51 @@ fn observed_app(
     (component, runtime)
 }
 
+struct RebuildFilesystemCall;
+
+impl Middleware for RebuildFilesystemCall {
+    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        if call.interface() != "wasi:filesystem/types@0.2.12" {
+            return next.run(call).await;
+        }
+        let rebuilt = Call::new(
+            call.caller().clone(),
+            call.callee().to_owned(),
+            Arc::new(call.signature().clone()),
+            call.args().iter().map(|(_, value)| value.clone()).collect(),
+        );
+        next.run(rebuilt).await
+    }
+}
+
+#[test]
+fn rebuilding_a_wasi_call_without_engine_facts_is_refused() {
+    let directory = TestDirectory::new("filesystem-rebuilt-call");
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .middleware(RebuildFilesystemCall)
+        .build()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let component = runtime
+        .block_on(
+            app.load("files", Component::from_bytes(COMPONENT).unwrap())
+                .link(wasi::provider().preopen(&directory.0, "/data", Access::ReadOnly))
+                .into_future(),
+        )
+        .unwrap();
+
+    let error = runtime
+        .block_on(component.call(EXPORT, "stat-preopen", Vec::new()))
+        .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Refused);
+    assert!(error.to_string().contains("rebuilt without its host facts"));
+}
+
 #[test]
 fn preopens_default_empty_and_live_configuration_is_readable() {
     let directory = TestDirectory::new("filesystem-live");

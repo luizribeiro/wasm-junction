@@ -2,7 +2,11 @@ use std::error::Error;
 use std::fmt::{self, Display};
 use std::sync::Arc;
 
-use crate::{CallError, Extensions, InvocationId, Signature, TypeError, Val, ValType, Vals};
+use crate::{
+    CallError, EditableFact, Extensions, Facts, InvocationId, Signature, TypeError, Val, ValType,
+    Vals,
+};
+use wasm_junction_core::EngineFacts;
 
 /// The origin of an invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,8 +211,9 @@ impl Display for Caller {
 ///
 /// Middleware uses the routing accessors to identify a call and [`Call::view`] when it knows the
 /// generated binding for a function. Unknown middleware can inspect or replace [`Call::args`].
-/// Cloning a call shares its [`Extensions`] until either copy mutates them, then copies their
-/// stored values so the calls remain independent.
+/// Host-resolved context is available separately through [`Call::facts`]. Cloning a call shares
+/// its [`Extensions`] and facts until either copy mutates them, then copies their stored values so
+/// the calls remain independent.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Call {
@@ -217,15 +222,17 @@ pub struct Call {
     callee: Arc<str>,
     signature: Arc<Signature>,
     args: Vals,
+    engine_facts: Option<EngineFacts>,
     extensions: Extensions,
 }
 
 impl Call {
     /// Creates a call for dispatch or direct provider testing.
     ///
-    /// This low-level constructor accepts values without validation because engines may append
-    /// policy context after the declared arguments. Named access, rerouting, and typed views check
-    /// the declared prefix against `signature` before using or replacing it.
+    /// This low-level constructor accepts values without validation and creates no engine fact
+    /// envelope. Named access, rerouting, and typed views check values against `signature` before
+    /// using or replacing them. Passing a rebuilt call to an engine target is refused because its
+    /// original host facts cannot be recovered safely.
     #[must_use]
     #[expect(
         clippy::similar_names,
@@ -243,8 +250,14 @@ impl Call {
             callee: callee.into(),
             signature,
             args,
+            engine_facts: None,
             extensions: Extensions::default(),
         }
+    }
+
+    pub(crate) fn with_engine_facts(mut self, facts: EngineFacts) -> Self {
+        self.engine_facts = Some(facts);
+        self
     }
 
     /// Returns this function's shared WIT signature.
@@ -278,14 +291,6 @@ impl Call {
     }
 
     /// Returns read-only named access to this call's arguments.
-    #[cfg_attr(
-        feature = "wasi",
-        doc = "\nWASI filesystem and socket calls append policy context as described by [`wasi::provider`](crate::wasi::provider)."
-    )]
-    #[cfg_attr(
-        feature = "wasi-http",
-        doc = "\nFor outgoing HTTP policy context, see [`wasi::http::provider`](crate::wasi::http::provider)."
-    )]
     #[must_use]
     pub fn args(&self) -> Args<'_> {
         Args {
@@ -300,6 +305,59 @@ impl Call {
             signature: &self.signature,
             values: &mut self.args,
         }
+    }
+
+    /// Returns the host-resolved facts for this call.
+    ///
+    /// Use [`Facts::get`] to inspect a typed fact and [`Facts::contains`] when only its presence
+    /// matters. Facts are populated by the engine and cannot be constructed, inserted, removed, or
+    /// replaced by middleware.
+    ///
+    /// ```compile_fail
+    /// use wasm_junction::{Call, Facts};
+    ///
+    /// fn replace(call: &mut Call) {
+    ///     *call.facts_mut() = Facts::default();
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use wasm_junction::{Call, Facts};
+    ///
+    /// fn take(call: &mut Call) {
+    ///     let _ = std::mem::take(call.facts_mut());
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use wasm_junction::{Call, __engine::EngineFacts};
+    ///
+    /// fn attach(call: Call) {
+    ///     let _ = call.with_engine_facts(EngineFacts::none());
+    /// }
+    /// ```
+    #[must_use]
+    pub fn facts(&self) -> &Facts {
+        match &self.engine_facts {
+            Some(facts) => facts.facts(),
+            None => Facts::empty(),
+        }
+    }
+
+    /// Returns the editable host fact of type `T`, if this call permits editing it.
+    ///
+    /// Only outgoing HTTP send calls expose an editable fact. Facts on derived HTTP handles and
+    /// all non-HTTP facts remain read-only.
+    ///
+    /// ```compile_fail
+    /// use wasm_junction::{Call, wasi::filesystem::Preopen};
+    ///
+    /// fn edit(call: &mut Call) {
+    ///     let _ = call.fact_mut::<Preopen>();
+    /// }
+    /// ```
+    pub fn fact_mut<T: EditableFact>(&mut self) -> Option<&mut T> {
+        self.engine_facts.as_mut()?.fact_mut()
     }
 
     /// Reroutes this call to the function described by `signature`.
@@ -337,8 +395,8 @@ impl Call {
         )
     }
 
-    pub(crate) fn into_args(self) -> Vals {
-        self.args
+    pub(crate) fn into_engine_parts(self) -> (Vals, Option<EngineFacts>) {
+        (self.args, self.engine_facts)
     }
 
     /// Returns the invocation this call is made from or creates.
@@ -472,4 +530,97 @@ pub trait TypedCall: Sized {
     ///
     /// Returns [`TypeError`] when the results have the wrong arity or structure.
     fn decode_output(values: &[Val]) -> Result<Self::Output, TypeError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Call, Caller, TypedCall};
+    use crate::{Signature, TypeError, Val, ValType, Vals};
+    use wasm_junction_core::EngineFacts;
+    use wasm_junction_core::wasi::http::{Method, OutgoingRequest};
+
+    struct TextView(String);
+
+    impl TypedCall for TextView {
+        type Output = ();
+
+        const INTERFACE: &'static str = "test:calls/view@1.0.0";
+        const FUNCTION: &'static str = "set";
+
+        fn from_vals(values: &[Val]) -> Result<Self, TypeError> {
+            let [Val::String(value)] = values else {
+                return Err(TypeError::new("expected one string"));
+            };
+            Ok(Self(value.clone()))
+        }
+
+        fn into_vals(self) -> Vals {
+            vec![Val::from(self.0)]
+        }
+
+        fn output((): Self::Output) -> Vals {
+            Vec::new()
+        }
+
+        fn decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
+            values
+                .is_empty()
+                .then_some(())
+                .ok_or_else(|| TypeError::new("expected no results"))
+        }
+    }
+
+    fn request() -> OutgoingRequest {
+        OutgoingRequest::new(
+            Method::Post,
+            None,
+            Some("example.test".to_owned()),
+            Some("/notes".to_owned()),
+            Vec::new(),
+        )
+    }
+
+    fn signature(function: &str) -> Arc<Signature> {
+        Arc::new(Signature::new(
+            TextView::INTERFACE,
+            function,
+            false,
+            [(Arc::from("value"), ValType::String)],
+            None,
+        ))
+    }
+
+    #[test]
+    fn facts_survive_clone_reroute_and_typed_view_updates() {
+        let expected = request();
+        let mut call = Call::new(
+            Caller::Host,
+            "service",
+            signature(TextView::FUNCTION),
+            vec![Val::from("before")],
+        )
+        .with_engine_facts(EngineFacts::outgoing_request(expected.clone()));
+
+        let clone = call.clone();
+        call.set_view(TextView("after".to_owned())).unwrap();
+        call.reroute(signature("other")).unwrap();
+
+        assert_eq!(clone.facts().get::<OutgoingRequest>(), Some(&expected));
+        assert_eq!(call.facts().get::<OutgoingRequest>(), Some(&expected));
+    }
+
+    #[test]
+    fn derived_http_facts_are_read_only() {
+        let mut call = Call::new(
+            Caller::Host,
+            "service",
+            signature(TextView::FUNCTION),
+            vec![Val::from("value")],
+        )
+        .with_engine_facts(EngineFacts::http_context(request(), 1));
+
+        assert!(call.fact_mut::<OutgoingRequest>().is_none());
+    }
 }

@@ -6,8 +6,8 @@ use std::task::{Context, Poll};
 
 use tokio::sync::oneshot;
 use wasm_junction_core::{
-    BoxFuture, CallError, ImportDispatcher, ImportTarget, InvocationContext, InvocationId,
-    Resource as JunctionResource, Vals,
+    BoxFuture, CallError, EngineCall, EngineTargetCall, ImportDispatcher, InvocationContext,
+    InvocationId, Resource as JunctionResource, Vals,
 };
 use wasmtime::component::{FutureConsumer, Source};
 use wasmtime::{AsContextMut, Config, Engine, Store, StoreContextMut};
@@ -72,19 +72,12 @@ impl ImportDispatcher for TestDispatcher {
         Box::pin(async { Err(CallError::trap("unexpected imported call")) })
     }
 
-    fn call_engine(
-        &self,
-        context: InvocationContext,
-        _caller: Arc<str>,
-        _interface: Arc<str>,
-        function: Arc<str>,
-        args: Vals,
-        target: Arc<dyn ImportTarget>,
-    ) -> BoxFuture<'_, Result<Vals, CallError>> {
+    fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
+        let (context, _caller, _interface, function, args, facts, target) = call.into_parts();
         if self.refused == Some(function.as_ref()) {
             Box::pin(async { Err(CallError::refused("denied by test middleware")) })
         } else {
-            target.call(context, args)
+            target.call(EngineTargetCall::new(context, args, facts))
         }
     }
 

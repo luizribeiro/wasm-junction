@@ -1,7 +1,10 @@
 use std::any::TypeId;
 
+use wasm_junction_core::wasi::filesystem::Preopen;
+use wasm_junction_core::wasi::http::{Method as FactMethod, OutgoingRequest, Scheme as FactScheme};
+use wasm_junction_core::wasi::sockets::{Address as FactAddress, Addresses};
 use wasm_junction_core::{
-    CallError, CallErrorKind, ChannelDirection, EngineEvent, InvocationId,
+    CallError, CallErrorKind, ChannelDirection, EngineEvent, EngineFacts, InvocationId,
     Resource as JunctionResource, ResourceOwnership, Val, Vals, validate_resource_for_invocation,
 };
 #[cfg(feature = "wasi-p3")]
@@ -189,6 +192,208 @@ pub(super) fn add_handle_contexts(values: &mut Vals, store: &StoreData) {
         })
         .collect::<Vec<_>>();
     values.extend(contexts);
+}
+
+pub(super) fn handle_facts(values: &[Val], store: &StoreData) -> Result<EngineFacts, CallError> {
+    let contexts = values
+        .iter()
+        .filter_map(|value| match value {
+            Val::Resource(resource) => store.wasi_handle_context(resource.id()).cloned(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    facts_from_contexts(contexts)
+}
+
+fn facts_from_contexts(contexts: Vals) -> Result<EngineFacts, CallError> {
+    let Some(first) = contexts.first() else {
+        return Ok(EngineFacts::none());
+    };
+    if matches!(first, Val::Tuple(_)) {
+        return request_facts(first.clone(), contexts.len());
+    }
+    let values = contexts
+        .into_iter()
+        .map(|context| match context {
+            Val::String(name) => Ok(FactAddress::Name(name)),
+            value => sockets::values::decode_socket_address(value).map(FactAddress::Ip),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(EngineFacts::sockets(Addresses::new(values)))
+}
+
+fn request_facts(value: Val, context_copies: usize) -> Result<EngineFacts, CallError> {
+    let Val::Tuple(fields) = value else {
+        return Err(shape("outgoing HTTP fact"));
+    };
+    let [method, scheme, authority, path_with_query, headers] =
+        <[Val; 5]>::try_from(fields).map_err(|_| shape("outgoing HTTP fact"))?;
+    Ok(EngineFacts::http_context(
+        OutgoingRequest::new(
+            fact_method(method)?,
+            fact_scheme(scheme)?,
+            fact_optional_string(authority)?,
+            fact_optional_string(path_with_query)?,
+            fact_headers(headers)?,
+        ),
+        context_copies,
+    ))
+}
+
+fn fact_method(value: Val) -> Result<FactMethod, CallError> {
+    let Val::Variant { case, value } = value else {
+        return Err(shape("HTTP method fact"));
+    };
+    if let Some(value) = value {
+        let Val::String(value) = *value else {
+            return Err(shape("HTTP method fact"));
+        };
+        return Ok(FactMethod::Other(value));
+    }
+    Ok(match case.as_str() {
+        "get" => FactMethod::Get,
+        "head" => FactMethod::Head,
+        "post" => FactMethod::Post,
+        "put" => FactMethod::Put,
+        "delete" => FactMethod::Delete,
+        "connect" => FactMethod::Connect,
+        "options" => FactMethod::Options,
+        "trace" => FactMethod::Trace,
+        "patch" => FactMethod::Patch,
+        _ => return Err(shape("HTTP method fact")),
+    })
+}
+
+fn fact_scheme(value: Val) -> Result<Option<FactScheme>, CallError> {
+    let Val::Option(value) = value else {
+        return Err(shape("HTTP scheme fact"));
+    };
+    value.map_or(Ok(None), |value| {
+        let Val::Variant { case, value } = *value else {
+            return Err(shape("HTTP scheme fact"));
+        };
+        if let Some(value) = value {
+            let Val::String(value) = *value else {
+                return Err(shape("HTTP scheme fact"));
+            };
+            return Ok(Some(FactScheme::Other(value)));
+        }
+        match case.as_str() {
+            "HTTP" => Ok(Some(FactScheme::Http)),
+            "HTTPS" => Ok(Some(FactScheme::Https)),
+            _ => Err(shape("HTTP scheme fact")),
+        }
+    })
+}
+
+fn fact_optional_string(value: Val) -> Result<Option<String>, CallError> {
+    let Val::Option(value) = value else {
+        return Err(shape("optional string fact"));
+    };
+    value.map_or(Ok(None), |value| match *value {
+        Val::String(value) => Ok(Some(value)),
+        _ => Err(shape("optional string fact")),
+    })
+}
+
+fn fact_headers(value: Val) -> Result<Vec<(String, Vec<u8>)>, CallError> {
+    let Val::List(headers) = value else {
+        return Err(shape("HTTP headers fact"));
+    };
+    headers
+        .into_iter()
+        .map(|header| {
+            let Val::Tuple(fields) = header else {
+                return Err(shape("HTTP header fact"));
+            };
+            let [Val::String(name), Val::Bytes(value)] =
+                <[Val; 2]>::try_from(fields).map_err(|_| shape("HTTP header fact"))?
+            else {
+                return Err(shape("HTTP header fact"));
+            };
+            Ok((name, value))
+        })
+        .collect()
+}
+
+pub(super) fn apply_fact_context(values: &mut Vals, engine_facts: &EngineFacts) {
+    let facts = engine_facts.facts();
+    if let Some(preopen) = facts.get::<Preopen>() {
+        values.extend(preopen.guest_paths.iter().cloned().map(Val::String));
+        return;
+    }
+    if let Some(addresses) = facts.get::<Addresses>() {
+        values.extend(
+            addresses
+                .values
+                .iter()
+                .cloned()
+                .map(|address| match address {
+                    FactAddress::Ip(address) => sockets::values::encode_socket_address(address),
+                    FactAddress::Name(name) => Val::String(name),
+                }),
+        );
+        return;
+    }
+    if let Some(request) = facts.get::<OutgoingRequest>() {
+        let context = request_fact_values(request);
+        let copies = engine_facts.context_copies();
+        if copies == 0 {
+            values.extend(context);
+        } else {
+            values.extend((0..copies).map(|_| Val::Tuple(context.clone())));
+        }
+    }
+}
+
+fn request_fact_values(request: &OutgoingRequest) -> Vals {
+    let method = match &request.method {
+        FactMethod::Get => ("get", None),
+        FactMethod::Head => ("head", None),
+        FactMethod::Post => ("post", None),
+        FactMethod::Put => ("put", None),
+        FactMethod::Delete => ("delete", None),
+        FactMethod::Connect => ("connect", None),
+        FactMethod::Options => ("options", None),
+        FactMethod::Trace => ("trace", None),
+        FactMethod::Patch => ("patch", None),
+        FactMethod::Other(value) => ("other", Some(Box::new(Val::String(value.clone())))),
+    };
+    let scheme = request.scheme.as_ref().map(|scheme| {
+        let (case, value) = match scheme {
+            FactScheme::Http => ("HTTP", None),
+            FactScheme::Https => ("HTTPS", None),
+            FactScheme::Other(value) => ("other", Some(Box::new(Val::String(value.clone())))),
+        };
+        Box::new(Val::Variant {
+            case: case.to_owned(),
+            value,
+        })
+    });
+    vec![
+        Val::Variant {
+            case: method.0.to_owned(),
+            value: method.1,
+        },
+        Val::Option(scheme),
+        Val::Option(request.authority.clone().map(Val::String).map(Box::new)),
+        Val::Option(
+            request
+                .path_with_query
+                .clone()
+                .map(Val::String)
+                .map(Box::new),
+        ),
+        Val::List(
+            request
+                .headers
+                .iter()
+                .map(|(name, value)| {
+                    Val::Tuple(vec![Val::String(name.clone()), Val::Bytes(value.clone())])
+                })
+                .collect(),
+        ),
+    ]
 }
 
 pub(super) fn validate_handle_contexts(values: &[Val], store: &StoreData) -> Result<(), CallError> {
@@ -1210,11 +1415,12 @@ macro_rules! gate {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![$($crate::wasi::gates::into_val($arg)),*],
                     invocation,
                 );
-                $crate::wasi::gates::add_handle_contexts(&mut args, store.data());
+                let facts = $crate::wasi::gates::handle_facts(&args, store.data())
+                    .map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
@@ -1228,7 +1434,9 @@ macro_rules! gate {
                         .ok_or_else(|| CallError::trap("WASI call has no invocation id"))?;
                     Ok(scope_values(gate!(@values value, $shape), invocation))
                 });
-                let outcome = trampoline::gate(&mut store, $iface, $name, args, real).await;
+                let outcome = trampoline::gate_with_facts(
+                    &mut store, $iface, $name, args, facts, real,
+                ).await;
                 gate!(@return outcome, $ok, $shape)
             }),
         )?;
@@ -1240,11 +1448,12 @@ macro_rules! gate {
             |mut store, ($($arg,)*): ($($ty,)*)| Box::new(async move {
                 let invocation = store.data().context.invocation_id()
                     .ok_or_else(|| wasmtime::Error::msg("WASI call has no invocation id"))?;
-                let mut args = scope_values(
+                let args = scope_values(
                     vec![$($crate::wasi::gates::into_val($arg)),*],
                     invocation,
                 );
-                add_handle_contexts(&mut args, store.data());
+                let facts = $crate::wasi::gates::handle_facts(&args, store.data())
+                    .map_err(wasmtime::Error::new)?;
                 let real: Real = |mut store, args| Box::pin(async move {
                     $validate(&args, store.data_mut())?;
                     #[allow(unused_mut, unused_variables)]
@@ -1261,7 +1470,9 @@ macro_rules! gate {
                         invocation,
                     ))
                 });
-                let outcome = trampoline::gate(&mut store, $iface, $name, args, real).await;
+                let outcome = trampoline::gate_with_facts(
+                    &mut store, $iface, $name, args, facts, real,
+                ).await;
                 Ok((finish_stream::<$ok>(store.data_mut(), outcome)?,))
             }),
         )?;
@@ -1301,13 +1512,15 @@ macro_rules! gate_drop {
                         .map_err(|error| CallError::trap(error.to_string()))?;
                     Ok(Vec::new())
                 });
-                let mut args = vec![Val::Resource(resource)];
-                add_handle_contexts(&mut args, store.data());
-                let values = trampoline::gate(
+                let args = vec![Val::Resource(resource)];
+                let facts = $crate::wasi::gates::handle_facts(&args, store.data())
+                    .map_err(wasmtime::Error::new)?;
+                let values = trampoline::gate_with_facts(
                     &mut store,
                     $iface,
                     $drop,
                     args,
+                    facts,
                     real,
                 )
                 .await

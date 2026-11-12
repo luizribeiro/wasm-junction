@@ -135,12 +135,7 @@ impl wasm_junction_core::ImportDispatcher for TestImports {
 
     fn call_engine(
         &self,
-        _context: wasm_junction_core::InvocationContext,
-        _caller: std::sync::Arc<str>,
-        _interface: std::sync::Arc<str>,
-        _function: std::sync::Arc<str>,
-        _args: Vec<Val>,
-        _target: std::sync::Arc<dyn wasm_junction_core::ImportTarget>,
+        _call: wasm_junction_core::EngineCall,
     ) -> wasm_junction_core::BoxFuture<'_, Result<Vec<Val>, CallError>> {
         Box::pin(async { Err(CallError::trap("unexpected engine call")) })
     }

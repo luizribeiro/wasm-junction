@@ -748,7 +748,6 @@ mod tests {
     use js_sys::{Object, Promise, Reflect};
     use wasm_bindgen_futures::JsFuture;
     use wasm_bindgen_test::wasm_bindgen_test;
-    use wasm_junction_core::ImportTarget;
 
     use super::*;
     use crate::types::{FunctionType, ValueType};
@@ -779,12 +778,7 @@ mod tests {
 
         fn call_engine(
             &self,
-            _context: InvocationContext,
-            _caller: Arc<str>,
-            _interface: Arc<str>,
-            _function: Arc<str>,
-            _args: Vals,
-            _target: Arc<dyn ImportTarget>,
+            _call: wasm_junction_core::EngineCall,
         ) -> BoxFuture<'_, Result<Vals, CallError>> {
             Box::pin(std::future::ready(Ok(Vec::new())))
         }

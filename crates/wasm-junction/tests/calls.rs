@@ -7,43 +7,6 @@ use wasm_junction::{
     ArgErrorKind, Call, CallError, CallErrorKind, Caller, TypeError, TypedCall, Val,
 };
 
-#[derive(Debug, PartialEq)]
-struct WasiSend {
-    request: Val,
-}
-
-impl TypedCall for WasiSend {
-    type Output = ();
-
-    const INTERFACE: &'static str = "wasi:http/client@0.3.0";
-    const FUNCTION: &'static str = "send";
-
-    fn from_vals(values: &[Val]) -> Result<Self, TypeError> {
-        let [request] = values else {
-            return Err(TypeError::new("send expected one request"));
-        };
-        Ok(Self {
-            request: request.clone(),
-        })
-    }
-
-    fn into_vals(self) -> Vec<Val> {
-        vec![self.request]
-    }
-
-    fn output((): Self::Output) -> Vec<Val> {
-        Vec::new()
-    }
-
-    fn decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
-        if values.is_empty() {
-            Ok(())
-        } else {
-            Err(TypeError::new("send expected no results"))
-        }
-    }
-}
-
 #[test]
 fn clone_preserves_call_metadata_and_arguments() {
     let call = read_call("daily");
@@ -52,7 +15,13 @@ fn clone_preserves_call_metadata_and_arguments() {
     assert_eq!(clone.callee(), call.callee());
     assert_eq!(clone.interface(), call.interface());
     assert_eq!(clone.function(), call.function());
-    assert!(clone.args().values().eq(call.args().values()));
+    assert!(
+        clone
+            .args()
+            .iter()
+            .map(|(_, value)| value)
+            .eq(call.args().iter().map(|(_, value)| value))
+    );
     assert!(std::ptr::eq(clone.signature(), call.signature()));
     assert_eq!(call.signature().function(), "read");
     assert_eq!(
@@ -91,7 +60,12 @@ fn rerouting_replaces_the_function_signature() {
     assert_eq!(call.function(), "delete");
     assert!(std::ptr::eq(call.signature(), signature.as_ref()));
     assert_eq!(call.callee(), "notebook");
-    assert!(call.args().values().eq([&Val::from("daily")]));
+    assert!(
+        call.args()
+            .iter()
+            .map(|(_, value)| value)
+            .eq([&Val::from("daily")])
+    );
 }
 
 #[test]
@@ -178,7 +152,7 @@ fn named_access_reports_a_missing_declared_value() {
 }
 
 #[test]
-fn positional_iteration_retains_engine_added_values() {
+fn arguments_are_exactly_the_declared_parameters() {
     let call = Call::new(
         Caller::Host,
         "notebook",
@@ -189,12 +163,11 @@ fn positional_iteration_retains_engine_added_values() {
             [(std::sync::Arc::from("name"), wasm_junction::ValType::String)],
             Some(wasm_junction::ValType::String),
         )),
-        vec![Val::from("daily"), Val::from("/data")],
+        vec![Val::from("daily")],
     );
 
     assert_eq!(call.args().iter().count(), 1);
-    assert_eq!(call.args().values().count(), 2);
-    assert_eq!(call.args().appended(), [Val::from("/data")]);
+    assert_eq!(call.args().get("name").unwrap(), &Val::from("daily"));
 }
 
 #[test]
@@ -244,7 +217,7 @@ fn typed_views_rewrite_arguments_only_for_their_function() {
             [(std::sync::Arc::from("name"), wasm_junction::ValType::String)],
             Some(wasm_junction::ValType::String),
         )),
-        vec![Val::from("daily"), Val::from("/data")],
+        vec![Val::from("daily")],
     );
     assert_eq!(
         call.view::<Read>().unwrap(),
@@ -256,69 +229,19 @@ fn typed_views_rewrite_arguments_only_for_their_function() {
         name: String::from("weekly"),
     })
     .unwrap();
-    assert!(
-        call.args()
-            .values()
-            .eq([&Val::from("weekly"), &Val::from("/data")])
-    );
-    assert_eq!(call.args().appended(), [Val::from("/data")]);
+    assert_eq!(call.args().get("name").unwrap(), &Val::from("weekly"));
 
-    let unchanged = call.args().values().cloned().collect::<Vec<_>>();
+    let unchanged = call
+        .args()
+        .iter()
+        .map(|(_, value)| value)
+        .cloned()
+        .collect::<Vec<_>>();
     assert!(
         call.set_view(Delete {
             name: String::from("daily")
         })
         .is_err()
     );
-    assert!(call.args().values().eq(&unchanged));
-}
-
-#[test]
-fn typed_views_preserve_gated_wasi_context() {
-    let request = Val::Resource(wasm_junction::Resource::__owned(
-        WasiSend::INTERFACE,
-        "request",
-        7,
-    ));
-    let replacement = Val::Resource(wasm_junction::Resource::__owned(
-        WasiSend::INTERFACE,
-        "request",
-        8,
-    ));
-    let appended = vec![
-        Val::Variant {
-            case: "post".to_owned(),
-            value: None,
-        },
-        Val::Option(None),
-        Val::Option(Some(Box::new(Val::from("example.test")))),
-        Val::Option(Some(Box::new(Val::from("/notes")))),
-        Val::List(Vec::new()),
-    ];
-    let signature = std::sync::Arc::new(wasm_junction::Signature::new(
-        WasiSend::INTERFACE,
-        WasiSend::FUNCTION,
-        true,
-        [(
-            std::sync::Arc::from("request"),
-            wasm_junction::ValType::Resource {
-                interface: std::sync::Arc::from(WasiSend::INTERFACE),
-                name: std::sync::Arc::from("request"),
-                ownership: wasm_junction::ResourceOwnership::Own,
-            },
-        )],
-        None,
-    ));
-    let mut values = vec![request.clone()];
-    values.extend(appended.clone());
-    let mut call = Call::new(Caller::Host, "http", signature, values);
-
-    assert_eq!(call.view::<WasiSend>().unwrap(), Some(WasiSend { request }));
-    call.set_view(WasiSend {
-        request: replacement.clone(),
-    })
-    .unwrap();
-
-    assert_eq!(call.args().get("request").unwrap(), &replacement);
-    assert_eq!(call.args().appended(), appended);
+    assert!(call.args().iter().map(|(_, value)| value).eq(&unchanged));
 }

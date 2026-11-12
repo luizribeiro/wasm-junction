@@ -1180,7 +1180,7 @@ mod tests {
     use std::cell::RefCell;
 
     use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
-    use wasm_junction_core::{BoxFuture, CallErrorKind, ImportTarget, InvocationContext, Resource};
+    use wasm_junction_core::{BoxFuture, CallErrorKind, InvocationContext, Resource};
 
     use super::*;
 
@@ -1203,12 +1203,7 @@ mod tests {
 
         fn call_engine(
             &self,
-            _context: InvocationContext,
-            _caller: Arc<str>,
-            _interface: Arc<str>,
-            _function: Arc<str>,
-            _args: Vals,
-            _target: Arc<dyn ImportTarget>,
+            _call: wasm_junction_core::EngineCall,
         ) -> BoxFuture<'_, Result<Vals, CallError>> {
             Box::pin(std::future::ready(Err(CallError::trap(
                 "unused engine call",

@@ -1266,7 +1266,15 @@ impl Provider for CycleBack {
             handle
                 .0
                 .within(context)
-                .call(CYCLE_A, "recurse", call.args().values().cloned().collect())
+                .call(
+                    CYCLE_A,
+                    "recurse",
+                    call.args()
+                        .iter()
+                        .map(|(_, value)| value)
+                        .cloned()
+                        .collect(),
+                )
                 .await
         })
     }

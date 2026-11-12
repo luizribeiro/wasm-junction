@@ -26,12 +26,10 @@ pub(crate) fn decode_ip_address(value: Val) -> Result<std::net::IpAddr, CallErro
     })
 }
 
-#[cfg(feature = "wasi-p3")]
 pub(crate) fn encode_socket_address(address: std::net::SocketAddr) -> Val {
     into_val(IpSocketAddress::from(address))
 }
 
-#[cfg(feature = "wasi-p3")]
 pub(crate) fn decode_socket_address(value: Val) -> Result<std::net::SocketAddr, CallError> {
     try_from_val::<IpSocketAddress>(value).map(Into::into)
 }
