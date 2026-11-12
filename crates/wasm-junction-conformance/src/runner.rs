@@ -1347,9 +1347,26 @@ pub async fn run_cycle(engine: impl Engine + 'static) -> Result<(), FixtureError
             .await,
         "a2>b>a2>b>a2",
     )?;
+    let Err(error) = first
+        .call(CYCLE_A, "recurse", vec![Val::U32(0), Val::U32(100)])
+        .await
+    else {
+        return Err(FixtureError::new("cycle exceeded the configured depth"));
+    };
+    if !error
+        .to_string()
+        .ends_with("maximum call depth of 64 exceeded")
+    {
+        return Err(FixtureError::new(format!(
+            "cycle returned the wrong depth error: {error}"
+        )));
+    }
 
-    for component in [&first, &second] {
-        if !matches!(component.unload().await, Err(LifecycleError::InUse { .. })) {
+    for (component, expected) in [(&first, "second"), (&second, "first")] {
+        if !matches!(
+            component.unload().await,
+            Err(LifecycleError::InUse { dependents, .. }) if dependents == [expected]
+        ) {
             return Err(FixtureError::new(
                 "cycle component did not name its dependent",
             ));
