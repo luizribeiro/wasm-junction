@@ -732,6 +732,25 @@ fn relink_component_refuses_a_target_without_matching_exports() {
 }
 
 #[test]
+fn relink_with_incompatible_version_is_refused() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let writer = block_on(
+        app.load("writer", writer_component("writer"))
+            .link(provided(TRANSLATOR_IMPORT, OfflineStub)),
+    )
+    .unwrap();
+
+    writer
+        .relink(provided("example:translate/translator@0.1.4", OfflineStub))
+        .unwrap();
+
+    let error = writer
+        .relink(provided("example:translate/translator@0.2.0", OfflineStub))
+        .unwrap_err();
+    assert!(matches!(error, LifecycleError::NoMatchingImports { .. }));
+}
+
+#[test]
 fn component_links_distinguish_foreign_apps_and_duplicate_names() {
     let first = App::builder().engine(FakeEngine).build().unwrap();
     let foreign = block_on(first.load(

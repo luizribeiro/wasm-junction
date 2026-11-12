@@ -337,7 +337,22 @@ impl App {
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>();
+        let provider_interface = provided
+            .interfaces(&*self.0.engine)
+            .map_err(|provider| LifecycleError::UnsupportedLink { provider })?
+            .first()
+            .copied()
+            .unwrap_or("host provider")
+            .to_owned();
         let replacement = linked_providers(vec![provided], &*self.0.engine, &imports)?;
+        if !imports
+            .iter()
+            .any(|import| replacement.serves(import).is_some())
+        {
+            return Err(LifecycleError::NoMatchingImports {
+                component: provider_interface,
+            });
+        }
         let interfaces = sorted_link_interfaces(replacement.entries.keys().map(String::as_str));
         let mut next = linked_imports_from(component);
         next.links.replace_with(&replacement);
@@ -1425,6 +1440,8 @@ impl Loaded {
     /// # Errors
     ///
     /// Returns [`LifecycleError::Unloaded`] after this component identity is unloaded,
+    /// [`LifecycleError::NoMatchingImports`] when the provider serves no current import,
+    /// [`LifecycleError::SignatureMismatch`] when a generated provider's WIT differs,
     /// [`LifecycleError::MissingImports`] if the replacement leaves an import unsatisfied, or
     /// [`LifecycleError::UnsupportedLink`] when the selected engine cannot serve the provider.
     pub fn relink(&self, provided: impl Into<Provided>) -> Result<(), LifecycleError> {
@@ -1662,9 +1679,9 @@ pub enum LifecycleError {
     },
     /// A component cannot link one of its imports to itself.
     SelfLink,
-    /// A target component exports none of the consumer's imported interfaces.
+    /// A replacement component or provider serves none of the consumer's imported interfaces.
     NoMatchingImports {
-        /// The target component that could not serve an import.
+        /// The component name, or a host provider's first interface, that matched no import.
         component: String,
     },
     /// Another component is already loaded under this name.
@@ -1720,7 +1737,7 @@ impl Display for LifecycleError {
             Self::SelfLink => formatter.write_str("a component cannot link to itself"),
             Self::NoMatchingImports { component } => write!(
                 formatter,
-                "component `{component}` exports none of the consumer's imports"
+                "replacement component or provider `{component}` serves none of the consumer's imports"
             ),
             Self::DuplicateName(name) => write!(formatter, "component `{name}` is already loaded"),
             Self::DuplicateTarget(name) => write!(
