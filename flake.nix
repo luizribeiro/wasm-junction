@@ -72,7 +72,11 @@
             entry = "${
               pkgs.writeShellApplication {
                 inherit name text;
-                runtimeInputs = [ toolchain ] ++ runtimeInputs;
+                runtimeInputs = [
+                  toolchain
+                  pkgs.wasm-tools
+                ]
+                ++ runtimeInputs;
               }
             }/bin/${name}";
             files = "(^|/)(Cargo\\.(toml|lock)|.*\\.rs)$";
