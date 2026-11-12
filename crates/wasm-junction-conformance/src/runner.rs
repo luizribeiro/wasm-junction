@@ -980,6 +980,50 @@ pub async fn run_reload_between_imports(engine: impl Engine + 'static) -> Result
     Ok(())
 }
 
+/// Reuses a caller's name while its old generation is between imported calls.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the old call reaches the replacement component's links or reports
+/// an error that does not identify the unloaded caller.
+pub async fn run_name_reuse_during_call(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let fixture = load_reload_pair(engine, Trace::default()).await?;
+    let result = across_writer_gate(&fixture, async {
+        fixture
+            .writer
+            .unload()
+            .force()
+            .await
+            .map_err(FixtureError::source)?;
+        fixture
+            .app
+            .load("writer", reload_component(reload_writer_component())?)
+            .link(fixture.host.clone().provided())
+            .link_component(&fixture.greeter)
+            .await
+            .map_err(FixtureError::source)?;
+        Ok(())
+    })
+    .await?;
+    expect_unavailable(result, &["writer", "was unloaded"])
+}
+
+async fn across_writer_gate(
+    fixture: &ReloadFixture,
+    change: impl Future<Output = Result<(), FixtureError>>,
+) -> Result<Result<Vals, CallError>, FixtureError> {
+    fixture.host.reset().map_err(FixtureError::source)?;
+    let across = fixture
+        .writer
+        .call(RELOAD_WRITER, "write-across-reload", vec![Val::from("Lin")]);
+    let mut across = std::pin::pin!(across);
+    expect_pending(across.as_mut(), "writer gate").await?;
+    fixture.host.wait_until_entered().await;
+    change.await?;
+    fixture.host.release();
+    Ok(across.await)
+}
+
 /// Checks typed handles across compatible and forced breaking reloads.
 ///
 /// # Errors
@@ -2278,6 +2322,25 @@ fn expect_values(result: Result<Vals, CallError>, expected: &str) -> Result<(), 
         Ok(())
     } else {
         Err(FixtureError::new(format!("unexpected output: {values:?}")))
+    }
+}
+
+fn expect_unavailable(
+    result: Result<Vals, CallError>,
+    reasons: &[&str],
+) -> Result<(), FixtureError> {
+    match result {
+        Err(error)
+            if error.kind() == CallErrorKind::Unavailable
+                && reasons
+                    .iter()
+                    .all(|reason| error.to_string().contains(reason)) =>
+        {
+            Ok(())
+        }
+        other => Err(FixtureError::new(format!(
+            "expected Unavailable naming {reasons:?}, got: {other:?}"
+        ))),
     }
 }
 
