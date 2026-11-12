@@ -59,7 +59,6 @@ pub(crate) struct AppInner {
     max_call_depth: usize,
     components: Mutex<BTreeMap<String, LoadedComponent>>,
     handle_counts: Mutex<HashMap<(IdentityKey, &'static str), usize>>,
-    unloaded: Mutex<BTreeMap<String, Vec<Arc<str>>>>,
     lifecycle_events: LifecycleEvents,
     next_invocation: AtomicU64,
 }
@@ -285,7 +284,6 @@ impl App {
         let mut components = self.lock_components();
         let links = self.check_load(&name, &imports, &links, &targets, &components)?;
         validate_link_signatures(&*compiled, &links, &components)?;
-        lock_or_recover(&self.0.unloaded).remove(&name);
         let event = Event::Load {
             component: Arc::from(name.clone()),
             exports: exports.iter().cloned().map(Arc::from).collect(),
@@ -564,12 +562,10 @@ impl App {
             let components = self.lock_components();
             let loaded = components
                 .get(component)
-                .ok_or_else(|| self.component_unavailable(component))?;
-            if !binding.matches(&loaded.identity) {
-                return Err(CallError::unavailable(format!(
-                    "component `{component}` was unloaded"
-                )));
-            }
+                .filter(|loaded| binding.matches(&loaded.identity))
+                .ok_or_else(|| {
+                    CallError::unavailable(format!("component `{component}` was unloaded"))
+                })?;
             let resolved = loaded.export_name(interface).ok_or_else(|| {
                 CallError::unavailable(format!(
                     "component `{component}` does not export `{interface}`"
@@ -1040,14 +1036,6 @@ impl App {
         match self.0.components.lock() {
             Ok(components) => components,
             Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
-    fn component_unavailable(&self, name: &str) -> CallError {
-        if lock_or_recover(&self.0.unloaded).contains_key(name) {
-            CallError::unavailable(format!("component `{name}` was unloaded"))
-        } else {
-            CallError::unavailable(format!("component `{name}` is not loaded"))
         }
     }
 }
@@ -2362,7 +2350,6 @@ impl AppBuilder {
             max_call_depth: self.max_call_depth.unwrap_or(64),
             components: Mutex::new(BTreeMap::new()),
             handle_counts: Mutex::new(HashMap::new()),
-            unloaded: Mutex::new(BTreeMap::new()),
             lifecycle_events: LifecycleEvents {
                 next_ticket: AtomicU64::new(0),
                 state: Mutex::new(LifecycleEventState::default()),
@@ -3512,6 +3499,80 @@ mod tests {
             Poll::Ready(output) => output,
             Poll::Pending => panic!("future unexpectedly suspended"),
         }
+    }
+
+    struct StreamEngine;
+
+    impl Engine for StreamEngine {
+        fn compile(
+            &self,
+            _bytes: Arc<[u8]>,
+        ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
+            Box::pin(async { Ok(Arc::new(StreamGeneration) as Arc<dyn CompiledComponent>) })
+        }
+    }
+
+    struct Notes(Handle);
+
+    impl InterfaceHandle for Notes {
+        const INTERFACE: &'static str = "example:journal/notes@1.0.0";
+
+        fn from_loaded(handle: Handle) -> Self {
+            Self(handle)
+        }
+    }
+
+    fn notes_component() -> Component {
+        use wit_component::{
+            ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata,
+        };
+        use wit_parser::{ManglingAndAbi, Resolve};
+
+        let mut resolve = Resolve::default();
+        let package = resolve
+            .push_str(
+                "journal.wit",
+                "package example:journal@1.0.0;
+                 interface notes { read: func() -> string; }
+                 world plugin { export notes; }",
+            )
+            .unwrap();
+        let world = resolve.select_world(&[package], Some("plugin")).unwrap();
+        let mut module = dummy_module(&resolve, world, ManglingAndAbi::Standard32);
+        embed_component_metadata(&mut module, &resolve, world, StringEncoding::UTF8).unwrap();
+        let bytes = ComponentEncoder::default()
+            .module(&module)
+            .unwrap()
+            .encode()
+            .unwrap();
+        Component::from_bytes(bytes).unwrap()
+    }
+
+    #[test]
+    fn reusing_a_name_leaves_no_unloaded_bookkeeping_behind() {
+        let app = App::builder().engine(StreamEngine).build().unwrap();
+        let component = notes_component();
+        let first = ready(app.load("journal", component.clone()).into_future()).unwrap();
+        let stale = first.get::<Notes>().unwrap();
+        ready(first.unload().force().into_future()).unwrap();
+
+        for _ in 0..1_000 {
+            let loaded = ready(app.load("journal", component.clone()).into_future()).unwrap();
+            drop(loaded.get::<Notes>().unwrap());
+            ready(loaded.unload().into_future()).unwrap();
+        }
+
+        assert!(lock_or_recover(&app.0.components).is_empty());
+        assert!(
+            lock_or_recover(&app.0.lifecycle_events.state)
+                .pending
+                .is_empty()
+        );
+        assert_eq!(lock_or_recover(&app.0.handle_counts).len(), 1);
+        let error = ready(stale.0.call(Notes::INTERFACE, "read", Vec::new())).unwrap_err();
+        assert_eq!(error.to_string(), "component `journal` was unloaded");
+        drop(stale);
+        assert!(lock_or_recover(&app.0.handle_counts).is_empty());
     }
 
     #[test]

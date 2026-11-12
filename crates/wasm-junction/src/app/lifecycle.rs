@@ -65,8 +65,6 @@ impl App {
             }
         }
         let removed = components.remove(name).ok_or(LifecycleError::Unloaded)?;
-        lock_or_recover(&self.0.unloaded)
-            .insert(name.to_owned(), removed.generation.exports.clone());
         let ticket = self.next_lifecycle_event();
         drop(components);
         self.emit_lifecycle([super::PendingLifecycleEvent::retiring(
