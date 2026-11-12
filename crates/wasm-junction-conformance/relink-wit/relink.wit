@@ -17,3 +17,26 @@ world summariser-component {
   import store;
   export summaries;
 }
+
+interface sessions {
+  resource session {
+    constructor();
+    sign: func(value: string) -> string;
+  }
+
+  close: func(value: session) -> string;
+}
+
+interface session-client {
+  sign-across-gate: async func(value: string) -> string;
+  drop-across-gate: async func();
+  keep-across-gate: async func();
+  reopen-across-gate: async func(value: string) -> string;
+  close-across-gate: async func() -> string;
+}
+
+world session-component {
+  import gate;
+  import sessions;
+  export session-client;
+}

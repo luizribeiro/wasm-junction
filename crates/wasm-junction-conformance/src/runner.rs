@@ -23,12 +23,13 @@ use crate::{
     EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
     FixtureHost, KEY_STORE, KEY_SUMMARIES, KeyStore, OpenGate, RELOAD_GREETER, RELOAD_WRITER,
     RESOURCE_CLIENT, RESOURCE_FORGER, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
-    RoutedHost, STREAM_PROBE, SUMMARIZER, SessionId, StreamHost, Trace, WRITER, component,
-    cycle_a_component, cycle_a_v2_component, cycle_b_component, relink_summariser_component,
-    relink_summariser_v2_component, reload_breaking_component, reload_shape_component,
-    reload_shape_writer_component, reload_v1_component, reload_v2_component,
-    reload_writer_component, resource_component, resource_forger_component, stream_component,
-    summarizer, translator_component, translator_v2_component, writer, writer_component,
+    RoutedHost, SESSION_CLIENT, STREAM_PROBE, SUMMARIZER, SessionId, SessionKeys, StreamHost,
+    Trace, WRITER, component, cycle_a_component, cycle_a_v2_component, cycle_b_component,
+    relink_summariser_component, relink_summariser_v2_component, reload_breaking_component,
+    reload_shape_component, reload_shape_writer_component, reload_v1_component,
+    reload_v2_component, reload_writer_component, resource_component, resource_forger_component,
+    session_signer_component, stream_component, summarizer, translator_component,
+    translator_v2_component, writer, writer_component,
 };
 
 struct CycleStub;
@@ -1662,6 +1663,88 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
         )));
     }
     Ok(())
+}
+
+/// Signs, reopens, drops and keeps a host session across the signer's gate.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a session misses its provider, or a drop is lost or repeated.
+pub async fn run_session_signing(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let trace = Trace::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let keys = SessionKeys::new("key-1");
+    let signer = load_session_signer(&app, "signer", &keys).await?;
+    expect_values(
+        signer
+            .call(SESSION_CLIENT, "sign-across-gate", vec![Val::from("note")])
+            .await,
+        "key-1:note",
+    )?;
+    expect_values(
+        signer
+            .call(
+                SESSION_CLIENT,
+                "reopen-across-gate",
+                vec![Val::from("note")],
+            )
+            .await,
+        "key-1:note",
+    )?;
+    for function in ["drop-across-gate", "keep-across-gate"] {
+        signer
+            .call(SESSION_CLIENT, function, Vec::new())
+            .await
+            .map_err(FixtureError::source)?;
+    }
+    expect_sessions(&keys, [5, 2, 5])?;
+    expect_resource_drops(&trace, 5)
+}
+
+async fn load_session_signer(
+    app: &App,
+    name: &str,
+    keys: &SessionKeys,
+) -> Result<Loaded, FixtureError> {
+    app.load(name, reload_component(session_signer_component())?)
+        .link(OpenGate.provided())
+        .link(keys.clone().provided())
+        .await
+        .map_err(FixtureError::source)
+}
+
+fn expect_sessions(
+    keys: &SessionKeys,
+    [opened, signed, dropped]: [usize; 3],
+) -> Result<(), FixtureError> {
+    let actual = [keys.opened(), keys.signed(), keys.dropped()];
+    if actual == [opened, signed, dropped] {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "sessions opened, signed and dropped: {actual:?}, expected {:?}",
+            [opened, signed, dropped]
+        )))
+    }
+}
+
+fn expect_resource_drops(trace: &Trace, expected: usize) -> Result<(), FixtureError> {
+    let drops = trace
+        .entries()
+        .iter()
+        .filter(|entry| entry.starts_with("resource drop "))
+        .count();
+    if drops == expected {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "{drops} resource drop events, expected {expected}"
+        )))
+    }
 }
 
 /// Relinks the middle of a writer → translator → host chain and unloads the old translator while

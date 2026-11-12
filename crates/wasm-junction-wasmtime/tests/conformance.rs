@@ -39,7 +39,8 @@ use wasm_junction_conformance::{
     run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
     run_reload, run_reload_all_atomicity, run_reload_between_imports,
     run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed,
-    run_typed_handles, sample_note, translator_component, trap_component, writer_component,
+    run_session_signing, run_typed_handles, sample_note, translator_component, trap_component,
+    writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -269,6 +270,11 @@ fn pinned_caller_imports_after_own_reload_drops_import() {
 #[test]
 fn in_flight_caller_rejects_links_from_reused_name() {
     block_on(run_name_reuse_during_call(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn host_sessions_reach_their_provider_across_a_gate() {
+    block_on(run_session_signing(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

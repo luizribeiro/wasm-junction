@@ -7,7 +7,7 @@ use wasm_junction::{
     BoxFuture, Call, CallContext, CallError, Provided, Signature, Val, ValType, Vals,
 };
 
-use crate::relink_bindings::{gate, store};
+use crate::relink_bindings::{gate, sessions, store};
 
 /// Host gate that lets calls continue unless middleware parks them.
 #[derive(Clone, Copy, Debug, Default)]
@@ -77,6 +77,84 @@ impl store::Host for KeyStore {
         } else {
             Ok(format!("{}:{value}", self.key))
         }
+    }
+}
+
+/// Session-issuing key store that counts what reaches it.
+#[derive(Clone, Debug)]
+pub struct SessionKeys {
+    key: &'static str,
+    counts: Arc<SessionCounts>,
+}
+
+#[derive(Debug, Default)]
+struct SessionCounts {
+    opened: AtomicUsize,
+    signed: AtomicUsize,
+    dropped: AtomicUsize,
+}
+
+impl SessionKeys {
+    /// Creates a provider whose sessions prefix signatures with `key`.
+    #[must_use]
+    pub fn new(key: &'static str) -> Self {
+        Self {
+            key,
+            counts: Arc::default(),
+        }
+    }
+
+    /// Wraps these keys as the fixture's host provider.
+    #[must_use]
+    pub fn provided(self) -> Provided {
+        sessions::provider(self)
+    }
+
+    /// Returns the number of sessions this provider opened.
+    #[must_use]
+    pub fn opened(&self) -> usize {
+        self.counts.opened.load(Ordering::Relaxed)
+    }
+
+    /// Returns the number of signing calls that reached this provider.
+    #[must_use]
+    pub fn signed(&self) -> usize {
+        self.counts.signed.load(Ordering::Relaxed)
+    }
+
+    /// Returns the number of sessions this provider dropped or closed.
+    #[must_use]
+    pub fn dropped(&self) -> usize {
+        self.counts.dropped.load(Ordering::Relaxed)
+    }
+}
+
+impl sessions::Host for SessionKeys {
+    type Session = ();
+
+    fn session_new(&self, _context: &CallContext) -> Result<(), CallError> {
+        self.counts.opened.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn session_sign(
+        &self,
+        _context: &CallContext,
+        _session: &(),
+        value: String,
+    ) -> Result<String, CallError> {
+        self.counts.signed.fetch_add(1, Ordering::Relaxed);
+        Ok(format!("{}:{value}", self.key))
+    }
+
+    fn close(&self, _context: &CallContext, _session: ()) -> Result<String, CallError> {
+        self.counts.dropped.fetch_add(1, Ordering::Relaxed);
+        Ok(format!("{} closed", self.key))
+    }
+
+    fn drop_session(&self, _context: &CallContext, _session: ()) -> Result<(), CallError> {
+        self.counts.dropped.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 }
 

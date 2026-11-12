@@ -33,13 +33,17 @@ mod reload_bindings {
 mod relink_bindings {
     wasm_junction::bindgen!({
         path: "relink-wit",
-        interfaces: ["example:keys/gate@0.1.0", "example:keys/store@0.1.0"]
+        interfaces: [
+            "example:keys/gate@0.1.0",
+            "example:keys/store@0.1.0",
+            "example:keys/sessions@0.1.0"
+        ]
     });
 }
 
 pub use consent::ConsentGate;
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
-pub use relink::{KeyStore, OpenGate};
+pub use relink::{KeyStore, OpenGate, SessionKeys};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
 pub use runner::run_lifecycle_stress;
@@ -51,8 +55,8 @@ pub use runner::{
     run_host_owned_resource_lending, run_name_reuse_during_call, run_pinned_caller_imports,
     run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
     run_reload, run_reload_all_atomicity, run_reload_between_imports,
-    run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed, run_streams,
-    run_typed_handles,
+    run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed,
+    run_session_signing, run_streams, run_typed_handles,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
@@ -104,6 +108,10 @@ pub const RELOAD_WRITER: &str = "example:reload/writer@0.1.0";
 pub const KEY_STORE: &str = "example:keys/store@0.1.0";
 /// The interface exported by the relink fixture.
 pub const KEY_SUMMARIES: &str = "example:keys/summaries@0.1.0";
+/// The session-issuing interface imported by the session signer.
+pub const SESSION_KEYS: &str = "example:keys/sessions@0.1.0";
+/// The interface exported by the session signer.
+pub const SESSION_CLIENT: &str = "example:keys/session-client@0.1.0";
 /// The dispatch fixture's imported host interface.
 pub const DISPATCH_PINGER: &str = "example:dispatch/pinger@0.1.0";
 /// The dispatch fixture's exported loop interface.
@@ -266,6 +274,12 @@ pub fn relink_summariser_v2_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/relink-summariser-v2.wasm"))
 }
 
+/// Returns the signer that holds a host session across a gate.
+#[must_use]
+pub fn session_signer_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/session-signer.wasm"))
+}
+
 #[cfg(test)]
 mod tests {
     use wasm_junction::Component;
@@ -315,6 +329,16 @@ mod tests {
         let component = Component::from_bytes(relink_summariser_component()).unwrap();
         assert_eq!(component.imports(), ["example:keys/gate@0.1.0", KEY_STORE]);
         assert_eq!(component.exports(), [KEY_SUMMARIES]);
+    }
+
+    #[test]
+    fn session_signer_imports_the_gate_and_session_keys() {
+        let component = Component::from_bytes(session_signer_component()).unwrap();
+        assert_eq!(
+            component.imports(),
+            ["example:keys/gate@0.1.0", SESSION_KEYS]
+        );
+        assert_eq!(component.exports(), [SESSION_CLIENT]);
     }
 
     #[test]
