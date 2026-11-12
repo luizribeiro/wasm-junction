@@ -16,7 +16,7 @@ use wasm_junction::__engine::{
     CompiledComponent, Engine, EngineCall, EngineFacts, EngineTargetCall, ImportDispatcher,
     ImportTarget, InvocationContext,
 };
-use wasm_junction::__private::provided;
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Caller, Component, Event, InterfaceHandle,
     LifecycleError, Loaded, Middleware, Next, OutputStream, Resource, Val, Vals,
@@ -24,6 +24,8 @@ use wasm_junction::{
 
 const CLOCK: &str = "example:journal/clock@0.1.0";
 const SUMMARIES: &str = "example:journal/summaries@0.1.9";
+const TRANSLATOR_IMPORT: &str = "example:translate/translator@0.1.0";
+const GLOSSARY_IMPORT: &str = "example:translate/glossary@0.1.0";
 const PLUGIN_WIT: &str = include_str!("fixtures/app-journal/wit/package.wit");
 const TYPES_WIT: &str = r"
     package example:shared@0.1.0;
@@ -42,6 +44,16 @@ const TRANSLATOR_WIT: &str = r"
     interface translator { translate: func(text: string) -> string; }
     world service { export translator; }
 ";
+const TRANSLATOR_014_WIT: &str = r"
+    package example:translate@0.1.4;
+    interface translator { translate: func(text: string) -> string; }
+    world service { export translator; }
+";
+const TRANSLATOR_010_WIT: &str = r"
+    package example:translate@0.1.0;
+    interface translator { translate: func(text: string) -> string; }
+    world service { export translator; }
+";
 const TRANSLATOR_API_WIT: &str = r"
     package example:translate@0.1.0;
     interface translator { translate: func(text: string) -> string; }
@@ -53,6 +65,31 @@ const WRITER_WIT: &str = r"
         import example:translate/translator@0.1.0;
         export article;
     }
+";
+const TRANSLATE_APIS_WIT: &str = r"
+    package example:translate@0.1.0;
+    interface translator { translate: func(text: string) -> string; }
+    interface glossary { lookup: func(term: string) -> string; }
+";
+const DUAL_WRITER_WIT: &str = r"
+    package example:writer@1.0.0;
+    interface article { write: func(text: string) -> string; }
+    world writer {
+        import example:translate/translator@0.1.0;
+        import example:translate/glossary@0.1.0;
+        export article;
+    }
+";
+const DEEPL_WIT: &str = r"
+    package example:translate@0.1.7;
+    interface translator { translate: func(text: string) -> string; }
+    interface glossary { lookup: func(term: string) -> string; }
+    world service { export translator; export glossary; }
+";
+const GOOGLE_WIT: &str = r"
+    package example:translate@0.1.9;
+    interface translator { translate: func(text: string) -> string; }
+    world service { export translator; }
 ";
 const CONTEXT_WIT: &str = include_str!("fixtures/app-context/wit/package.wit");
 const RESOURCE_EXPORT_WIT: &str = r"
@@ -102,6 +139,17 @@ fn writer_component(_name: &str) -> Component {
     .unwrap()
 }
 
+fn dual_writer_component() -> Component {
+    Component::from_bytes(component_bytes_from(
+        &[
+            ("translation.wit", TRANSLATE_APIS_WIT),
+            ("writer.wit", DUAL_WRITER_WIT),
+        ],
+        "example:writer/writer@1.0.0",
+    ))
+    .unwrap()
+}
+
 #[derive(Clone)]
 struct Summaries(wasm_junction::__private::Handle);
 
@@ -130,6 +178,18 @@ struct Trace(Arc<Mutex<Vec<Call>>>);
 struct EventTrace(Arc<Mutex<Vec<Event>>>);
 
 struct TemporaryCycleHost;
+
+struct OfflineStub;
+
+impl Provider for OfflineStub {
+    fn call<'a>(
+        &'a self,
+        _context: &'a CallContext,
+        _call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { Ok(vec![Val::from("offline")]) })
+    }
+}
 
 impl wasm_junction::__private::Provider for TemporaryCycleHost {
     fn call<'a>(
@@ -838,6 +898,169 @@ fn loaded_component_exports_satisfy_compatible_imports() {
     assert_eq!(
         error.to_string(),
         "only plain values can cross between components"
+    );
+}
+
+#[test]
+fn relink_component_partial_coverage_and_kind_swaps() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(EventTrace(events.clone()))
+        .middleware(Trace(calls.clone()))
+        .build()
+        .unwrap();
+    let deepl = block_on(app.load("deepl", wit_component(DEEPL_WIT, "service", "deepl"))).unwrap();
+    let writer = block_on(
+        app.load("writer", dual_writer_component())
+            .link_component(&deepl),
+    )
+    .unwrap();
+    let google =
+        block_on(app.load("google", wit_component(GOOGLE_WIT, "service", "google"))).unwrap();
+
+    writer.relink_component(&google).unwrap();
+    calls.lock().unwrap().clear();
+    assert_eq!(
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+        .unwrap(),
+        [Val::from("translated: draft")]
+    );
+    assert_eq!(calls.lock().unwrap().last().unwrap().callee(), "google");
+    assert_eq!(
+        block_on(deepl.unload()).unwrap_err(),
+        LifecycleError::InUse {
+            component: "deepl".to_owned(),
+            dependents: vec!["writer".to_owned()],
+        }
+    );
+    assert!(matches!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|event| matches!(event, Event::Relink { .. })),
+        Some(Event::Relink { component, interfaces })
+            if component.as_ref() == "writer"
+                && interfaces == &[Arc::from(TRANSLATOR_IMPORT)]
+    ));
+
+    writer
+        .relink(provided(TRANSLATOR_IMPORT, OfflineStub))
+        .unwrap();
+    writer
+        .relink(provided(GLOSSARY_IMPORT, OfflineStub))
+        .unwrap();
+    block_on(deepl.unload()).unwrap();
+    block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("draft")],
+    ))
+    .unwrap();
+    assert_eq!(calls.lock().unwrap().last().unwrap().callee(), "host");
+
+    let deepl = block_on(app.load("deepl", wit_component(DEEPL_WIT, "service", "deepl"))).unwrap();
+    writer.relink_component(&deepl).unwrap();
+    assert!(matches!(
+        block_on(deepl.unload()),
+        Err(LifecycleError::InUse { dependents, .. }) if dependents == ["writer"]
+    ));
+}
+
+#[test]
+fn relink_component_to_unloaded_or_reused_name_target() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let deepl = block_on(app.load("deepl", wit_component(DEEPL_WIT, "service", "deepl"))).unwrap();
+    let writer = block_on(
+        app.load("writer", dual_writer_component())
+            .link_component(&deepl),
+    )
+    .unwrap();
+    let old_google =
+        block_on(app.load("google", wit_component(GOOGLE_WIT, "service", "google"))).unwrap();
+    block_on(old_google.unload()).unwrap();
+    let _new_google =
+        block_on(app.load("google", wit_component(GOOGLE_WIT, "service", "google"))).unwrap();
+
+    assert_eq!(
+        writer.relink_component(&old_google).unwrap_err(),
+        LifecycleError::Unloaded
+    );
+    block_on(deepl.unload().force()).unwrap();
+    let _new_deepl =
+        block_on(app.load("deepl", wit_component(DEEPL_WIT, "service", "deepl"))).unwrap();
+    let error = block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("draft")],
+    ))
+    .unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert_eq!(error.to_string(), "component `deepl` was unloaded");
+}
+
+#[test]
+fn relink_semver_compatible_replacement() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(FakeEngine)
+        .middleware(EventTrace(events.clone()))
+        .middleware(Trace(calls.clone()))
+        .build()
+        .unwrap();
+    let old =
+        block_on(app.load("old", wit_component(TRANSLATOR_010_WIT, "service", "old"))).unwrap();
+    let writer = block_on(
+        app.load("writer", writer_component("writer"))
+            .link_component(&old),
+    )
+    .unwrap();
+    let newer = block_on(app.load(
+        "newer",
+        wit_component(TRANSLATOR_014_WIT, "service", "newer"),
+    ))
+    .unwrap();
+
+    writer.relink_component(&newer).unwrap();
+    block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("newer")],
+    ))
+    .unwrap();
+    assert_eq!(calls.lock().unwrap().last().unwrap().callee(), "newer");
+    writer.relink_component(&old).unwrap();
+    block_on(writer.call(
+        "example:writer/article@1.0.0",
+        "write",
+        vec![Val::from("old")],
+    ))
+    .unwrap();
+    assert_eq!(calls.lock().unwrap().last().unwrap().callee(), "old");
+    block_on(writer.reload(writer_component("writer"))).unwrap();
+    let relinks = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            Event::Relink { interfaces, .. } => Some(interfaces.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        relinks,
+        [
+            vec![Arc::from("example:translate/translator@0.1.0")],
+            vec![Arc::from("example:translate/translator@0.1.0")],
+        ]
     );
 }
 
