@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use wasm_junction::__engine::{ImportDispatcher, InvocationContext};
+use wasm_junction::__engine::{ImportDispatcher, InvocationContext, import_dispatcher};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, InputStream, Loaded, Middleware,
     Next, OutputStream, Provided, Resource, TypedCall, Val, Vals,
@@ -269,13 +269,7 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
         [Val::from("Grace")]
     );
 
-    support::block_on(ImportDispatcher::drop_resource(
-        &app.app,
-        InvocationContext::default(),
-        Arc::from("plugin"),
-        session.clone(),
-    ))
-    .unwrap();
+    drop_guest_resource(&app.component, session.clone()).unwrap();
     assert_eq!(*host.dropped.lock().unwrap(), ["Ada"]);
     let stale = session.borrow();
     let error = call("profile", vec![Val::Resource(stale)]).unwrap_err();
@@ -288,24 +282,12 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
     assert_eq!(error.to_string(), "profile is private");
 
     let refused_drop = one_resource(&call("open", vec![Val::from("refuse-drop")]).unwrap());
-    let error = support::block_on(ImportDispatcher::drop_resource(
-        &app.app,
-        InvocationContext::default(),
-        Arc::from("plugin"),
-        refused_drop,
-    ))
-    .unwrap_err();
+    let error = drop_guest_resource(&app.component, refused_drop).unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "session cannot be dropped");
 
     let host_resource = one_resource(&call("make-host", Vec::new()).unwrap());
-    support::block_on(ImportDispatcher::drop_resource(
-        &app.app,
-        InvocationContext::default(),
-        Arc::from("plugin"),
-        host_resource,
-    ))
-    .unwrap();
+    drop_guest_resource(&app.component, host_resource).unwrap();
     assert_eq!(host.default_drops.load(Ordering::Relaxed), 1);
 }
 
@@ -337,13 +319,7 @@ fn component_link_routes_resource_drops_to_its_provider() {
         ))
         .unwrap(),
     );
-    support::block_on(ImportDispatcher::drop_resource(
-        &app,
-        InvocationContext::default(),
-        Arc::from("plugin"),
-        session,
-    ))
-    .unwrap();
+    drop_guest_resource(&component, session).unwrap();
 
     assert_eq!(*host.dropped.lock().unwrap(), ["Ada"]);
 }
@@ -373,20 +349,8 @@ fn provided_clones_share_resource_tables() {
     .unwrap();
     assert_eq!(profile, [Val::from("profile:Ada")]);
 
-    support::block_on(ImportDispatcher::drop_resource(
-        &second_app.app,
-        InvocationContext::default(),
-        Arc::from("plugin"),
-        session.clone(),
-    ))
-    .unwrap();
-    let error = support::block_on(ImportDispatcher::drop_resource(
-        &first_app.app,
-        InvocationContext::default(),
-        Arc::from("plugin"),
-        session,
-    ))
-    .unwrap_err();
+    drop_guest_resource(&second_app.component, session.clone()).unwrap();
+    let error = drop_guest_resource(&first_app.component, session).unwrap_err();
     assert!(error.to_string().contains("unknown resource"));
     assert_eq!(*host.dropped.lock().unwrap(), ["Ada"]);
 }
@@ -472,8 +436,16 @@ fn resource_streams_use_host_values_and_reject_invalid_handles() {
 }
 
 struct ResourceApp {
-    app: App,
     component: Loaded,
+}
+
+fn drop_guest_resource(component: &Loaded, resource: Resource) -> Result<(), CallError> {
+    support::block_on(ImportDispatcher::drop_resource(
+        &*import_dispatcher(component).unwrap(),
+        InvocationContext::default(),
+        Arc::from(component.name()),
+        resource,
+    ))
 }
 
 fn resource_app(host: Arc<ResourceHost>) -> ResourceApp {
@@ -510,7 +482,7 @@ fn resource_app_with_builder(
             .link(provider),
     )
     .unwrap();
-    ResourceApp { app, component }
+    ResourceApp { component }
 }
 
 #[test]

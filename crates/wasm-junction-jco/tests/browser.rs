@@ -21,7 +21,7 @@ use wasm_encoder::{
 use wasm_encoder::{ImportSection, Instruction, Module, TypeSection, ValType as WasmValType};
 use wasm_junction::__engine::{
     CompiledComponent, Engine, ImportDispatcher, InvocationContext, WASI_HTTP_PROVIDER_NAME,
-    WASI_PROVIDER_NAME,
+    WASI_PROVIDER_NAME, import_dispatcher,
 };
 use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatures};
 use wasm_junction::{
@@ -1243,10 +1243,10 @@ async fn completed_invocation_cleans_up_retained_host_resources() {
 #[wasm_bindgen_test]
 async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     let host = ResourceHost::default();
-    let (app, component) = resource_app(host.clone()).await;
+    let component = resource_app(host.clone()).await;
 
     let owned = one_resource(
-        &call_resource_host(&app, "[constructor]session", vec![Val::from("Lin")]).await,
+        &call_resource_host(&component, "[constructor]session", vec![Val::from("Lin")]).await,
     );
     let borrowed = owned.borrow();
     let inspected = component
@@ -1271,11 +1271,12 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     let [Val::Resource(returned)] = returned.as_slice() else {
         panic!("guest did not return the owned session")
     };
-    drop_host_resource(&app, returned.clone()).await;
+    drop_host_resource(&component, returned.clone()).await;
     assert_eq!(host.active_resources(), 0);
 
-    let file =
-        one_resource(&call_resource_host(&app, "open-file", vec![Val::from("notes.txt")]).await);
+    let file = one_resource(
+        &call_resource_host(&component, "open-file", vec![Val::from("notes.txt")]).await,
+    );
     let error = component
         .call(
             RESOURCE_CLIENT,
@@ -1290,7 +1291,7 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
             .to_string()
             .contains("does not match the resource type")
     );
-    drop_host_resource(&app, file).await;
+    drop_host_resource(&component, file).await;
 }
 
 struct WrongResourceResult;
@@ -1341,22 +1342,20 @@ async fn provider_resource_results_match_the_import_signature() {
     );
 }
 
-async fn resource_app(host: ResourceHost) -> (App, Loaded) {
+async fn resource_app(host: ResourceHost) -> Loaded {
     let app = App::builder().engine(JcoEngine::new()).build().unwrap();
-    let component = app
-        .load(
-            "resource-client",
-            Component::from_bytes(resource_component()).unwrap(),
-        )
-        .link(host.provided())
-        .await
-        .unwrap();
-    (app, component)
+    app.load(
+        "resource-client",
+        Component::from_bytes(resource_component()).unwrap(),
+    )
+    .link(host.provided())
+    .await
+    .unwrap()
 }
 
-async fn call_resource_host(app: &App, function: &str, args: Vals) -> Vals {
+async fn call_resource_host(component: &Loaded, function: &str, args: Vals) -> Vals {
     ImportDispatcher::call(
-        app,
+        &*import_dispatcher(component).unwrap(),
         InvocationContext::default(),
         Arc::from("resource-client"),
         Arc::from(wasm_junction_conformance::RESOURCE_HOST),
@@ -1367,9 +1366,9 @@ async fn call_resource_host(app: &App, function: &str, args: Vals) -> Vals {
     .unwrap()
 }
 
-async fn drop_host_resource(app: &App, resource: Resource) {
+async fn drop_host_resource(component: &Loaded, resource: Resource) {
     ImportDispatcher::drop_resource(
-        app,
+        &*import_dispatcher(component).unwrap(),
         InvocationContext::default(),
         Arc::from("resource-client"),
         resource,

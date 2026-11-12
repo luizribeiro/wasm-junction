@@ -14,7 +14,7 @@ use support::{
 };
 use wasm_junction::__engine::{
     CompiledComponent, Engine, EngineCall, EngineFacts, EngineTargetCall, ImportDispatcher,
-    ImportTarget, InvocationContext,
+    ImportTarget, InvocationContext, import_dispatcher,
 };
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
@@ -1227,6 +1227,25 @@ fn stale_typed_handle_does_not_bind_or_lease_reused_name() {
 }
 
 #[test]
+fn stale_loaded_component_has_no_import_dispatcher() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let load = || {
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(journal_bindings::clock::provider(UnusedHost))
+    };
+    let old = block_on(load()).unwrap();
+    assert!(import_dispatcher(&old).is_ok());
+
+    block_on(old.unload().force()).unwrap();
+    let _replacement = block_on(load()).unwrap();
+    assert_eq!(
+        import_dispatcher(&old).err(),
+        Some(wasm_junction::LookupError::Unloaded)
+    );
+}
+
+#[test]
 fn component_name_host_is_reserved() {
     let app = App::builder().engine(FakeEngine).build().unwrap();
     let error = block_on(app.load(
@@ -1370,7 +1389,7 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
         wit_component(CONTEXT_WIT, "target-component", "callee"),
     ))
     .unwrap();
-    block_on(
+    let calling = block_on(
         app.load(
             "caller",
             wit_component(CONTEXT_WIT, "caller-component", "caller"),
@@ -1378,10 +1397,11 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
         .link_component(&callee),
     )
     .unwrap();
+    let imports = import_dispatcher(&calling).unwrap();
 
     let context = InvocationContext::with(ContextMarker(42));
     let attached = block_on(ImportDispatcher::call(
-        &app,
+        &*imports,
         context.clone(),
         Arc::from("caller"),
         Arc::from(CONTEXT_TARGET),
@@ -1392,7 +1412,7 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
     assert_eq!(attached, [Val::Tuple(vec![Val::U32(42), Val::U32(7)])]);
 
     let sibling = block_on(ImportDispatcher::call(
-        &app,
+        &*imports,
         context.clone(),
         Arc::from("caller"),
         Arc::from(CONTEXT_TARGET),
@@ -1411,7 +1431,7 @@ fn middleware_data_reaches_provider_context() {
         .middleware(AttachInvocationData)
         .build()
         .unwrap();
-    block_on(
+    let calling = block_on(
         app.load(
             "caller",
             wit_component(CONTEXT_WIT, "caller-component", "caller"),
@@ -1419,9 +1439,10 @@ fn middleware_data_reaches_provider_context() {
         .link(context_bindings::target::provider(ContextProvider)),
     )
     .unwrap();
+    let imports = import_dispatcher(&calling).unwrap();
 
     let values = block_on(ImportDispatcher::call(
-        &app,
+        &*imports,
         InvocationContext::with(ContextMarker(42)),
         Arc::from("caller"),
         Arc::from(CONTEXT_TARGET),

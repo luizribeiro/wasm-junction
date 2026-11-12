@@ -792,6 +792,33 @@ impl App {
         provider.drop_resource(cx, resource)
     }
 
+    fn emit_engine_event(&self, event: EngineEvent) {
+        match event {
+            EngineEvent::ResourceDrop {
+                invocation,
+                resource,
+            } => self.emit_resource_drop(invocation, &resource),
+            EngineEvent::ChannelOpen {
+                invocation,
+                stream,
+                direction,
+            } => self.emit(&Event::ChannelOpen {
+                invocation,
+                stream,
+                direction,
+            }),
+            EngineEvent::ChannelClose {
+                invocation,
+                stream,
+                direction,
+            } => self.emit(&Event::ChannelClose {
+                invocation,
+                stream,
+                direction,
+            }),
+        }
+    }
+
     fn emit_resource_drop(&self, invocation: InvocationId, resource: &Resource) {
         self.emit(&Event::ResourceDrop {
             invocation,
@@ -1159,82 +1186,15 @@ impl ImportDispatcher for GenerationImports {
         caller: Arc<str>,
         resource: Resource,
     ) -> BoxFuture<'_, Result<(), CallError>> {
-        ImportDispatcher::drop_resource(&self.app, context, caller, resource)
-    }
-
-    fn emit(&self, event: EngineEvent) {
-        ImportDispatcher::emit(&self.app, event);
-    }
-}
-
-impl ImportDispatcher for App {
-    fn call(
-        &self,
-        context: InvocationContext,
-        caller: Arc<str>,
-        interface: Arc<str>,
-        function: Arc<str>,
-        args: Vals,
-    ) -> BoxFuture<'_, Result<Vals, CallError>> {
         Box::pin(async move {
-            let compiled = self
-                .lock_components()
-                .get(caller.as_ref())
-                .map(|component| component.generation.compiled.clone())
-                .ok_or_else(|| self.component_unavailable(&caller))?;
-            self.call_import(&*compiled, context, caller, interface, function, args)
-                .await
-        })
-    }
-
-    fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>> {
-        Box::pin(self.call_engine_import(call))
-    }
-
-    fn drop_resource(
-        &self,
-        context: InvocationContext,
-        caller: Arc<str>,
-        resource: Resource,
-    ) -> BoxFuture<'_, Result<(), CallError>> {
-        Box::pin(async move {
-            let context = self.ensure_invocation_id(context)?;
+            let context = self.app.ensure_invocation_id(context)?;
             let context = CallContext::new(Caller::Component(caller), context);
-            self.drop_host_resource(&context, resource)
+            self.app.drop_host_resource(&context, resource)
         })
     }
 
     fn emit(&self, event: EngineEvent) {
-        match event {
-            EngineEvent::ResourceDrop {
-                invocation,
-                resource,
-            } => self.emit_resource_drop(invocation, &resource),
-            EngineEvent::ChannelOpen {
-                invocation,
-                stream,
-                direction,
-            } => App::emit(
-                self,
-                &Event::ChannelOpen {
-                    invocation,
-                    stream,
-                    direction,
-                },
-            ),
-            EngineEvent::ChannelClose {
-                invocation,
-                stream,
-                direction,
-            } => App::emit(
-                self,
-                &Event::ChannelClose {
-                    invocation,
-                    stream,
-                    direction,
-                },
-            ),
-        }
+        self.app.emit_engine_event(event);
     }
 }
 
@@ -1736,6 +1696,16 @@ impl Loaded {
         &self.name
     }
 
+    fn current<'a>(
+        &self,
+        components: &'a BTreeMap<String, LoadedComponent>,
+    ) -> Result<&'a LoadedComponent, LookupError> {
+        components
+            .get(self.name())
+            .filter(|component| Arc::ptr_eq(&component.identity, &self.identity))
+            .ok_or(LookupError::Unloaded)
+    }
+
     /// Returns a generated handle for calling one exported interface.
     ///
     /// The typed handle follows reloads and, while alive, counts as a dependent that can prevent a
@@ -1747,10 +1717,7 @@ impl Loaded {
     /// [`LookupError::MissingExport`] when it does not export `I`.
     pub fn get<I: InterfaceHandle>(&self) -> Result<I, LookupError> {
         let components = self.app.lock_components();
-        let component = components
-            .get(self.name())
-            .filter(|component| Arc::ptr_eq(&component.identity, &self.identity))
-            .ok_or(LookupError::Unloaded)?;
+        let component = self.current(&components)?;
         if !component.exports_interface(I::INTERFACE) {
             return Err(LookupError::MissingExport {
                 component: self.name().to_owned(),
@@ -1759,6 +1726,22 @@ impl Loaded {
         }
         let handle = Handle::for_loaded(self.app.clone(), component, I::INTERFACE);
         Ok(I::from_loaded(handle))
+    }
+
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "import dispatchers use the engine-neutral Arc contract while browser calls stay on one thread"
+        )
+    )]
+    pub(crate) fn import_dispatcher(&self) -> Result<Arc<dyn ImportDispatcher>, LookupError> {
+        let components = self.app.lock_components();
+        let component = self.current(&components)?;
+        Ok(Arc::new(GenerationImports {
+            app: self.app.clone(),
+            compiled: component.generation.compiled.clone(),
+        }))
     }
 
     /// Calls an exported function without generated bindings.
@@ -3289,7 +3272,11 @@ mod tests {
                 },
             },
         );
-        let values = ready(app.call_engine(EngineCall::new(
+        let imports = GenerationImports {
+            app,
+            compiled: Arc::new(StreamGeneration),
+        };
+        let values = ready(imports.call_engine(EngineCall::new(
             InvocationContext::default(),
             Arc::from("guest"),
             Arc::from(INTERFACE),
@@ -3313,22 +3300,16 @@ mod tests {
             .unwrap();
 
         let invocation = InvocationId::__from_counter(9);
-        ImportDispatcher::emit(
-            &app,
-            EngineEvent::ChannelOpen {
-                invocation,
-                stream: 7,
-                direction: crate::ChannelDirection::HostToGuest,
-            },
-        );
-        ImportDispatcher::emit(
-            &app,
-            EngineEvent::ChannelClose {
-                invocation,
-                stream: 7,
-                direction: crate::ChannelDirection::HostToGuest,
-            },
-        );
+        app.emit_engine_event(EngineEvent::ChannelOpen {
+            invocation,
+            stream: 7,
+            direction: crate::ChannelDirection::HostToGuest,
+        });
+        app.emit_engine_event(EngineEvent::ChannelClose {
+            invocation,
+            stream: 7,
+            direction: crate::ChannelDirection::HostToGuest,
+        });
 
         assert_eq!(
             *events.lock().unwrap(),
@@ -3384,7 +3365,10 @@ mod tests {
         let app = App::builder().engine(ExplicitEngine).build().unwrap();
         let target = ComponentTarget {
             compiled: Arc::new(StreamGeneration),
-            imports: Arc::new(app),
+            imports: Arc::new(GenerationImports {
+                app,
+                compiled: Arc::new(StreamGeneration),
+            }),
             context: InvocationContext::default(),
             component: Arc::from("destination"),
             component_boundary: true,

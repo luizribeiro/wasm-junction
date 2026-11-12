@@ -8,7 +8,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 use std::task::{Poll, Waker};
 
-use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
+use wasm_junction::__engine::{
+    CompiledComponent, Engine, ImportDispatcher, InvocationContext, import_dispatcher,
+};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
     Provided, Resource, Val, ValType, Vals,
@@ -242,7 +244,6 @@ pub struct RoutedFixture {
 /// A loaded host-resource component and its provider.
 #[derive(Debug)]
 pub struct ResourceFixture {
-    app: App,
     component: Loaded,
     host: ResourceHost,
     trace: Trace,
@@ -333,7 +334,6 @@ impl ResourceFixture {
             .await
             .map_err(FixtureError::source)?;
         Ok(Self {
-            app,
             component,
             host,
             trace,
@@ -352,8 +352,10 @@ impl ResourceFixture {
     }
 
     async fn profile_dropped(&self, id: u32) -> Result<Vals, CallError> {
+        let imports = import_dispatcher(&self.component)
+            .map_err(|error| CallError::unavailable(error.to_string()))?;
         ImportDispatcher::call(
-            &self.app,
+            &*imports,
             InvocationContext::default(),
             Arc::from("resource-client"),
             Arc::from(RESOURCE_HOST),

@@ -97,6 +97,18 @@ pub mod __engine {
         component.type_imports()
     }
 
+    /// Returns the dispatcher that serves a loaded component's guest imports.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LookupError::Unloaded`](crate::LookupError::Unloaded) once the component is
+    /// unloaded.
+    pub fn import_dispatcher(
+        loaded: &crate::Loaded,
+    ) -> Result<std::sync::Arc<dyn ImportDispatcher>, crate::LookupError> {
+        loaded.import_dispatcher()
+    }
+
     pub use wasm_junction_core::{
         Access, CompiledComponent, Engine, EngineCall, EngineCallParts, EngineEvent, EngineFacts,
         EngineTargetCall, ImportDispatcher, ImportTarget, InvocationContext,

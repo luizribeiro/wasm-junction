@@ -16,15 +16,17 @@ use std::time::Duration;
 
 #[cfg(feature = "wasi")]
 use test_directory::TestDirectory;
-use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
+use wasm_junction::__engine::{
+    CompiledComponent, Engine, ImportDispatcher, InvocationContext, import_dispatcher,
+};
 use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatures};
+#[cfg(feature = "wasi")]
+use wasm_junction::Caller;
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    InterfaceHandle, LifecycleError, Middleware, Next, Resource, Signature, TrapCode, Val, ValType,
-    Vals,
+    InterfaceHandle, LifecycleError, Loaded, Middleware, Next, Resource, Signature, TrapCode, Val,
+    ValType, Vals,
 };
-#[cfg(feature = "wasi")]
-use wasm_junction::{Caller, Loaded};
 #[cfg(feature = "wasi")]
 use wasm_junction_conformance::ConsentGate;
 use wasm_junction_conformance::{
@@ -88,9 +90,9 @@ fn loaded(engine: &WasmtimeEngine) -> Fixture {
     block_on(Fixture::new(engine.clone())).unwrap()
 }
 
-fn call_resource_host(app: &App, function: &str, args: Vals) -> Vals {
+fn call_resource_host(component: &Loaded, function: &str, args: Vals) -> Vals {
     block_on(ImportDispatcher::call(
-        app,
+        &*import_dispatcher(component).unwrap(),
         InvocationContext::default(),
         Arc::from("resource-client"),
         Arc::from(RESOURCE_HOST),
@@ -100,9 +102,9 @@ fn call_resource_host(app: &App, function: &str, args: Vals) -> Vals {
     .unwrap()
 }
 
-fn drop_host_resource(app: &App, resource: Resource) {
+fn drop_host_resource(component: &Loaded, resource: Resource) {
     block_on(ImportDispatcher::drop_resource(
-        app,
+        &*import_dispatcher(component).unwrap(),
         InvocationContext::default(),
         Arc::from("resource-client"),
         resource,
@@ -570,7 +572,7 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     .unwrap();
 
     let owned = one_resource(&call_resource_host(
-        &app,
+        &component,
         "[constructor]session",
         vec![Val::from("Lin")],
     ));
@@ -596,11 +598,11 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
         panic!("guest did not return the owned session");
     };
     assert_eq!(host.active_resources(), 1);
-    drop_host_resource(&app, returned.clone());
+    drop_host_resource(&component, returned.clone());
     assert_eq!(host.active_resources(), 0);
 
     let file = one_resource(&call_resource_host(
-        &app,
+        &component,
         "open-file",
         vec![Val::from("notes.txt")],
     ));
@@ -618,7 +620,7 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
         "{error}"
     );
     assert_eq!(host.active_resources(), 1);
-    drop_host_resource(&app, file);
+    drop_host_resource(&component, file);
 }
 
 #[test]
@@ -645,7 +647,7 @@ fn guest_created_resources_return_normally() {
         let Val::Resource(resource) = value else {
             panic!("guest returned a non-resource session");
         };
-        drop_host_resource(&app, resource.clone());
+        drop_host_resource(&component, resource.clone());
     }
     assert_eq!(host.active_resources(), 0);
 }
