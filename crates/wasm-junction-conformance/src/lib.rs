@@ -233,6 +233,12 @@ pub fn reload_breaking_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/reload-breaking.wasm"))
 }
 
+/// Returns a reload fixture with an incompatible greeter function shape.
+#[must_use]
+pub fn reload_shape_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/reload-shape.wasm"))
+}
+
 /// Returns the reload fixture's routed caller.
 #[must_use]
 pub fn reload_writer_component() -> &'static [u8] {

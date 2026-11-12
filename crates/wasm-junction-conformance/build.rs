@@ -13,6 +13,7 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=resource-wit");
     println!("cargo::rerun-if-changed=resource-stream-wit");
     println!("cargo::rerun-if-changed=reload-wit");
+    println!("cargo::rerun-if-changed=reload-shape-wit");
     println!("cargo::rerun-if-changed=relink-wit");
     println!("cargo::rerun-if-changed=stream-wit");
     println!("cargo::rerun-if-changed=value-stream-wit");
@@ -76,6 +77,7 @@ fn main() -> io::Result<()> {
         ("reload_v2_guest.wasm", "reload-v2.wasm"),
         ("reload_v3_guest.wasm", "reload-v3.wasm"),
         ("reload_breaking_guest.wasm", "reload-breaking.wasm"),
+        ("reload_shape_guest.wasm", "reload-shape.wasm"),
         ("reload_writer_guest.wasm", "reload-writer.wasm"),
     ] {
         build("guest/Cargo.toml", binary, output)?;

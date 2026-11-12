@@ -1,0 +1,9 @@
+package example:reload@0.1.1;
+
+interface greeter {
+  greet: func(name: string) -> u32;
+}
+
+world greeter-component {
+  export greeter;
+}
