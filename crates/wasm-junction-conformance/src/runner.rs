@@ -1885,6 +1885,78 @@ pub async fn run_session_refusals_drop_at_issuer(
     Ok(())
 }
 
+/// Lends a session to a component that is then relinked to a provider with equal session ids.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the lent borrow fails before the relink, or reaches the new
+/// provider after it.
+pub async fn run_lent_borrow_bound_to_issuer(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let app = App::builder()
+        .engine(engine)
+        .build()
+        .map_err(FixtureError::source)?;
+    let (first, second) = (ResourceHost::default(), ResourceHost::default());
+    let second_link = second.clone().provided();
+    let component = reload_component(resource_component())?;
+    let first_link = first.clone().provided();
+    let mut loaded = Vec::new();
+    for (name, link) in [
+        ("owner", first_link.clone()),
+        ("borrower", first_link),
+        ("other", second_link.clone()),
+    ] {
+        loaded.push(
+            app.load(name, component.clone())
+                .link(link)
+                .await
+                .map_err(FixtureError::source)?,
+        );
+    }
+    let [owner, borrower, other] = loaded.as_slice() else {
+        return Err(FixtureError::new("resource clients were not loaded"));
+    };
+    let session = first_session(owner).await?;
+    first_session(other).await?;
+
+    let inspect = || {
+        borrower.call(
+            RESOURCE_CLIENT,
+            "inspect",
+            vec![Val::Resource(session.borrow())],
+        )
+    };
+    expect_values(inspect().await, "profile:Ada")?;
+    borrower.relink(second_link).map_err(FixtureError::source)?;
+    expect_unavailable(
+        inspect().await,
+        &["session#0", "not issued by the provider"],
+    )?;
+    if second.profile_calls() != 0 {
+        return Err(FixtureError::new("a lent borrow reached the new provider"));
+    }
+    Ok(())
+}
+
+async fn first_session(component: &Loaded) -> Result<Resource, FixtureError> {
+    match component
+        .call(RESOURCE_CLIENT, "return-sessions", Vec::new())
+        .await
+        .map_err(FixtureError::source)?
+        .as_slice()
+    {
+        [Val::List(sessions)] => match sessions.first() {
+            Some(Val::Resource(session)) => Ok(session.clone()),
+            _ => Err(FixtureError::new("component returned no session")),
+        },
+        values => Err(FixtureError::new(format!(
+            "unexpected sessions: {values:?}"
+        ))),
+    }
+}
+
 async fn load_session_signer(
     app: &App,
     name: &str,

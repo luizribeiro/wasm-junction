@@ -671,21 +671,19 @@ pub(crate) fn lower_resource(
             expected_definition.name.clone(),
         )
     };
-    let retain = validate_resource_lowering(
+    validate_resource_lowering(
         resource,
         &expected_interface,
         &expected_name,
         expected.ownership,
     )
     .map_err(wasmtime::Error::new)?;
-    if retain {
-        store
-            .as_context_mut()
-            .data_mut()
-            .held_resources
-            .retain_lowered(resource.clone())
-            .map_err(wasmtime::Error::new)?;
-    }
+    store
+        .as_context_mut()
+        .data_mut()
+        .held_resources
+        .retain_lowered(resource.clone())
+        .map_err(wasmtime::Error::new)?;
     // Constructing a Wasmtime borrow is valid here, but registering it in the host table requires
     // a canonical call scope that does not exist until Wasmtime lowers the declared borrow.
     let dynamic = ResourceDynamic::new_own(resource.id(), runtime_type);

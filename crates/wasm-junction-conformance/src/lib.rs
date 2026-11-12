@@ -52,11 +52,11 @@ pub use runner::{
     run, run_chain_relink_then_unload, run_component_link_signature_mismatch, run_consent_gate,
     run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_reload,
     run_failed_relinks, run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_name_reuse_during_call, run_pinned_caller_imports,
-    run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
-    run_reload, run_reload_all_atomicity, run_reload_between_imports,
-    run_reload_function_shape_change, run_resource_refusal, run_resources, run_routed,
-    run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
+    run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_name_reuse_during_call,
+    run_pinned_caller_imports, run_pinned_import_signature, run_relink, run_relink_refusal,
+    run_relink_signature_validation, run_reload, run_reload_all_atomicity,
+    run_reload_between_imports, run_reload_function_shape_change, run_resource_refusal,
+    run_resources, run_routed, run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
     run_session_refusals_drop_at_issuer, run_session_signing, run_streams, run_typed_handles,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
