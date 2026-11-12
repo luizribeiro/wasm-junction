@@ -1,6 +1,7 @@
 //! End-to-end conformance checks for the native engine.
 
-use std::future::{IntoFuture, poll_fn};
+use std::future::{Future, IntoFuture, poll_fn};
+use std::pin::Pin;
 #[cfg(feature = "wasi")]
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,9 +26,11 @@ use wasm_junction_conformance::{
     RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER,
     TRAP_PROBE, Trace, WRITER, component, cycle_a_component, cycle_b_component,
     reload_v1_component, reload_v2_component, reload_v3_component, resource_component, run,
-    run_cycle, run_dropped_reload, run_guest_resource_forgery, run_host_owned_resource_lending,
-    run_relink, run_reload, run_resource_refusal, run_resources, run_routed, sample_note,
-    translator_component, trap_component, writer_component,
+    run_consent_gate, run_cycle, run_dropped_reload, run_failed_relinks, run_failed_reloads,
+    run_forced_break_and_heal, run_guest_resource_forgery, run_host_owned_resource_lending,
+    run_relink, run_relink_refusal, run_reload, run_reload_between_imports, run_resource_refusal,
+    run_resources, run_routed, run_typed_handles, sample_note, translator_component,
+    trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -110,6 +113,11 @@ fn successful_scenario_matches_the_engine_neutral_trace() {
     block_on(run(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
+#[test]
+fn consent_gate_releases_before_the_provider_runs() {
+    block_on(run_consent_gate(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
 struct UncalledProvider;
 
 #[cfg(feature = "wasi")]
@@ -183,8 +191,17 @@ fn conformance_relink_scenario_with_trace() {
 }
 
 #[test]
+fn failed_relink_is_atomic_and_silent() {
+    block_on(run_failed_relinks(
+        WasmtimeEngine::new().unwrap(),
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
 fn revoke_with_deny_all_provider_mid_call() {
-    block_on(run_relink(WasmtimeEngine::new().unwrap())).unwrap();
+    block_on(run_relink_refusal(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
@@ -211,8 +228,7 @@ fn reload_scenario_progresses_on_a_current_thread_runtime() {
 
 #[test]
 fn later_import_sees_target_reload_mid_call() {
-    block_on(run_reload(WasmtimeEngine::new().unwrap())).unwrap();
-    block_on(run_cycle(WasmtimeEngine::new().unwrap())).unwrap();
+    block_on(run_reload_between_imports(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
@@ -227,12 +243,26 @@ fn dropped_reload_future_changes_nothing() {
 
 #[test]
 fn typed_handles_across_reload_and_forced_break() {
-    block_on(run_reload(WasmtimeEngine::new().unwrap())).unwrap();
+    block_on(run_typed_handles(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
 fn forced_break_then_heal_and_dangling_dependents() {
-    block_on(run_reload(WasmtimeEngine::new().unwrap())).unwrap();
+    block_on(run_forced_break_and_heal(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn failed_reload_leaves_old_version_and_emits_nothing() {
+    let invalid = Component::from_bytes([
+        0, 97, 115, 109, 13, 0, 1, 0, 1, 14, 0, 97, 115, 109, 1, 0, 0, 0, 5, 4, 1, 3, 0, 1,
+    ])
+    .unwrap();
+    block_on(run_failed_reloads(
+        WasmtimeEngine::new().unwrap(),
+        invalid,
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]
@@ -323,8 +353,22 @@ impl Engine for TrackingEngine {
     }
 }
 
+async fn park_slow_call<'a>(
+    greeter: &'a ReloadGreeter,
+    host: &ReloadHost,
+    name: &'a str,
+) -> Pin<Box<dyn Future<Output = Result<String, CallError>> + 'a>> {
+    let mut call = Box::pin(greeter.greet_slow(name));
+    poll_fn(|context| match call.as_mut().poll(context) {
+        Poll::Pending if host.entered() => Poll::Ready(()),
+        Poll::Pending => Poll::Pending,
+        Poll::Ready(result) => panic!("slow call ended early: {result:?}"),
+    })
+    .await;
+    call
+}
+
 #[test]
-#[allow(clippy::too_many_lines)]
 fn repeated_reloads_with_calls_pinned_to_each() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -351,26 +395,14 @@ fn repeated_reloads_with_calls_pinned_to_each() {
                 .await
                 .unwrap();
             let greeter = loaded.get::<ReloadGreeter>().unwrap();
-            let mut first = Box::pin(greeter.greet_slow("Ada"));
-            poll_fn(|context| match first.as_mut().poll(context) {
-                Poll::Pending if first_host.entered() => Poll::Ready(()),
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(result) => panic!("first call ended early: {result:?}"),
-            })
-            .await;
+            let first = park_slow_call(&greeter, &first_host, "Ada").await;
             loaded.relink(second_host.clone().provided()).unwrap();
             loaded
                 .reload(Component::from_bytes(reload_v2_component()).unwrap())
                 .await
                 .unwrap();
 
-            let mut second = Box::pin(greeter.greet_slow("Bob"));
-            poll_fn(|context| match second.as_mut().poll(context) {
-                Poll::Pending if second_host.entered() => Poll::Ready(()),
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(result) => panic!("second call ended early: {result:?}"),
-            })
-            .await;
+            let second = park_slow_call(&greeter, &second_host, "Bob").await;
             loaded.relink(third_host.provided()).unwrap();
             loaded
                 .reload(Component::from_bytes(reload_v3_component()).unwrap())

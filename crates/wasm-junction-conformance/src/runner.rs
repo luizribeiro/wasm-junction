@@ -331,6 +331,42 @@ pub async fn run_default() -> Result<Fixture, FixtureError> {
     check_fixture(Fixture::with_default_engine().await?).await
 }
 
+/// Checks that a consent gate releases the selected call before it reaches its provider.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the provider runs before release or the call does not resume.
+pub async fn run_consent_gate(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let gate = ConsentGate::new(crate::NOTES, "read");
+    let host = FixtureHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let summarizer = app
+        .load("summarizer", reload_component(component())?)
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    gate.park_next().map_err(FixtureError::source)?;
+    let call = summarizer.call(SUMMARIZER, "summarize", vec![Val::from("daily")]);
+    let mut call = std::pin::pin!(call);
+    expect_pending(call.as_mut(), "consent release").await?;
+    gate.wait_until_entered().await;
+    if host.reads() != 0 {
+        return Err(FixtureError::new("provider ran before consent release"));
+    }
+    gate.release();
+    call.await.map_err(FixtureError::source)?;
+    if host.reads() != 1 {
+        return Err(FixtureError::new(
+            "released call did not reach its provider",
+        ));
+    }
+    Ok(())
+}
+
 async fn check_fixture(fixture: Fixture) -> Result<Fixture, FixtureError> {
     let handle = fixture
         .component
@@ -645,88 +681,268 @@ pub async fn run_streams(engine: impl Engine + 'static) -> Result<StreamFixture,
     Ok(fixture)
 }
 
-/// Runs pinned, switched, refused, and forced reload calls with an exact lifecycle trace.
+/// Runs a pinned call while a replacement generation begins serving new calls.
 ///
 /// # Errors
 ///
 /// Returns [`FixtureError`] when setup, reload behavior, output, or tracing differs.
 pub async fn run_reload(engine: impl Engine + 'static) -> Result<(), FixtureError> {
-    let host = ReloadHost::default();
     let trace = Trace::with_lifecycle();
-    let app = App::builder()
-        .engine(engine)
-        .middleware(trace.clone())
-        .build()
-        .map_err(FixtureError::source)?;
-    let loaded_greeter = app
-        .load("greeter", reload_component(reload_v1_component())?)
-        .link(host.clone().provided())
-        .await
-        .map_err(FixtureError::source)?;
-    let loaded_writer = app
-        .load("writer", reload_component(reload_writer_component())?)
-        .link(host.clone().provided())
-        .link_component(&loaded_greeter)
-        .await
-        .map_err(|error| FixtureError::new(format!("writer load failed: {error}")))?;
-    let greeter = loaded_greeter
+    let fixture = load_reload_pair(engine, trace.clone()).await?;
+    let greeter = fixture
+        .greeter
         .get::<ReloadGreeter>()
         .map_err(FixtureError::source)?;
-
-    pin_and_switch(&host, &greeter, &loaded_greeter, &loaded_writer).await?;
-    reload_between_writer_imports(&host, &loaded_greeter, &loaded_writer).await?;
-    force_break_and_heal(&host, &greeter, &loaded_greeter, &loaded_writer).await?;
-    loaded_greeter
-        .unload()
-        .force()
-        .await
-        .map_err(FixtureError::source)?;
-    if !reload_trace_matches(&trace.entries()) {
+    pin_and_switch(&fixture.host, &greeter, &fixture.greeter, &fixture.writer).await?;
+    if trace.entries() != crate::EXPECTED_PINNED_RELOAD_TRACE {
         return Err(FixtureError::new(format!(
-            "unexpected reload trace: {:#?}",
+            "unexpected pinned reload trace: {:#?}",
             trace.entries()
         )));
     }
     Ok(())
 }
 
-fn reload_trace_matches(actual: &[String]) -> bool {
-    const WRITE_ACROSS: &str =
-        "call host → writer example:reload/writer@0.1.0.write-across-reload(name=\"Lin\")";
-    const IMPORTED_GREET: &str =
-        "call writer → greeter example:reload/greeter@0.1.0.greet(name=\"Lin\")";
+/// Reloads a routed target while its caller is between two imported calls.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] when either hop observes the wrong generation or tracing differs.
+pub async fn run_reload_between_imports(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let fixture = load_reload_pair(engine, trace.clone()).await?;
+    reload_between_writer_imports(&fixture.host, &fixture.greeter, &fixture.writer).await?;
+    if trace.entries() != EXPECTED_RELOAD_TRACE {
+        return Err(FixtureError::new(format!(
+            "unexpected mid-call reload trace: {:#?}",
+            trace.entries()
+        )));
+    }
+    Ok(())
+}
 
-    if actual
-        .iter()
-        .map(String::as_str)
-        .eq(EXPECTED_RELOAD_TRACE.iter().copied())
-    {
-        return true;
+/// Checks typed handles across compatible and forced breaking reloads.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] when handle discovery, dispatch, or breaking-reload behavior differs.
+pub async fn run_typed_handles(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let host = FixtureHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .build()
+        .map_err(FixtureError::source)?;
+    let notes = app
+        .load("notes", reload_component(component())?)
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let summary = notes
+        .get::<summarizer::Summarizer>()
+        .map_err(FixtureError::source)?;
+    let summaries = app.all::<summarizer::Summarizer>();
+    if summaries.len() != 1 {
+        return Err(FixtureError::new(format!(
+            "expected one summaries handle, found {}",
+            summaries.len()
+        )));
+    }
+    expect_summary(&summary).await?;
+    for _ in 0..2 {
+        notes
+            .reload(reload_component(component())?)
+            .await
+            .map_err(FixtureError::source)?;
+        expect_summary(&summary).await?;
     }
 
-    let mut early_reload = EXPECTED_RELOAD_TRACE.to_vec();
-    let Some(write_index) = early_reload.iter().position(|entry| *entry == WRITE_ACROSS) else {
-        return false;
-    };
-    let Some(reload_offset) = early_reload[write_index..]
-        .iter()
-        .position(|entry| entry.starts_with("reload greeter "))
-    else {
-        return false;
-    };
-    let Some(greet_offset) = early_reload[write_index..]
-        .iter()
-        .position(|entry| *entry == IMPORTED_GREET)
-    else {
-        return false;
-    };
-    let reload = early_reload.remove(write_index + reload_offset);
-    early_reload.insert(write_index + greet_offset + 1, reload);
+    let breaking = reload_component(reload_breaking_component())?;
+    if !matches!(
+        notes.reload(breaking.clone()).await,
+        Err(LifecycleError::InUse { .. })
+    ) {
+        return Err(FixtureError::new(
+            "typed handles did not prevent a breaking reload",
+        ));
+    }
+    notes
+        .reload(breaking)
+        .force()
+        .await
+        .map_err(FixtureError::source)?;
+    expect_unavailable_summary(&summary).await?;
+    expect_unavailable_summary(&summaries[0].1).await?;
+    if !matches!(
+        notes.get::<summarizer::Summarizer>(),
+        Err(wasm_junction::LookupError::MissingExport { .. })
+    ) {
+        return Err(FixtureError::new(
+            "typed lookup did not report the removed export",
+        ));
+    }
 
-    actual
+    notes
+        .reload(reload_component(component())?)
+        .link(host.provided())
+        .await
+        .map_err(FixtureError::source)?;
+    expect_summary(&summary).await?;
+    drop(summary);
+    drop(summaries);
+    notes
+        .reload(reload_component(reload_breaking_component())?)
+        .await
+        .map_err(|error| {
+            FixtureError::new(format!("released handle still blocked reload: {error}"))
+        })
+}
+
+/// Forces a breaking target reload, then heals its dangling dependent.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] when the dependent, unload, relink, or healing behavior differs.
+pub async fn run_forced_break_and_heal(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let fixture = load_reload_pair(engine, Trace::default()).await?;
+    force_break_and_heal(&fixture.host, &fixture.greeter, &fixture.writer).await
+}
+
+/// Checks reachable reload failures preserve the old generation and its links.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a failure changes dispatch, typed lookup, tracing, or recovery.
+pub async fn run_failed_reloads(
+    engine: impl Engine + 'static,
+    invalid: Component,
+    foreign_engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let host = ReloadHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let greeter = app
+        .load("greeter", reload_component(reload_v1_component())?)
+        .link(host.provided())
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
+
+    if !matches!(
+        greeter.reload(invalid).await,
+        Err(LifecycleError::Compile(_))
+    ) {
+        return Err(FixtureError::new(
+            "engine-invalid replacement did not fail compilation",
+        ));
+    }
+    assert_reload_unchanged(&greeter, &trace).await?;
+
+    if !matches!(
+        greeter
+            .reload(reload_component(reload_writer_component())?)
+            .await,
+        Err(LifecycleError::MissingImports(_))
+    ) {
+        return Err(FixtureError::new(
+            "replacement with a new import did not report missing imports",
+        ));
+    }
+    assert_reload_unchanged(&greeter, &trace).await?;
+
+    if !matches!(
+        greeter
+            .reload(reload_component(crate::owned_resource_component())?)
+            .await,
+        Err(LifecycleError::ResourceExports(_))
+    ) {
+        return Err(FixtureError::new(
+            "replacement with a resource export returned the wrong error",
+        ));
+    }
+    assert_reload_unchanged(&greeter, &trace).await?;
+
+    let foreign_host = ReloadHost::default();
+    let foreign_app = App::builder()
+        .engine(foreign_engine)
+        .build()
+        .map_err(FixtureError::source)?;
+    let foreign = foreign_app
+        .load("foreign", reload_component(reload_v2_component())?)
+        .link(foreign_host.provided())
+        .await
+        .map_err(FixtureError::source)?;
+    if !matches!(
+        greeter
+            .reload(reload_component(reload_writer_component())?)
+            .link_component(&foreign)
+            .await,
+        Err(LifecycleError::ForeignApp { .. })
+    ) {
+        return Err(FixtureError::new(
+            "replacement with a foreign link returned the wrong error",
+        ));
+    }
+    assert_reload_unchanged(&greeter, &trace).await?;
+
+    greeter
+        .reload(reload_component(reload_v2_component())?)
+        .await
+        .map_err(FixtureError::source)?;
+    expect_call(&greeter, RELOAD_GREETER, "greet", "Ada", "v2: hello, Ada").await
+}
+
+async fn assert_reload_unchanged(greeter: &Loaded, trace: &Trace) -> Result<(), FixtureError> {
+    expect_call(greeter, RELOAD_GREETER, "greet", "Ada", "v1: hello, Ada").await?;
+    let handle = greeter
+        .get::<ReloadGreeter>()
+        .map_err(FixtureError::source)?;
+    drop(handle);
+    if trace
+        .entries()
         .iter()
-        .map(String::as_str)
-        .eq(early_reload.iter().copied())
+        .any(|entry| entry.starts_with("reload "))
+    {
+        return Err(FixtureError::new("failed reload emitted an event"));
+    }
+    Ok(())
+}
+
+struct ReloadFixture {
+    host: ReloadHost,
+    greeter: Loaded,
+    writer: Loaded,
+}
+
+async fn load_reload_pair(
+    engine: impl Engine + 'static,
+    trace: Trace,
+) -> Result<ReloadFixture, FixtureError> {
+    let host = ReloadHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace)
+        .build()
+        .map_err(FixtureError::source)?;
+    let greeter = app
+        .load("greeter", reload_component(reload_v1_component())?)
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let writer = app
+        .load("writer", reload_component(reload_writer_component())?)
+        .link(host.clone().provided())
+        .link_component(&greeter)
+        .await
+        .map_err(|error| FixtureError::new(format!("writer load failed: {error}")))?;
+    Ok(ReloadFixture {
+        host,
+        greeter,
+        writer,
+    })
 }
 
 async fn pin_and_switch(
@@ -782,31 +998,22 @@ async fn reload_between_writer_imports(
     let across = loaded_writer.call(RELOAD_WRITER, "write-across-reload", vec![Val::from("Lin")]);
     let mut across = std::pin::pin!(across);
     expect_pending(across.as_mut(), "writer gate").await?;
+    host.wait_until_entered().await;
     loaded_greeter
-        .reload(reload_component(reload_v1_component())?)
+        .reload(reload_component(reload_v2_component())?)
         .await
         .map_err(|error| FixtureError::new(format!("mid-call reload failed: {error}")))?;
     host.release();
-    expect_values(across.await, "v2: hello, Lin; v1: hello, Lin")?;
+    expect_values(across.await, "v1: hello, Lin; v2: hello, Lin")?;
     Ok(())
 }
 
 async fn force_break_and_heal(
     host: &ReloadHost,
-    greeter: &ReloadGreeter,
     loaded_greeter: &Loaded,
     loaded_writer: &Loaded,
 ) -> Result<(), FixtureError> {
     let breaking = reload_component(reload_breaking_component())?;
-    let Err(error) = loaded_greeter.reload(breaking.clone()).await else {
-        return Err(FixtureError::new("breaking reload unexpectedly succeeded"));
-    };
-    let message = error.to_string();
-    let expected = "component `greeter` is in use; dependents: host handle for `greeter` uses \
-                    `example:reload/greeter@0.1.0`, writer";
-    if message != expected {
-        return Err(FixtureError::new(format!("unnamed dependents: {error}")));
-    }
     loaded_greeter
         .reload(breaking)
         .force()
@@ -844,32 +1051,30 @@ async fn force_break_and_heal(
         )));
     }
     loaded_greeter
-        .reload(reload_component(reload_v2_component())?)
+        .reload(reload_component(crate::reload_v3_component())?)
         .link(host.clone().provided())
         .await
         .map_err(|error| FixtureError::new(format!("healing reload failed: {error}")))?;
-    if greeter
-        .greet_slow("Healed")
-        .await
-        .map_err(FixtureError::source)?
-        != "v2: hello, Healed"
-    {
-        return Err(FixtureError::new(
-            "typed handle did not follow the healed version",
-        ));
-    }
+    expect_call(
+        loaded_greeter,
+        RELOAD_GREETER,
+        "greet",
+        "Healed",
+        "v3: hello, Healed",
+    )
+    .await?;
     expect_call(
         loaded_writer,
         RELOAD_WRITER,
         "write",
         "Lin",
-        "v2: hello, Lin",
+        "v3: hello, Lin",
     )
     .await?;
     Ok(())
 }
 
-/// Runs live provider relinks across guest and middleware suspension points.
+/// Runs live provider and component relinks across suspension and call boundaries.
 ///
 /// # Errors
 ///
@@ -897,6 +1102,24 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
         .link(key_1.clone().provided())
         .await
         .map_err(FixtureError::source)?;
+    let deepl_host = RoutedHost::default();
+    let google_host = RoutedHost::default();
+    let deepl = app
+        .load("deepl", reload_component(translator_component())?)
+        .link(deepl_host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let google = app
+        .load("google", reload_component(translator_component())?)
+        .link(google_host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let writer = app
+        .load("writer", reload_component(writer_component())?)
+        .link_component(&deepl)
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
 
     guest_gate.park_next().map_err(FixtureError::source)?;
     let first = summariser.call(KEY_SUMMARIES, "summarize", vec![Val::from("note")]);
@@ -920,6 +1143,58 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
     sign_gate.release();
     expect_values(parked.await, "key-2:note,key-1:note")?;
 
+    expect_values(
+        writer
+            .call(crate::WRITER, "write", vec![Val::from("draft")])
+            .await,
+        "host: draft #1",
+    )?;
+    writer
+        .relink_component(&google)
+        .map_err(FixtureError::source)?;
+    expect_values(
+        writer
+            .call(crate::WRITER, "write", vec![Val::from("draft")])
+            .await,
+        "host: draft #1",
+    )?;
+    if deepl_host.callers() != [wasm_junction::Caller::Component(Arc::from("deepl"))]
+        || google_host.callers() != [wasm_junction::Caller::Component(Arc::from("google"))]
+    {
+        return Err(FixtureError::new(
+            "component relink did not switch the writer's translator",
+        ));
+    }
+    if trace.entries() != crate::EXPECTED_RELINK_TRACE {
+        return Err(FixtureError::new(format!(
+            "unexpected relink trace: {:#?}",
+            trace.entries()
+        )));
+    }
+    Ok(())
+}
+
+/// Revokes a provider while one call is between imported hops.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the current or a later call reaches an allowed provider.
+pub async fn run_relink_refusal(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let guest_gate = ConsentGate::new("example:keys/gate@0.1.0", "wait");
+    let app = App::builder()
+        .engine(engine)
+        .middleware(guest_gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let summariser = app
+        .load(
+            "summariser",
+            Component::from_bytes(relink_summariser_component()).map_err(FixtureError::source)?,
+        )
+        .link(OpenGate.provided())
+        .link(KeyStore::new("key-1").provided())
+        .await
+        .map_err(FixtureError::source)?;
     let denied = KeyStore::deny_all();
     guest_gate.park_next().map_err(FixtureError::source)?;
     let revoked = summariser.call(KEY_SUMMARIES, "summarize", vec![Val::from("note")]);
@@ -941,12 +1216,81 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
             denied.calls()
         )));
     }
-    if !trace
+    Ok(())
+}
+
+/// Checks rejected component relinks without changing the working link.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if validation order, link atomicity, or lifecycle tracing differs.
+pub async fn run_failed_relinks(
+    engine: impl Engine + 'static,
+    foreign_engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let host = RoutedHost::default();
+    let translator = app
+        .load("translator", reload_component(translator_component())?)
+        .link(host.provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let writer = app
+        .load("writer", reload_component(writer_component())?)
+        .link_component(&translator)
+        .await
+        .map_err(FixtureError::source)?;
+    let foreign_app = App::builder()
+        .engine(foreign_engine)
+        .build()
+        .map_err(FixtureError::source)?;
+    let foreign_writer = foreign_app
+        .load("writer", reload_component(writer_component())?)
+        .link_component(&translator)
+        .await;
+    if !matches!(foreign_writer, Err(LifecycleError::ForeignApp { .. })) {
+        return Err(FixtureError::new(
+            "foreign setup did not reject its cross-application link",
+        ));
+    }
+    let foreign_writer = foreign_app
+        .load("writer", reload_component(translator_component())?)
+        .link(RoutedHost::default().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
+
+    if !matches!(
+        writer.relink_component(&writer),
+        Err(LifecycleError::SelfLink)
+    ) {
+        return Err(FixtureError::new("self relink returned the wrong error"));
+    }
+    if !matches!(
+        writer.relink_component(&foreign_writer),
+        Err(LifecycleError::ForeignApp { .. })
+    ) {
+        return Err(FixtureError::new(
+            "foreign application was not checked before the matching name",
+        ));
+    }
+    expect_values(
+        writer
+            .call(crate::WRITER, "write", vec![Val::from("still-linked")])
+            .await,
+        "host[session=missing, hop=writer-to-translator]: still-linked #1",
+    )?;
+    if trace
         .entries()
         .iter()
-        .any(|entry| entry == "relink summariser [example:keys/store@0.1.0]")
+        .any(|entry| entry.starts_with("relink "))
     {
-        return Err(FixtureError::new("relink trace entry was missing"));
+        return Err(FixtureError::new("failed relink emitted an event"));
     }
     Ok(())
 }
@@ -1085,6 +1429,29 @@ pub async fn run_dropped_reload(engine: impl Engine + 'static) -> Result<(), Fix
     expect_call(&greeter, RELOAD_GREETER, "greet", "Ada", "v2: hello, Ada").await
 }
 
+async fn expect_summary(handle: &summarizer::Summarizer) -> Result<(), FixtureError> {
+    let result = handle
+        .summarize("daily")
+        .await
+        .map_err(FixtureError::source)?;
+    if result.is_ok() {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "summary handle returned a guest error: {result:?}"
+        )))
+    }
+}
+
+async fn expect_unavailable_summary(handle: &summarizer::Summarizer) -> Result<(), FixtureError> {
+    match handle.summarize("daily").await {
+        Err(error) if error.kind() == CallErrorKind::Unavailable => Ok(()),
+        other => Err(FixtureError::new(format!(
+            "broken summary handle was not unavailable: {other:?}"
+        ))),
+    }
+}
+
 async fn expect_pending<F: Future<Output = Result<Vals, CallError>>>(
     mut future: std::pin::Pin<&mut F>,
     point: &str,
@@ -1111,7 +1478,7 @@ fn expect_refused(result: Result<Vals, CallError>) -> Result<(), FixtureError> {
     match result {
         Err(error) if error.kind() == CallErrorKind::Refused => Ok(()),
         other => Err(FixtureError::new(format!(
-            "revoked signing call was not refused: {other:?}"
+            "expected a refused call, got: {other:?}"
         ))),
     }
 }
