@@ -2,17 +2,23 @@
 
 #![cfg(feature = "wasi")]
 
+#[path = "support/test_directory.rs"]
+mod test_directory;
+
 use std::collections::BTreeSet;
+use std::future::IntoFuture;
 use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
+use test_directory::TestDirectory;
 use wasm_junction::wasi::{self, Access};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Loaded, Middleware, Next,
     Resource, Val, Vals,
 };
+use wasm_junction_conformance::ConsentGate;
 use wasm_junction_wasmtime::__engine::WASI_INTERFACES;
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
@@ -963,6 +969,133 @@ fn stdout_getter_opens_one_channel_and_drop_closes_it() {
     assert_eq!(events[0].stream, events[1].stream);
     assert_eq!(events[0].direction, events[1].direction);
     assert_eq!(events[0].invocation, events[1].invocation);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn wasi_narrowing_relink_in_flight_vs_next_call() {
+    let directory = TestDirectory::new("wasi-narrowing");
+    let file_gate = ConsentGate::new(
+        "wasi:filesystem/types@0.2.12",
+        "[method]descriptor.write-via-stream",
+    );
+    let socket_gate =
+        ConsentGate::new("wasi:sockets/tcp-create-socket@0.2.12", "create-tcp-socket");
+    let app = App::builder()
+        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .middleware(file_gate.clone())
+        .middleware(socket_gate.clone())
+        .build()
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let component = runtime
+        .block_on(
+            app.load("narrowing", Component::from_bytes(COMPONENT).unwrap())
+                .link(
+                    wasi::provider()
+                        .preopen(&directory.0, "/data", Access::ReadWrite)
+                        .sockets(true),
+                )
+                .into_future(),
+        )
+        .unwrap();
+
+    runtime.block_on(async {
+        file_gate.park_next().unwrap();
+        let (write, ()) = tokio::join!(
+            component.call(
+                EXPORT,
+                "write-file",
+                vec![Val::from("/data/note.txt"), Val::from("old access")],
+            ),
+            async {
+                file_gate.wait_until_entered().await;
+                component
+                    .relink(
+                        wasi::provider()
+                            .preopen(&directory.0, "/data", Access::ReadOnly)
+                            .sockets(false),
+                    )
+                    .unwrap();
+                file_gate.release();
+            }
+        );
+        assert_in_flight_write_succeeded(&write.unwrap());
+        assert_eq!(
+            std::fs::read_to_string(directory.0.join("note.txt")).unwrap(),
+            "old access"
+        );
+        assert_eq!(
+            component
+                .call(
+                    EXPORT,
+                    "write-file",
+                    vec![Val::from("/data/note.txt"), Val::from("blocked")],
+                )
+                .await
+                .unwrap(),
+            [Val::Result(Err(Some(Box::new(Val::from(
+                "PermissionDenied"
+            )))))]
+        );
+
+        component
+            .relink(
+                wasi::provider()
+                    .preopen(&directory.0, "/data", Access::ReadWrite)
+                    .sockets(true),
+            )
+            .unwrap();
+        socket_gate.park_next().unwrap();
+        let (socket, ()) =
+            tokio::join!(component.call(EXPORT, "socket-handle", Vec::new()), async {
+                socket_gate.wait_until_entered().await;
+                component
+                    .relink(
+                        wasi::provider()
+                            .preopen(&directory.0, "/data", Access::ReadOnly)
+                            .sockets(false),
+                    )
+                    .unwrap();
+                socket_gate.release();
+            });
+        assert_in_flight_socket_succeeded(&socket.unwrap());
+        assert_eq!(
+            component
+                .call(EXPORT, "sockets-denied", Vec::new())
+                .await
+                .unwrap(),
+            [Val::Tuple(vec![
+                Val::from("access-denied"),
+                Val::from("access-denied")
+            ])]
+        );
+
+        component.relink(wasi::provider()).unwrap();
+        assert!(matches!(
+            component
+                .call(
+                    EXPORT,
+                    "write-file",
+                    vec![Val::from("/data/note.txt"), Val::from("blocked")],
+                )
+                .await
+                .unwrap()
+                .as_slice(),
+            [Val::Result(Err(Some(_)))]
+        ));
+    });
+}
+
+fn assert_in_flight_write_succeeded(values: &Vals) {
+    assert_eq!(values.as_slice(), [Val::Result(Ok(None))]);
+}
+
+fn assert_in_flight_socket_succeeded(values: &Vals) {
+    assert_eq!(values.as_slice(), [Val::Bool(false)]);
 }
 
 #[test]
