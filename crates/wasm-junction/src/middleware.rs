@@ -85,6 +85,8 @@ pub enum Event {
         component: Arc<str>,
         /// The versioned interfaces now served by the replacement link.
         interfaces: Vec<Arc<str>>,
+        /// The replacement link's target.
+        target: LinkTarget,
     },
     /// An invocation of the named component is beginning.
     InvocationStart {

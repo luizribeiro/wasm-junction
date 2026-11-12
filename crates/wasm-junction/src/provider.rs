@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 #[cfg(feature = "wasi")]
 use crate::__engine::WasiSettings;
-use crate::{BoxFuture, Call, CallContext, CallError, HostBound, Resource, Signature, Vals};
+use crate::{
+    BoxFuture, Call, CallContext, CallError, HostBound, LinkTarget, Resource, Signature, Vals,
+};
 
 /// An object-safe implementation of one host or component interface.
 pub trait Provider: HostBound {
@@ -113,6 +115,16 @@ impl Provided {
 
     pub(crate) fn into_kind(self) -> ProvidedKind {
         self.kind
+    }
+
+    pub(crate) fn event_target(&self) -> LinkTarget {
+        match &self.kind {
+            ProvidedKind::Interface { .. } => LinkTarget::Host,
+            #[cfg(feature = "wasi")]
+            ProvidedKind::Engine { name, .. } => LinkTarget::BuiltIn {
+                provider: Arc::from(*name),
+            },
+        }
     }
 
     #[cfg_attr(

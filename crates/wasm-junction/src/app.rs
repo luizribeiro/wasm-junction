@@ -426,7 +426,7 @@ impl App {
         identity: &Arc<()>,
         provided: Provided,
     ) -> Result<(), LifecycleError> {
-        let mut components = self.lock_components();
+        let components = self.lock_components();
         let component = components
             .get(name)
             .filter(|component| Arc::ptr_eq(&component.identity, identity))
@@ -444,6 +444,7 @@ impl App {
             .copied()
             .unwrap_or("host provider")
             .to_owned();
+        let target = provided.event_target();
         let replacement = linked_providers(vec![provided], &*self.0.engine, &imports)?;
         if !imports
             .iter()
@@ -458,20 +459,7 @@ impl App {
         next.links.replace_with(&replacement);
         validate_linked_imports(&next.imports, &next.links)?;
         validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
-        let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
-        let retired = std::mem::replace(&mut component.links, next.links);
-        let ticket = self.next_lifecycle_event();
-        drop(components);
-        self.emit_lifecycle([PendingLifecycleEvent::retiring(
-            ticket,
-            Event::Relink {
-                component: Arc::from(name),
-                interfaces,
-            },
-            retired,
-            None,
-        )]);
-        Ok(())
+        self.publish_relink(components, name, next.links, interfaces, target)
     }
 
     fn relink_component_loaded(
@@ -480,7 +468,7 @@ impl App {
         identity: &Arc<()>,
         target: &Loaded,
     ) -> Result<(), LifecycleError> {
-        let mut components = self.lock_components();
+        let components = self.lock_components();
         let component = components
             .get(name)
             .filter(|component| Arc::ptr_eq(&component.identity, identity))
@@ -508,12 +496,26 @@ impl App {
             });
         }
         let interfaces = sorted_link_interfaces(replacement.entries.keys().map(String::as_str));
+        let event_target = LinkTarget::Component {
+            component: target.name.clone(),
+        };
         let mut next = linked_imports_from(component);
         next.links.replace_with(&replacement);
         validate_linked_imports(&next.imports, &next.links)?;
         validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
+        self.publish_relink(components, name, next.links, interfaces, event_target)
+    }
+
+    fn publish_relink(
+        &self,
+        mut components: MutexGuard<'_, BTreeMap<String, LoadedComponent>>,
+        name: &str,
+        links: LinkTable,
+        interfaces: Vec<Arc<str>>,
+        target: LinkTarget,
+    ) -> Result<(), LifecycleError> {
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
-        let retired = std::mem::replace(&mut component.links, next.links);
+        let retired = std::mem::replace(&mut component.links, links);
         let ticket = self.next_lifecycle_event();
         drop(components);
         self.emit_lifecycle([PendingLifecycleEvent::retiring(
@@ -521,6 +523,7 @@ impl App {
             Event::Relink {
                 component: Arc::from(name),
                 interfaces,
+                target,
             },
             retired,
             None,
@@ -1516,13 +1519,6 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-impl Drop for LifecycleEventDelivery<'_> {
-    fn drop(&mut self) {
-        let mut state = lock_or_recover(&self.events.state);
-        state.next_delivery = self.ticket.wrapping_add(1);
-    }
-}
-
 impl PendingLifecycleEvent {
     fn new(ticket: u64, event: Event) -> Self {
         Self {
@@ -1546,6 +1542,13 @@ impl PendingLifecycleEvent {
                 generation,
             },
         }
+    }
+}
+
+impl Drop for LifecycleEventDelivery<'_> {
+    fn drop(&mut self) {
+        let mut state = lock_or_recover(&self.events.state);
+        state.next_delivery = self.ticket.wrapping_add(1);
     }
 }
 

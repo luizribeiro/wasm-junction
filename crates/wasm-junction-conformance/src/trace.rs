@@ -84,6 +84,7 @@ impl Middleware for Trace {
             Event::Relink {
                 component,
                 interfaces: relinked,
+                ..
             } if self.1 => {
                 self.record(format!("relink {component} [{}]", interfaces(relinked)));
             }
@@ -482,6 +483,7 @@ mod tests {
         trace.event(&Event::Relink {
             component: Arc::from("summariser"),
             interfaces: vec![Arc::from("example:keys/store@0.1.0")],
+            target: wasm_junction::LinkTarget::Host,
         });
 
         assert_eq!(

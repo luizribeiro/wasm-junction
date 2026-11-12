@@ -1145,7 +1145,11 @@ fn relink_component_partial_coverage_and_kind_swaps() {
             .iter()
             .rev()
             .find(|event| matches!(event, Event::Relink { .. })),
-        Some(Event::Relink { component, interfaces })
+        Some(Event::Relink {
+            component,
+            interfaces,
+            ..
+        })
             if component.as_ref() == "writer"
                 && interfaces == &[Arc::from(TRANSLATOR_IMPORT)]
     ));
@@ -1582,7 +1586,11 @@ fn loaded_relink_switches_the_next_call() {
     );
     assert!(matches!(
         events.lock().unwrap().iter().find(|event| matches!(event, Event::Relink { .. })),
-        Some(Event::Relink { component, interfaces })
+        Some(Event::Relink {
+            component,
+            interfaces,
+            ..
+        })
             if component.as_ref() == "tools" && interfaces == &[Arc::from(NOTES)]
     ));
 }

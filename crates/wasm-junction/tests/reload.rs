@@ -18,7 +18,7 @@ use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, Invoc
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, Event, InterfaceHandle,
-    LifecycleError, LookupError, Middleware, Next, Val, Vals,
+    LifecycleError, LinkTarget, LookupError, Middleware, Next, Val, Vals,
 };
 
 mod handles {
@@ -1965,7 +1965,13 @@ fn relink_events_follow_swap_order() {
     release.send(()).unwrap();
     first.join().unwrap().unwrap();
     second.join().unwrap().unwrap();
-    assert_eq!(gate.events().len(), 2);
+    assert!(matches!(
+        gate.events().as_slice(),
+        [
+            Event::Relink { target: LinkTarget::Component { component: first }, .. },
+            Event::Relink { target: LinkTarget::Component { component: second }, .. },
+        ] if first.as_ref() == "google" && second.as_ref() == "deepl"
+    ));
 }
 
 fn unload_events_follow_swap_order() {

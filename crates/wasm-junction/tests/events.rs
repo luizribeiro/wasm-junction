@@ -129,6 +129,7 @@ fn load_event_reports_import_links_without_secrets() {
         .build()
         .unwrap();
     let deepl = block_on(app.load("deepl", translator())).unwrap();
+    let google = block_on(app.load("google", translator())).unwrap();
     let loaded_agent = block_on(
         app.load("agent", agent(AGENT_WIT))
             .link(provided(NOTES, NoopProvider))
@@ -138,6 +139,13 @@ fn load_event_reports_import_links_without_secrets() {
     )
     .unwrap();
 
+    loaded_agent.relink_component(&google).unwrap();
+    loaded_agent
+        .relink(provided(TRANSLATOR, NoopProvider))
+        .unwrap();
+    loaded_agent
+        .relink(wasm_junction::wasi::provider().env("OPENAI_KEY", "rotated-secret"))
+        .unwrap();
     block_on(loaded_agent.reload(agent(AGENT_WITHOUT_HTTP_WIT))).unwrap();
     block_on(
         loaded_agent
@@ -162,6 +170,23 @@ fn load_event_reports_import_links_without_secrets() {
             link(WASI_HTTP, built_in_target(WASI_HTTP_PROVIDER_NAME)),
         ]
     ));
+    let relinks = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Relink {
+                component, target, ..
+            } if component.as_ref() == "agent" => Some(target),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        relinks,
+        [
+            &component_target("google"),
+            &LinkTarget::Host,
+            &built_in_target(WASI_PROVIDER_NAME),
+        ]
+    );
     let reloads = events
         .iter()
         .filter(|event| matches!(event, Event::Reload { component, .. } if component.as_ref() == "agent"))
@@ -178,6 +203,7 @@ fn load_event_reports_import_links_without_secrets() {
     ));
     let debug = format!("{events:?}");
     assert!(!debug.contains("sk-secret"));
+    assert!(!debug.contains("rotated-secret"));
 }
 
 fn translator() -> Component {
