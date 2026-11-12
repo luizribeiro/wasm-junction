@@ -1,5 +1,9 @@
 //! End-to-end conformance checks for the native engine.
 
+#[cfg(feature = "wasi")]
+#[path = "support/test_directory.rs"]
+mod test_directory;
+
 use std::future::{Future, IntoFuture, poll_fn};
 use std::pin::Pin;
 #[cfg(feature = "wasi")]
@@ -10,6 +14,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
+#[cfg(feature = "wasi")]
+use test_directory::TestDirectory;
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatures};
 use wasm_junction::{
@@ -964,6 +970,34 @@ fn wasi_relink_captured_per_hop() {
     gate.release();
 
     assert_eq!(call.join().unwrap(), [Val::from("old,rotated")]);
+
+    let first_directory = TestDirectory::with_contents("wasi-route-first", "first note");
+    let second_directory = TestDirectory::with_contents("wasi-route-second", "second note");
+    analyzer
+        .relink(wasm_junction::wasi::provider().preopen(
+            first_directory.as_ref(),
+            "/notes",
+            wasm_junction::wasi::Access::ReadOnly,
+        ))
+        .unwrap();
+    gate.park_next().unwrap();
+    let calling = agent.clone();
+    let note_call = std::thread::spawn(move || {
+        block_on(calling.call(ROUTE_AGENT, "analyze-note", Vec::new())).unwrap()
+    });
+    block_on(gate.wait_until_entered());
+    analyzer
+        .relink(wasm_junction::wasi::provider().preopen(
+            second_directory.as_ref(),
+            "/notes",
+            wasm_junction::wasi::Access::ReadOnly,
+        ))
+        .unwrap();
+    gate.release();
+    assert_eq!(
+        note_call.join().unwrap(),
+        [Val::from("first note,second note")]
+    );
 }
 
 #[test]

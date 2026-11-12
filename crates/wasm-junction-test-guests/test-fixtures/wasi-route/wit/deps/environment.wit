@@ -2,4 +2,5 @@ package test:wasi@0.1.0;
 
 interface environment {
   read: func(name: string) -> option<string>;
+  read-file: func(path: string) -> result<string, string>;
 }

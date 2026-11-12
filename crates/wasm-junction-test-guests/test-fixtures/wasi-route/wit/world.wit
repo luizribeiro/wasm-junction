@@ -6,6 +6,7 @@ interface gate {
 
 interface agent {
   analyze: async func(name: string) -> string;
+  analyze-note: async func() -> string;
 }
 
 world fixture {
