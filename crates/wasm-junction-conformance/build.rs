@@ -15,6 +15,7 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=reload-wit");
     println!("cargo::rerun-if-changed=reload-shape-wit");
     println!("cargo::rerun-if-changed=relink-wit");
+    println!("cargo::rerun-if-changed=relink-v2-wit");
     println!("cargo::rerun-if-changed=stream-wit");
     println!("cargo::rerun-if-changed=value-stream-wit");
     println!("cargo::rerun-if-changed=named-value-stream-wit");
@@ -73,6 +74,10 @@ fn main() -> io::Result<()> {
     )?;
     for (binary, output) in [
         ("relink_summariser_guest.wasm", "relink-summariser.wasm"),
+        (
+            "relink_summariser_v2_guest.wasm",
+            "relink-summariser-v2.wasm",
+        ),
         ("reload_v1_guest.wasm", "reload-v1.wasm"),
         ("reload_v2_guest.wasm", "reload-v2.wasm"),
         ("reload_v3_guest.wasm", "reload-v3.wasm"),

@@ -1,0 +1,14 @@
+package example:keys@0.1.2;
+
+interface store {
+  sign: func(value: string, max: u32) -> string;
+}
+
+interface summaries {
+  summarize: async func(value: string) -> string;
+}
+
+world summariser-component {
+  import store;
+  export summaries;
+}

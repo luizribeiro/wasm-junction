@@ -239,6 +239,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "relink-summariser-v2-guest"
+version = "0.0.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "reload-breaking-guest"
 version = "0.0.0"
 dependencies = [

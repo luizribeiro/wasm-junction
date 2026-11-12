@@ -259,6 +259,12 @@ pub fn relink_summariser_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/relink-summariser.wasm"))
 }
 
+/// Returns a summariser whose `store@0.1.2` signing call takes a length limit.
+#[must_use]
+pub fn relink_summariser_v2_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/relink-summariser-v2.wasm"))
+}
+
 #[cfg(test)]
 mod tests {
     use wasm_junction::Component;
