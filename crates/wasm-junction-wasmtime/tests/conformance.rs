@@ -34,9 +34,10 @@ use wasm_junction_conformance::{
     cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
     resource_component, run, run_consent_gate, run_cycle, run_dropped_reload, run_failed_relinks,
     run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_relink, run_relink_refusal, run_reload,
-    run_reload_between_imports, run_resource_refusal, run_resources, run_routed, run_typed_handles,
-    sample_note, translator_component, trap_component, writer_component,
+    run_host_owned_resource_lending, run_relink, run_relink_refusal,
+    run_relink_signature_validation, run_reload, run_reload_between_imports, run_resource_refusal,
+    run_resources, run_routed, run_typed_handles, sample_note, translator_component,
+    trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -194,6 +195,14 @@ fn routed_scenario_matches_the_engine_neutral_trace() {
 #[test]
 fn conformance_relink_scenario_with_trace() {
     block_on(run_relink(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn relink_checks_provider_signatures() {
+    block_on(run_relink_signature_validation(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]

@@ -2,7 +2,8 @@ use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use wasm_junction::{CallContext, CallError, Provided};
+use wasm_junction::__private::{Provider, provided_with_signatures};
+use wasm_junction::{BoxFuture, Call, CallContext, CallError, Provided, Signature, ValType, Vals};
 
 use crate::relink_bindings::{gate, store};
 
@@ -75,4 +76,38 @@ impl store::Host for KeyStore {
             Ok(format!("{}:{value}", self.key))
         }
     }
+}
+
+pub(crate) struct UncalledProvider;
+
+impl Provider for UncalledProvider {
+    fn call<'a>(
+        &'a self,
+        _context: &'a CallContext,
+        _call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async { unreachable!() })
+    }
+}
+
+pub(crate) fn mismatched_store(signatures: impl IntoIterator<Item = Signature>) -> Provided {
+    provided_with_signatures(
+        crate::KEY_STORE,
+        UncalledProvider,
+        signatures.into_iter().map(Arc::new),
+    )
+}
+
+pub(crate) fn store_signature(
+    is_async: bool,
+    params: impl IntoIterator<Item = (&'static str, ValType)>,
+    result: Option<ValType>,
+) -> Signature {
+    Signature::new(
+        crate::KEY_STORE,
+        "sign",
+        is_async,
+        params.into_iter().map(|(name, ty)| (Arc::from(name), ty)),
+        result,
+    )
 }

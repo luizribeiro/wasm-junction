@@ -38,10 +38,11 @@ use wasm_junction_conformance::{
     named_value_stream_component, reload_v1_component, reload_v2_component, reload_v3_component,
     resource_component, resource_stream_component, run_cycle, run_default, run_dropped_reload,
     run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
-    run_host_owned_resource_lending, run_relink, run_relink_refusal, run_reload,
-    run_reload_between_imports, run_resource_refusal, run_resources, run_routed, run_streams,
-    run_typed_handles, sample_note, sample_summary, stream_component, translator_component,
-    trap_component, value_stream_component, writer_component,
+    run_host_owned_resource_lending, run_relink, run_relink_refusal,
+    run_relink_signature_validation, run_reload, run_reload_between_imports, run_resource_refusal,
+    run_resources, run_routed, run_streams, run_typed_handles, sample_note, sample_summary,
+    stream_component, translator_component, trap_component, value_stream_component,
+    writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -414,6 +415,13 @@ async fn routed_scenario_matches_the_engine_neutral_trace() {
 #[wasm_bindgen_test]
 async fn conformance_relink_scenario_with_trace() {
     run_relink(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn relink_checks_provider_signatures() {
+    run_relink_signature_validation(JcoEngine::new())
+        .await
+        .unwrap();
 }
 
 #[wasm_bindgen_test]

@@ -11,10 +11,11 @@ use std::task::{Poll, Waker};
 use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, InvocationContext};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
-    Provided, Resource, Val, Vals,
+    Provided, Resource, Val, ValType, Vals,
 };
 
 use crate::host::summary;
+use crate::relink::{mismatched_store, store_signature};
 use crate::{
     CYCLE_A, CYCLE_B, ConsentGate, EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE,
     EXPECTED_RESOURCE_TRACE, EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
@@ -1355,6 +1356,68 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
             "unexpected relink trace: {:#?}",
             trace.entries()
         )));
+    }
+    Ok(())
+}
+
+/// Checks that provider relinks preserve a working link when a function signature differs.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a mismatch is accepted, mutates the link, or emits an event.
+pub async fn run_relink_signature_validation(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trace = Trace::with_lifecycle();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let summariser = app
+        .load(
+            "summariser",
+            Component::from_bytes(relink_summariser_component()).map_err(FixtureError::source)?,
+        )
+        .link(OpenGate.provided())
+        .link(KeyStore::new("current").provided())
+        .await
+        .map_err(FixtureError::source)?;
+    trace.clear();
+    let mismatches = [
+        store_signature(
+            false,
+            [("value", ValType::String), ("max", ValType::U32)],
+            Some(ValType::String),
+        ),
+        store_signature(true, [("value", ValType::String)], Some(ValType::String)),
+        store_signature(false, [("value", ValType::String)], Some(ValType::U32)),
+    ];
+    for signature in mismatches {
+        let error = summariser.relink(mismatched_store([signature]));
+        if !matches!(
+            error,
+            Err(LifecycleError::SignatureMismatch { ref function, .. }) if function == "sign"
+        ) {
+            return Err(FixtureError::new(
+                "signature relink returned the wrong error",
+            ));
+        }
+        expect_values(
+            summariser
+                .call(KEY_SUMMARIES, "summarize", vec![Val::from("note")])
+                .await,
+            "current:note,current:note",
+        )?;
+    }
+    if trace
+        .entries()
+        .iter()
+        .any(|entry| entry.starts_with("relink "))
+    {
+        return Err(FixtureError::new(
+            "failed signature relink emitted an event",
+        ));
     }
     Ok(())
 }

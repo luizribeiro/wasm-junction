@@ -357,6 +357,7 @@ impl App {
         let mut next = linked_imports_from(component);
         next.links.replace_with(&replacement);
         validate_linked_imports(&next.imports, &next.links)?;
+        validate_provider_signatures(&*component.generation.compiled, &next.links)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         component.links.replace_with(&replacement);
         drop(components);

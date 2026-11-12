@@ -47,9 +47,9 @@ pub use runner::{
     Fixture, FixtureError, LifecycleStressShape, ResourceFixture, RoutedFixture, StreamFixture,
     run, run_consent_gate, run_cycle, run_default, run_dropped_reload, run_failed_relinks,
     run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
-    run_host_owned_resource_lending, run_relink, run_relink_refusal, run_reload,
-    run_reload_between_imports, run_resource_refusal, run_resources, run_routed, run_streams,
-    run_typed_handles,
+    run_host_owned_resource_lending, run_relink, run_relink_refusal,
+    run_relink_signature_validation, run_reload, run_reload_between_imports, run_resource_refusal,
+    run_resources, run_routed, run_streams, run_typed_handles,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use trace::{
