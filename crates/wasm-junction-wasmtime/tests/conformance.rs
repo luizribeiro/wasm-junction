@@ -819,13 +819,26 @@ fn environment_gate_traces_refuses_and_rewrites() {
     assert_eq!(calls.len(), 9);
     assert_eq!(calls[0].caller(), &Caller::Component(Arc::from("wasi")));
     assert_eq!(calls[0].function(), "get-environment");
-    assert!(calls[0].args().values().next().is_none());
+    assert!(
+        calls[0]
+            .args()
+            .iter()
+            .map(|(_, value)| value)
+            .next()
+            .is_none()
+    );
     assert_eq!(calls[4].function(), "get-arguments");
     assert_eq!(calls[5].function(), "initial-cwd");
     assert_eq!(calls[6].interface(), WALL_CLOCK);
     assert_eq!(calls[7].interface(), MONOTONIC_CLOCK);
     assert_eq!(calls[8].function(), "subscribe-duration");
-    assert!(calls[8].args().values().eq([&Val::U64(0)]));
+    assert!(
+        calls[8]
+            .args()
+            .iter()
+            .map(|(_, value)| value)
+            .eq([&Val::U64(0)])
+    );
 }
 
 #[test]
@@ -991,7 +1004,15 @@ impl Provider for CycleBack {
             handle
                 .0
                 .within(context)
-                .call(CYCLE_A, "recurse", call.args().values().cloned().collect())
+                .call(
+                    CYCLE_A,
+                    "recurse",
+                    call.args()
+                        .iter()
+                        .map(|(_, value)| value)
+                        .cloned()
+                        .collect(),
+                )
                 .await
         })
     }

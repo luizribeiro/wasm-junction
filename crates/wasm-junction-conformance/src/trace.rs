@@ -154,7 +154,6 @@ fn call_vals(call: &Call) -> String {
     call.args()
         .iter()
         .map(|(name, value)| format!("{name}={}", val(value)))
-        .chain(call.args().appended().iter().map(val))
         .collect::<Vec<_>>()
         .join(", ")
 }

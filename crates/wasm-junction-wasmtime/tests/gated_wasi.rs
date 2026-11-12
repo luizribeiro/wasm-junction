@@ -96,10 +96,6 @@ fn validate_io_call(call: &Call) {
         .iter()
         .map(|(_, value)| value)
         .collect::<Vec<_>>();
-    assert!(
-        call.args().appended().is_empty()
-            || matches!(call.args().appended(), [Val::Variant { case, .. }] if matches!(case.as_str(), "ipv4" | "ipv6"))
-    );
     assert_eq!(args.len(), expected.len(), "wrong arguments for {function}");
     for (value, expected) in args.iter().zip(expected) {
         match (value, *expected) {
@@ -158,7 +154,11 @@ impl Middleware for RefuseExit {
         if call.interface() == "wasi:cli/exit@0.2.12" {
             *self.0.lock().unwrap() = Some((
                 call.function().to_owned(),
-                call.args().values().cloned().collect(),
+                call.args()
+                    .iter()
+                    .map(|(_, value)| value)
+                    .cloned()
+                    .collect(),
             ));
             Err(CallError::refused("exit denied by policy"))
         } else {
@@ -177,7 +177,8 @@ enum RewriteTerminalInput {
 impl Middleware for RewriteTerminalInput {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
         if call.function() == "[drop]terminal-input" {
-            let Some(Val::Resource(current)) = call.args().values().next() else {
+            let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
+            else {
                 panic!("terminal drop did not receive a resource");
             };
             let replacement = match self {
@@ -299,7 +300,8 @@ impl Middleware for RewriteOutputStream {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
         if call.function() == "[method]output-stream.write" {
             let invocation = call.invocation_id();
-            let Some(Val::Resource(current)) = call.args().values().next() else {
+            let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
+            else {
                 panic!("write did not receive a stream");
             };
             let replacement = match self {
@@ -337,7 +339,8 @@ struct UnscopeInputStream;
 impl Middleware for UnscopeInputStream {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
         if call.function() == "[method]input-stream.read" {
-            let Some(Val::Resource(current)) = call.args().values().next() else {
+            let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
+            else {
                 panic!("read did not receive a stream");
             };
             let replacement =
@@ -359,7 +362,8 @@ impl Middleware for RewriteError {
             return Err(CallError::refused("create an error resource"));
         }
         if call.function() == "[method]error.to-debug-string" {
-            let Some(Val::Resource(current)) = call.args().values().next() else {
+            let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
+            else {
                 panic!("to-debug-string did not receive an error");
             };
             let replacement = match self {
@@ -406,7 +410,8 @@ impl Middleware for RewritePollable {
     async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
         if call.function() == "[method]pollable.ready" {
             let invocation = call.invocation_id();
-            let Some(Val::Resource(current)) = call.args().values().next() else {
+            let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
+            else {
                 panic!("ready did not receive a resource");
             };
             let replacement = match self {
