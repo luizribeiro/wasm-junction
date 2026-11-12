@@ -2,3 +2,5 @@
 
 /// Filesystem facts.
 pub mod filesystem;
+/// Socket facts.
+pub mod sockets;

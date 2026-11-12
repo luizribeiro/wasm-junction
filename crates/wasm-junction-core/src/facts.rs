@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use crate::HostBound;
 use crate::wasi::filesystem::Preopen;
+use crate::wasi::sockets::Addresses;
 mod sealed {
     pub trait Sealed {}
 }
@@ -114,6 +115,12 @@ impl EngineFacts {
     /// Creates an engine call carrying filesystem paths.
     #[must_use]
     pub fn filesystem(value: Preopen) -> Self {
+        Self::one(value, false, 0)
+    }
+
+    /// Creates an engine call carrying socket addresses.
+    #[must_use]
+    pub fn sockets(value: Addresses) -> Self {
         Self::one(value, false, 0)
     }
 
