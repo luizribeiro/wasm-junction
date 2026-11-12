@@ -137,6 +137,27 @@ async fn filesystem_probe() -> String {
     format!("{}|{}", String::from_utf8(bytes).unwrap(), names.join(","))
 }
 
+async fn write_file() -> Result<(), String> {
+    use wasi::filesystem::types::{DescriptorFlags, OpenFlags, PathFlags};
+
+    let root = wasi::filesystem::preopens::get_directories()
+        .into_iter()
+        .find(|(_, path)| path == "/data")
+        .ok_or_else(|| "no /data preopen".to_owned())?
+        .0;
+    let file = root
+        .open_at(
+            PathFlags::empty(),
+            "narrowing.txt".to_owned(),
+            OpenFlags::CREATE | OpenFlags::TRUNCATE,
+            DescriptorFlags::WRITE,
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    send_bytes(&file, b"written", false).await;
+    Ok(())
+}
+
 async fn exercise_descriptor_paths() {
     use wasi::filesystem::types::{DescriptorFlags, OpenFlags, PathFlags};
 
@@ -436,6 +457,10 @@ impl exports::test::wasi_p3::probe::Guest for Component {
 
     async fn filesystem() -> String {
         filesystem_probe().await
+    }
+
+    async fn write_file() -> Result<(), String> {
+        write_file().await
     }
 
     async fn descriptor_paths() {

@@ -2,6 +2,10 @@
 
 #![cfg(feature = "wasi")]
 
+#[cfg(feature = "wasi-p3")]
+#[path = "support/test_directory.rs"]
+mod test_directory;
+
 use std::future::IntoFuture;
 #[cfg(feature = "wasi-p3")]
 use std::io::{Read, Write};
@@ -17,6 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::{collections::BTreeSet, path::Path, process::Command};
 
 #[cfg(feature = "wasi-p3")]
+use test_directory::TestDirectory;
+#[cfg(feature = "wasi-p3")]
 use tokio::sync::Notify;
 use wasm_junction::LifecycleError;
 #[cfg(feature = "wasi-p3")]
@@ -31,6 +37,8 @@ use wasm_junction::{
     Call, CallError, CallErrorKind, ChannelDirection, Event, InputStream, Middleware, Next,
     OutputStream, OutputStreamWriter, Resource, StreamHandle, Val, Vals,
 };
+#[cfg(feature = "wasi-p3")]
+use wasm_junction_conformance::ConsentGate;
 #[cfg(feature = "wasi-p3")]
 use wasm_junction_wasmtime::__engine::WASI_INTERFACES;
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -124,27 +132,6 @@ fn p3_app(middleware: impl Middleware + 'static) -> Loaded {
 }
 
 #[cfg(feature = "wasi-p3")]
-struct TestDirectory(std::path::PathBuf);
-
-#[cfg(feature = "wasi-p3")]
-impl TestDirectory {
-    fn new(name: &str) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("wasm-junction-p3-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-#[cfg(feature = "wasi-p3")]
-impl Drop for TestDirectory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[cfg(feature = "wasi-p3")]
 struct Pass;
 
 #[cfg(feature = "wasi-p3")]
@@ -170,6 +157,117 @@ fn filesystem_app(middleware: impl Middleware + 'static, directory: &TestDirecto
             )),
     )
     .unwrap()
+}
+
+#[test]
+#[cfg(feature = "wasi-p3")]
+#[allow(clippy::too_many_lines)]
+fn wasi_narrowing_relink_in_flight_vs_next_call() {
+    let directory = TestDirectory::new("p3-narrowing");
+    let file_gate = ConsentGate::new(
+        "wasi:filesystem/types@0.3.0",
+        "[method]descriptor.write-via-stream",
+    );
+    let socket_gate = ConsentGate::new("wasi:sockets/types@0.3.0", "[static]tcp-socket.create");
+    let app = App::builder()
+        .engine(WasmtimeEngine::new().unwrap())
+        .middleware(file_gate.clone())
+        .middleware(socket_gate.clone())
+        .build()
+        .unwrap();
+    let component = block_on(
+        app.load("p3-narrowing", Component::from_bytes(COMPONENT).unwrap())
+            .link(
+                wasm_junction::wasi::provider()
+                    .preopen(&directory.0, "/data", Access::ReadWrite)
+                    .sockets(true),
+            ),
+    )
+    .unwrap();
+
+    block_on(async {
+        file_gate.park_next().unwrap();
+        let (write, ()) = tokio::join!(component.call(EXPORT, "write-file", Vec::new()), async {
+            file_gate.wait_until_entered().await;
+            component
+                .relink(
+                    wasm_junction::wasi::provider()
+                        .preopen(&directory.0, "/data", Access::ReadOnly)
+                        .sockets(false),
+                )
+                .unwrap();
+            file_gate.release();
+        });
+        assert_in_flight_write_succeeded(&write.unwrap());
+        assert_eq!(
+            std::fs::read_to_string(directory.0.join("narrowing.txt")).unwrap(),
+            "written"
+        );
+        assert!(matches!(
+            component
+                .call(EXPORT, "write-file", Vec::new())
+                .await
+                .unwrap()
+                .as_slice(),
+            [Val::Result(Err(Some(_)))]
+        ));
+
+        component
+            .relink(
+                wasm_junction::wasi::provider()
+                    .preopen(&directory.0, "/data", Access::ReadWrite)
+                    .sockets(true),
+            )
+            .unwrap();
+        socket_gate.park_next().unwrap();
+        let (socket, ()) = tokio::join!(
+            component.call(EXPORT, "tcp-echo", vec![Val::U8(0)]),
+            async {
+                socket_gate.wait_until_entered().await;
+                component
+                    .relink(
+                        wasm_junction::wasi::provider()
+                            .preopen(&directory.0, "/data", Access::ReadOnly)
+                            .sockets(false),
+                    )
+                    .unwrap();
+                socket_gate.release();
+            }
+        );
+        assert_in_flight_socket_succeeded(&socket.unwrap());
+        assert!(matches!(
+            component
+                .call(EXPORT, "tcp-echo", vec![Val::U8(0)])
+                .await
+                .unwrap()
+                .as_slice(),
+            [Val::Result(Err(Some(_)))]
+        ));
+
+        component.relink(wasm_junction::wasi::provider()).unwrap();
+        assert_eq!(
+            component
+                .call(EXPORT, "write-file", Vec::new())
+                .await
+                .unwrap(),
+            [Val::Result(Err(Some(Box::new(Val::from(
+                "no /data preopen"
+            )))))]
+        );
+    });
+}
+
+#[cfg(feature = "wasi-p3")]
+fn assert_in_flight_write_succeeded(values: &Vals) {
+    assert_eq!(values.as_slice(), [Val::Result(Ok(None))]);
+}
+
+#[cfg(feature = "wasi-p3")]
+fn assert_in_flight_socket_succeeded(values: &Vals) {
+    assert!(matches!(
+        values.as_slice(),
+        [Val::Result(Ok(Some(value)))] if **value == Val::List(Vec::new())
+    ));
 }
 
 #[cfg(feature = "wasi-p3")]
