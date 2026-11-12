@@ -148,6 +148,12 @@ pub use wasm_junction_core::{
 /// Types remain directly under the interface module. Rust keywords become raw identifiers, and a
 /// parameter named `cx` gains a trailing underscore.
 ///
+/// A host provider accepts only resource handles that it issued itself, and each interface's
+/// [`Provided`] is its own issuer. A host function whose parameter is a resource defined in
+/// another host interface is therefore refused: every call passing such a handle fails with
+/// [`CallErrorKind::Unavailable`], because a different provider issued it. Declare functions that
+/// take a resource in the interface that defines it, for example as methods.
+///
 /// Generation fails when two interfaces, two types, two functions, or two cases, fields, or flags
 /// map to the same Rust identifier. The diagnostic names both conflicting WIT items rather than
 /// silently renaming either one.

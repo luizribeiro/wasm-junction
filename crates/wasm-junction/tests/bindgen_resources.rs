@@ -358,16 +358,48 @@ fn provided_clones_share_resource_tables() {
 #[test]
 fn generated_provider_rejects_the_wrong_resource_type() {
     let app = resource_app(Arc::new(ResourceHost::default()));
-    let wrong = Resource::__borrowed(resources::INTERFACE, "host", 0);
-    let error = support::block_on(app.component.call(
-        support::RESOURCE_BINDGEN_CLIENT,
+    let wrong = one_resource(&call_plugin(&app.component, "make-host", Vec::new()).unwrap());
+    let error = call_plugin(
+        &app.component,
         "profile",
-        vec![Val::Resource(wrong)],
-    ))
+        vec![Val::Resource(wrong.borrow())],
+    )
     .unwrap_err();
 
     assert!(error.to_string().contains("/host"), "{error}");
     assert!(error.to_string().contains("/session"), "{error}");
+}
+
+#[test]
+fn a_handle_without_an_issuer_never_reaches_a_provider() {
+    let relinked = relinked_plugin();
+    let forged = Resource::__borrowed(
+        relinked.session.interface().to_owned(),
+        relinked.session.name().to_owned(),
+        relinked.session.id(),
+    );
+
+    let error = call_plugin(
+        &relinked.plugin,
+        "profile",
+        vec![Val::Resource(forged.clone())],
+    )
+    .unwrap_err();
+    let drop = drop_guest_resource(
+        &relinked.plugin,
+        Resource::__owned(
+            forged.interface().to_owned(),
+            forged.name().to_owned(),
+            forged.id(),
+        ),
+    )
+    .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(error.to_string().contains("not issued"), "{error}");
+    assert_eq!(drop.kind(), CallErrorKind::Unavailable);
+    assert!(relinked.first.dropped.lock().unwrap().is_empty());
+    assert!(relinked.second.dropped.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -410,18 +442,16 @@ fn resource_streams_use_host_values_and_reject_invalid_handles() {
     );
     assert_eq!(host.stream_items.load(Ordering::Relaxed), 2);
 
+    let issued_host = one_resource(&call_plugin(&app.component, "make-host", Vec::new()).unwrap());
     for (resource, message) in [
         (
             Resource::__owned(resources::INTERFACE, "session", u32::MAX),
-            "unknown resource",
+            "not issued by the provider",
         ),
-        (
-            Resource::__owned(resources::INTERFACE, "host", 0),
-            "expected resource",
-        ),
+        (issued_host, "expected resource"),
         (
             Resource::__owned("test:foreign/resources@1.0.0", "session", 0),
-            "expected resource",
+            "not issued by the provider",
         ),
     ] {
         let error = support::block_on(app.component.call(

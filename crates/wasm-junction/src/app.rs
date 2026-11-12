@@ -823,16 +823,8 @@ impl App {
         }
     }
 
-    fn drop_host_resource(
-        &self,
-        cx: &CallContext,
-        caller: &GenerationImports,
-        resource: Resource,
-    ) -> Result<(), CallError> {
-        let provider = match HostProvider::issuer_of(&resource) {
-            Some(provider) => provider,
-            None => self.linked_resource_owner(caller, resource.interface())?,
-        };
+    fn drop_host_resource(&self, cx: &CallContext, resource: Resource) -> Result<(), CallError> {
+        let provider = HostProvider::issuer_of(&resource).ok_or_else(|| unissued(&resource))?;
         self.drop_at(cx, &provider, resource)
     }
 
@@ -865,26 +857,6 @@ impl App {
             }
         }
         error
-    }
-
-    fn linked_resource_owner(
-        &self,
-        caller: &GenerationImports,
-        interface: &str,
-    ) -> Result<Arc<dyn Provider>, CallError> {
-        let components = self.lock_components();
-        match linked_provider(&components, caller, interface) {
-            Ok((_, LinkedProvider::Host { provider, .. })) => Ok(provider.get().clone()),
-            Ok((_, LinkedProvider::Component(target))) => Err(CallError::unavailable(format!(
-                "component `{}` cannot own host resource interface `{interface}`",
-                target.name
-            ))),
-            #[cfg(feature = "wasi")]
-            Ok((_, LinkedProvider::Engine { .. })) => {
-                Err(resolution_call_error(interface, ResolveError::Missing))
-            }
-            Err(error) => Err(resolution_call_error(interface, error)),
-        }
     }
 
     fn emit_engine_event(&self, event: EngineEvent) {
@@ -1232,6 +1204,15 @@ fn resolution_call_error(interface: &str, error: ResolveError) -> CallError {
     }
 }
 
+fn unissued(resource: &Resource) -> CallError {
+    CallError::unavailable(format!(
+        "resource `{}/{}#{}` was not issued by a linked provider",
+        resource.interface(),
+        resource.name(),
+        resource.id()
+    ))
+}
+
 fn missing_signature(interface: &str, function: &str) -> CallError {
     CallError::unavailable(format!(
         "missing function signature `{interface}.{function}`"
@@ -1292,7 +1273,7 @@ impl ImportDispatcher for GenerationImports {
         Box::pin(async move {
             let context = self.app.ensure_invocation_id(context)?;
             let context = CallContext::new(Caller::Component(self.component.clone()), context);
-            self.app.drop_host_resource(&context, self, resource)
+            self.app.drop_host_resource(&context, resource)
         })
     }
 

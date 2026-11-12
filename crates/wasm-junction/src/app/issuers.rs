@@ -51,11 +51,12 @@ pub(super) struct IssuerCheck {
 }
 
 impl IssuerCheck {
-    /// Fails `Unavailable` naming the first handle that another provider issued.
+    /// Fails `Unavailable` naming the first handle this provider did not issue, including a handle
+    /// with no recorded issuer.
     pub(super) fn refuse_foreign(&self, interface: &str, values: &[Val]) -> Result<(), CallError> {
         let foreign = find_leaf(values, &|value| {
             matches!(value, Val::Resource(resource)
-                if resource.__issuer().is_some_and(|issuer| issuer != self.host.issuer()))
+                if resource.__issuer() != Some(self.host.issuer()))
         });
         match foreign {
             Some(Val::Resource(resource)) => Err(CallError::unavailable(format!(
@@ -313,6 +314,18 @@ mod tests {
             assert_eq!(error.kind(), CallErrorKind::Unavailable);
             assert!(error.to_string().contains("#0"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_handle_without_an_issuer_is_refused() {
+        let keys = HostProvider::new(Arc::new(Keys));
+
+        let error = check(&keys)
+            .refuse_foreign(KEYS, &[session(0)])
+            .unwrap_err();
+
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        assert!(error.to_string().contains("session#0"), "{error}");
     }
 
     #[test]
