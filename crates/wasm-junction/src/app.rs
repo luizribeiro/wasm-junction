@@ -153,6 +153,7 @@ impl App {
     /// - [`LifecycleError::SelfLink`] when the component links to itself.
     /// - [`LifecycleError::ResourceExports`] when an export defines a guest resource.
     /// - [`LifecycleError::UnsupportedLink`] when the selected engine cannot serve a link.
+    /// - [`LifecycleError::SignatureMismatch`] when a linked function's WIT differs.
     /// - [`LifecycleError::Compile`] when the engine cannot compile the component.
     pub fn load(&self, name: impl Into<String>, component: Component) -> Load<'_> {
         Load {
@@ -196,9 +197,9 @@ impl App {
             .compile(bytes)
             .await
             .map_err(LifecycleError::Compile)?;
-        validate_provider_signatures(&*compiled, &links)?;
         let mut components = self.lock_components();
         let links = self.check_load(&name, &imports, &links, &targets, &components)?;
+        validate_link_signatures(&*compiled, &links, &components)?;
         lock_or_recover(&self.0.unloaded).remove(&name);
         let event = Event::Load {
             component: Arc::from(name.clone()),
@@ -357,7 +358,7 @@ impl App {
         let mut next = linked_imports_from(component);
         next.links.replace_with(&replacement);
         validate_linked_imports(&next.imports, &next.links)?;
-        validate_provider_signatures(&*component.generation.compiled, &next.links)?;
+        validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         component.links.replace_with(&replacement);
         drop(components);
@@ -405,6 +406,7 @@ impl App {
         let mut next = linked_imports_from(component);
         next.links.replace_with(&replacement);
         validate_linked_imports(&next.imports, &next.links)?;
+        validate_link_signatures(&*component.generation.compiled, &next.links, &components)?;
         let component = components.get_mut(name).ok_or(LifecycleError::Unloaded)?;
         component.links.replace_with(&replacement);
         drop(components);
@@ -1469,8 +1471,8 @@ impl Loaded {
     /// [`LifecycleError::ForeignApp`] when `component` belongs to another application,
     /// [`LifecycleError::SelfLink`] when both handles name the same component,
     /// [`LifecycleError::NoMatchingImports`] when `component` exports none of this component's
-    /// imports, or [`LifecycleError::MissingImports`] if the replacement leaves an import
-    /// unsatisfied.
+    /// imports, [`LifecycleError::SignatureMismatch`] when a linked function's WIT differs, or
+    /// [`LifecycleError::MissingImports`] if the replacement leaves an import unsatisfied.
     pub fn relink_component(&self, component: &Loaded) -> Result<(), LifecycleError> {
         self.app
             .relink_component_loaded(self.name(), &self.identity, component)
@@ -1504,6 +1506,7 @@ impl fmt::Debug for Loaded {
 /// [`LifecycleError::MissingImports`], [`LifecycleError::LinkConflict`], or
 /// [`LifecycleError::UnsupportedLink`] for invalid replacement links;
 /// [`LifecycleError::ForeignApp`] or [`LifecycleError::SelfLink`] for invalid component links;
+/// [`LifecycleError::SignatureMismatch`] when a linked function's WIT differs;
 /// [`LifecycleError::ResourceExports`] for unsupported guest resources;
 /// [`LifecycleError::InUse`] for a breaking replacement with dependents; or
 /// [`LifecycleError::Compile`] when the engine cannot compile the replacement.
@@ -1703,7 +1706,7 @@ pub enum LifecycleError {
         /// The stable name of the provider the engine cannot serve.
         provider: &'static str,
     },
-    /// A generated host provider does not match the importing component's WIT signature.
+    /// A linked host provider or component does not match the imported WIT signature.
     SignatureMismatch {
         /// The imported interface.
         interface: String,
@@ -1770,7 +1773,7 @@ impl Display for LifecycleError {
                 provided,
             } => write!(
                 formatter,
-                "host signature mismatch for `{interface}.{function}` at `{parameter}`: expected {expected}, provided {provided}"
+                "link signature mismatch for `{interface}.{function}` at `{parameter}`: expected {expected}, provided {provided}"
             ),
             Self::InUse {
                 component,
@@ -2238,6 +2241,40 @@ fn validate_provider_signatures(
         };
         if let Some(mismatch) = expected.mismatch(provided, interfaces_compatible) {
             return provider_signature_mismatch(&expected, provided, mismatch);
+        }
+    }
+    Ok(())
+}
+
+fn validate_link_signatures(
+    compiled: &dyn CompiledComponent,
+    links: &LinkTable,
+    components: &BTreeMap<String, LoadedComponent>,
+) -> Result<(), LifecycleError> {
+    validate_provider_signatures(compiled, links)?;
+    for expected in compiled.import_signatures() {
+        let Some((interface, LinkedProvider::Component(link))) = links.serves(expected.interface())
+        else {
+            continue;
+        };
+        let Some(component) = components
+            .get(link.name.as_ref())
+            .filter(|component| Arc::ptr_eq(&component.identity, &link.identity))
+        else {
+            continue;
+        };
+        let Some(interface) = component.export_name(interface) else {
+            return signature_mismatch(&expected, "interface", expected.interface(), "missing");
+        };
+        let Some(provided) = component
+            .generation
+            .compiled
+            .export_signature(&interface, expected.function())
+        else {
+            return signature_mismatch(&expected, "function", "present", "missing");
+        };
+        if let Some(mismatch) = expected.mismatch(&provided, interfaces_compatible) {
+            return provider_signature_mismatch(&expected, &provided, mismatch);
         }
     }
     Ok(())

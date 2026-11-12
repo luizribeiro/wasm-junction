@@ -54,6 +54,11 @@ const TRANSLATOR_010_WIT: &str = r"
     interface translator { translate: func(text: string) -> string; }
     world service { export translator; }
 ";
+const TRANSLATOR_MISMATCH_WIT: &str = r"
+    package example:translate@0.1.5;
+    interface translator { translate: func(text: string) -> u32; }
+    world service { export translator; }
+";
 const TRANSLATOR_API_WIT: &str = r"
     package example:translate@0.1.0;
     interface translator { translate: func(text: string) -> string; }
@@ -748,6 +753,42 @@ fn relink_with_incompatible_version_is_refused() {
         .relink(provided("example:translate/translator@0.2.0", OfflineStub))
         .unwrap_err();
     assert!(matches!(error, LifecycleError::NoMatchingImports { .. }));
+}
+
+#[test]
+fn component_link_signature_mismatch() {
+    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let current = block_on(app.load(
+        "current",
+        wit_component(TRANSLATOR_WIT, "service", "current"),
+    ))
+    .unwrap();
+    let mismatch = block_on(app.load(
+        "mismatch",
+        wit_component(TRANSLATOR_MISMATCH_WIT, "service", "mismatch"),
+    ))
+    .unwrap();
+
+    let load_error = block_on(
+        app.load("rejected", writer_component("rejected"))
+            .link_component(&mismatch),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        load_error,
+        LifecycleError::SignatureMismatch { ref function, .. } if function == "translate"
+    ));
+
+    let writer = block_on(
+        app.load("writer", writer_component("writer"))
+            .link_component(&current),
+    )
+    .unwrap();
+    let relink_error = writer.relink_component(&mismatch).unwrap_err();
+    assert!(matches!(
+        relink_error,
+        LifecycleError::SignatureMismatch { ref function, .. } if function == "translate"
+    ));
 }
 
 #[test]
