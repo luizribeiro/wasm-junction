@@ -72,9 +72,25 @@ pub fn provided_with_signatures(
     Provided {
         kind: ProvidedKind::Interface {
             interface,
-            provider: Arc::new(provider),
+            provider: HostProvider::new(Arc::new(provider)),
             signatures: signatures.into_iter().collect(),
         },
+    }
+}
+
+/// A linked host provider.
+#[derive(Clone)]
+pub(crate) struct HostProvider {
+    provider: Arc<dyn Provider>,
+}
+
+impl HostProvider {
+    pub(crate) fn new(provider: Arc<dyn Provider>) -> Self {
+        Self { provider }
+    }
+
+    pub(crate) const fn get(&self) -> &Arc<dyn Provider> {
+        &self.provider
     }
 }
 
@@ -82,7 +98,7 @@ pub fn provided_with_signatures(
 pub(crate) enum ProvidedKind {
     Interface {
         interface: &'static str,
-        provider: Arc<dyn Provider>,
+        provider: HostProvider,
         signatures: Arc<[Arc<Signature>]>,
     },
     #[cfg(feature = "wasi")]
@@ -158,7 +174,7 @@ impl std::fmt::Debug for Provided {
                 signatures,
             } => debug
                 .field("interface", interface)
-                .field("provider", &Arc::as_ptr(provider))
+                .field("provider", &Arc::as_ptr(provider.get()))
                 .field("signature_count", &signatures.len()),
             #[cfg(feature = "wasi")]
             ProvidedKind::Engine { name, settings } => debug

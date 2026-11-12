@@ -15,7 +15,7 @@ use crate::__engine::{
 use crate::__engine::{EngineCall, EngineTargetCall};
 use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
-use crate::provider::{ProvidedKind, Provider};
+use crate::provider::{HostProvider, ProvidedKind, Provider};
 use crate::{
     BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, EventLink,
     HostBound, InvocationId, LinkTarget, Middleware, Provided, Resource, Signature, Val, Vals,
@@ -783,33 +783,33 @@ impl App {
         caller: &GenerationImports,
         resource: Resource,
     ) -> Result<(), CallError> {
-        let provider = {
-            let components = self.lock_components();
-            match linked_provider(&components, caller, resource.interface()) {
-                Ok((_, LinkedProvider::Host { provider, .. })) => provider.clone(),
-                Ok((_, LinkedProvider::Component(target))) => {
-                    return Err(CallError::unavailable(format!(
-                        "component `{}` cannot own host resource interface `{}`",
-                        target.name,
-                        resource.interface()
-                    )));
-                }
-                #[cfg(feature = "wasi")]
-                Ok((_, LinkedProvider::Engine { .. })) => {
-                    return Err(resolution_call_error(
-                        resource.interface(),
-                        ResolveError::Missing,
-                    ));
-                }
-                Err(error) => return Err(resolution_call_error(resource.interface(), error)),
-            }
-        };
+        let provider = self.linked_resource_owner(caller, resource.interface())?;
         self.emit_resource_drop(
             cx.invocation_id()
                 .ok_or_else(|| CallError::trap("resource drop has no invocation id"))?,
             &resource,
         );
         provider.drop_resource(cx, resource)
+    }
+
+    fn linked_resource_owner(
+        &self,
+        caller: &GenerationImports,
+        interface: &str,
+    ) -> Result<Arc<dyn Provider>, CallError> {
+        let components = self.lock_components();
+        match linked_provider(&components, caller, interface) {
+            Ok((_, LinkedProvider::Host { provider, .. })) => Ok(provider.get().clone()),
+            Ok((_, LinkedProvider::Component(target))) => Err(CallError::unavailable(format!(
+                "component `{}` cannot own host resource interface `{interface}`",
+                target.name
+            ))),
+            #[cfg(feature = "wasi")]
+            Ok((_, LinkedProvider::Engine { .. })) => {
+                Err(resolution_call_error(interface, ResolveError::Missing))
+            }
+            Err(error) => Err(resolution_call_error(interface, error)),
+        }
     }
 
     fn emit_engine_event(&self, event: EngineEvent) {
@@ -1104,7 +1104,7 @@ fn linked_provider<'a>(
 
 enum ResolvedImport {
     Host {
-        provider: Arc<dyn Provider>,
+        provider: HostProvider,
         signatures: Arc<[Arc<Signature>]>,
     },
     Component {
@@ -1227,7 +1227,7 @@ impl ImportDispatcher for GenerationImports {
 }
 
 struct HostTarget {
-    provider: Arc<dyn Provider>,
+    provider: HostProvider,
     context: InvocationContext,
     received_signature: ReceivedSignature,
 }
@@ -1239,7 +1239,7 @@ impl CallTarget for HostTarget {
         let invocation = self.context.with_extensions(call.extensions().clone());
         Box::pin(async move {
             let context = CallContext::new(call.caller().clone(), invocation);
-            provider.call(&context, call).await
+            provider.get().call(&context, call).await
         })
     }
 
@@ -2440,7 +2440,7 @@ fn sorted_link_interfaces<'a>(interfaces: impl Iterator<Item = &'a str>) -> Vec<
 #[derive(Clone)]
 enum LinkedProvider {
     Host {
-        provider: Arc<dyn Provider>,
+        provider: HostProvider,
         signatures: Arc<[Arc<Signature>]>,
     },
     Component(ComponentLink),
@@ -3167,7 +3167,7 @@ mod tests {
         links.entries.insert(
             interface.to_owned(),
             LinkedProvider::Host {
-                provider: Arc::new(SignatureProvider),
+                provider: HostProvider::new(Arc::new(SignatureProvider)),
                 signatures: Arc::from([signature]),
             },
         );
