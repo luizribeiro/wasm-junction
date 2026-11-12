@@ -3,6 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::HostBound;
+use crate::wasi::filesystem::Preopen;
 mod sealed {
     pub trait Sealed {}
 }
@@ -107,6 +108,22 @@ impl EngineFacts {
             facts: Facts::EMPTY,
             context_copies: 0,
             editable: false,
+        }
+    }
+
+    /// Creates an engine call carrying filesystem paths.
+    #[must_use]
+    pub fn filesystem(value: Preopen) -> Self {
+        Self::one(value, false, 0)
+    }
+
+    fn one<T: Any + Clone + HostBound>(value: T, editable: bool, context_copies: usize) -> Self {
+        Self {
+            facts: Facts {
+                value: Some(Arc::new(Box::new(value))),
+            },
+            context_copies,
+            editable,
         }
     }
 
