@@ -38,6 +38,7 @@ impl Middleware for Trace {
                 component,
                 old_exports,
                 new_exports,
+                ..
             } => self.0(format!(
                 "reload {component} [{}] -> [{}]",
                 interfaces(old_exports),

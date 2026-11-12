@@ -75,6 +75,7 @@ impl Middleware for Trace {
                 component,
                 old_exports,
                 new_exports,
+                ..
             } if self.1 => self.record(format!(
                 "reload {component} [{}] -> [{}]",
                 interfaces(old_exports),

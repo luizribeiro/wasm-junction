@@ -205,6 +205,11 @@ impl App {
         for (((replacement, compiled), links), (_, loaded)) in
             pending.into_iter().zip(compiled).zip(links).zip(loaded)
         {
+            let old_event_links = loaded
+                .links
+                .event_links(loaded.generation.imports.iter().map(AsRef::as_ref));
+            let new_event_links = links.event_links(replacement.imports.iter().map(String::as_str));
+            let (removed_links, added_links) = link_changes(&old_event_links, &new_event_links);
             let new_exports = replacement
                 .exports
                 .iter()
@@ -226,6 +231,8 @@ impl App {
                     component: loaded.name.clone(),
                     old_exports: old_generation.exports.clone(),
                     new_exports,
+                    removed_links,
+                    added_links,
                 },
                 old_links,
                 Some(old_generation),
@@ -344,6 +351,23 @@ impl App {
         links.replace_with(&additions);
         Ok(links)
     }
+}
+
+fn link_changes(
+    old: &[crate::EventLink],
+    new: &[crate::EventLink],
+) -> (Vec<crate::EventLink>, Vec<crate::EventLink>) {
+    let removed = old
+        .iter()
+        .filter(|link| !new.contains(link))
+        .cloned()
+        .collect();
+    let added = new
+        .iter()
+        .filter(|link| !old.contains(link))
+        .cloned()
+        .collect();
+    (removed, added)
 }
 
 fn pending_reload(

@@ -18,6 +18,7 @@ use wasm_junction::{
 
 const NOTES: &str = "example:notes/notes@1.0.0";
 const TRANSLATOR: &str = "example:translate/translator@1.0.0";
+const GLOSSARY: &str = "example:glossary/glossary@1.0.0";
 const WASI_ENVIRONMENT: &str = "wasi:cli/environment@0.2.12";
 const WASI_HTTP: &str = "wasi:http/outgoing-handler@0.2.12";
 
@@ -29,6 +30,10 @@ const TRANSLATOR_WIT: &str = r"
     package example:translate@1.0.0;
     interface translator { translate: func(text: string) -> string; }
     world service { export translator; }
+";
+const GLOSSARY_WIT: &str = r"
+    package example:glossary@1.0.0;
+    interface glossary { define: func(word: string) -> string; }
 ";
 const WASI_ENVIRONMENT_WIT: &str = r"
     package wasi:cli@0.2.12;
@@ -46,6 +51,27 @@ const AGENT_WIT: &str = r"
         import example:translate/translator@1.0.0;
         import wasi:cli/environment@0.2.12;
         import wasi:http/outgoing-handler@0.2.12;
+        export run;
+    }
+";
+const AGENT_WITHOUT_HTTP_WIT: &str = r"
+    package example:agent@1.0.0;
+    interface run { run: func(); }
+    world agent {
+        import example:notes/notes@1.0.0;
+        import example:translate/translator@1.0.0;
+        import wasi:cli/environment@0.2.12;
+        export run;
+    }
+";
+const AGENT_WITH_GLOSSARY_WIT: &str = r"
+    package example:agent@1.0.0;
+    interface run { run: func(); }
+    world agent {
+        import example:notes/notes@1.0.0;
+        import example:translate/translator@1.0.0;
+        import example:glossary/glossary@1.0.0;
+        import wasi:cli/environment@0.2.12;
         export run;
     }
 ";
@@ -103,12 +129,20 @@ fn load_event_reports_import_links_without_secrets() {
         .build()
         .unwrap();
     let deepl = block_on(app.load("deepl", translator())).unwrap();
-    block_on(
+    let loaded_agent = block_on(
         app.load("agent", agent(AGENT_WIT))
             .link(provided(NOTES, NoopProvider))
             .link(wasm_junction::wasi::provider().env("OPENAI_KEY", "sk-secret"))
             .link(wasm_junction::wasi::http::provider())
             .link_component(&deepl),
+    )
+    .unwrap();
+
+    block_on(loaded_agent.reload(agent(AGENT_WITHOUT_HTTP_WIT))).unwrap();
+    block_on(
+        loaded_agent
+            .reload(agent(AGENT_WITH_GLOSSARY_WIT))
+            .link(provided(GLOSSARY, NoopProvider)),
     )
     .unwrap();
 
@@ -128,7 +162,22 @@ fn load_event_reports_import_links_without_secrets() {
             link(WASI_HTTP, built_in_target(WASI_HTTP_PROVIDER_NAME)),
         ]
     ));
-    assert!(!format!("{events:?}").contains("sk-secret"));
+    let reloads = events
+        .iter()
+        .filter(|event| matches!(event, Event::Reload { component, .. } if component.as_ref() == "agent"))
+        .collect::<Vec<_>>();
+    assert!(matches!(
+        reloads.as_slice(),
+        [
+            Event::Reload { removed_links, added_links, .. },
+            Event::Reload { removed_links: second_removed, added_links: second_added, .. },
+        ] if removed_links == &[link(WASI_HTTP, built_in_target(WASI_HTTP_PROVIDER_NAME))]
+            && added_links.is_empty()
+            && second_removed.is_empty()
+            && second_added == &[link(GLOSSARY, LinkTarget::Host)]
+    ));
+    let debug = format!("{events:?}");
+    assert!(!debug.contains("sk-secret"));
 }
 
 fn translator() -> Component {
@@ -140,6 +189,7 @@ fn agent(world: &str) -> Component {
         &[
             ("notes.wit", NOTES_WIT),
             ("translator.wit", TRANSLATOR_WIT),
+            ("glossary.wit", GLOSSARY_WIT),
             ("environment.wit", WASI_ENVIRONMENT_WIT),
             ("http.wit", WASI_HTTP_WIT),
             ("agent.wit", world),

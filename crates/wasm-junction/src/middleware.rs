@@ -74,6 +74,10 @@ pub enum Event {
         old_exports: Vec<Arc<str>>,
         /// The interfaces exported by the new generation.
         new_exports: Vec<Arc<str>>,
+        /// Import links discarded with the previous generation.
+        removed_links: Vec<EventLink>,
+        /// Import links introduced by the new generation.
+        added_links: Vec<EventLink>,
     },
     /// A loaded component's interface links were replaced.
     Relink {
