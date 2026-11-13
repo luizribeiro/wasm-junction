@@ -38,7 +38,7 @@ use wasm_junction_conformance::{
     named_value_stream_component, reload_v1_component, reload_v2_component, reload_v3_component,
     resource_component, resource_stream_component, run_chain_relink_then_unload,
     run_component_link_signature_mismatch, run_consumer_reload_signature_mismatch, run_cycle,
-    run_default, run_dropped_reload, run_failed_relinks, run_failed_reloads,
+    run_default, run_dropped_call, run_dropped_reload, run_failed_relinks, run_failed_reloads,
     run_forced_break_and_heal, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
     run_name_reuse_during_call, run_pinned_caller_imports, run_pinned_import_signature, run_relink,
     run_relink_refusal, run_relink_signature_validation, run_reload, run_reload_between_imports,
@@ -843,6 +843,11 @@ async fn host_sessions_reach_their_provider_across_a_gate() {
 #[wasm_bindgen_test]
 async fn resource_handle_bound_to_issuing_provider_after_relink() {
     run_session_bound_to_issuer(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_call_dropped_while_its_import_waits_ends_cancelled_and_never_reads() {
+    run_dropped_call(JcoEngine::new()).await.unwrap();
 }
 
 #[wasm_bindgen_test]

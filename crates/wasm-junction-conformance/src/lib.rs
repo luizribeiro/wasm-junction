@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod cancel;
 mod consent;
 mod host;
 mod relink;
@@ -42,6 +43,7 @@ mod relink_bindings {
     });
 }
 
+pub use cancel::run_dropped_call;
 pub use consent::ConsentGate;
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use relink::{KeyStore, OpenGate, SessionKeys};
