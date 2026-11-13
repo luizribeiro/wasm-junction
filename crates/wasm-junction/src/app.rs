@@ -1098,8 +1098,8 @@ impl App {
 /// the rest of the chain, so calls nested inside end before it, and reports a cancellation. A
 /// panic during that cleanup is resumed once the cleanup is complete, unless the call was dropped
 /// by an unwind already in progress, which then carries on with its own panic.
-/// Polling it again after it finished is a contract violation; it stays pending and reports
-/// nothing.
+/// Polling it again after it finished is a contract violation: debug builds panic, and release
+/// builds stay pending and report nothing.
 struct Dispatched {
     app: App,
     liveness: Liveness,
@@ -1122,6 +1122,10 @@ impl Future for Dispatched {
     type Output = Result<Vals, CallError>;
 
     fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        debug_assert!(
+            self.running.is_some(),
+            "a dispatched call was polled after it finished"
+        );
         let Some(running) = self.running.as_mut() else {
             return Poll::Pending;
         };
@@ -3668,7 +3672,6 @@ mod tests {
         let mut call = app.dispatch(target.clone(), rerouted(), finished.clone(), Some(first));
         assert!(poll_once(&mut call).is_pending());
         assert!(poll_once(&mut call).is_ready());
-        assert!(poll_once(&mut call).is_pending());
         drop(call);
         let mut call = app.dispatch(target, rerouted(), abandoned.clone(), Some(second));
         assert!(poll_once(&mut call).is_pending());
@@ -3683,6 +3686,20 @@ mod tests {
                 (second, InvocationOutcome::Cancelled)
             ]
         );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a dispatched call was polled after it finished")]
+    fn polling_a_finished_call_again_panics_in_debug_builds() {
+        let app = recording_app(&Events::default());
+        let target: Arc<dyn CallTarget> = Arc::new(AnswerByFunction {
+            answer: crate::Val::from("note"),
+        });
+        let mut call = app.dispatch(target, routing_call("plain"), Liveness::default(), None);
+        while poll_once(&mut call).is_pending() {}
+
+        let _ = poll_once(&mut call);
     }
 
     /// An audit hook that panics when an invocation ends.
