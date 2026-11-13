@@ -2,6 +2,8 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
+use wasm_junction_core::Liveness;
+
 use crate::{
     BoxFuture, Call, CallError, CallErrorKind, ChannelDirection, HostBound, InvocationId,
     MaybeSend, Response,
@@ -59,7 +61,8 @@ pub enum InvocationOutcome {
     Returned,
     /// The invocation failed with an error of this kind.
     Failed(CallErrorKind),
-    /// The caller dropped the invocation before it finished.
+    /// The invocation was cancelled: its caller, or the caller of an invocation enclosing it,
+    /// dropped it before it finished.
     Cancelled,
 }
 
@@ -256,12 +259,15 @@ pub(crate) trait CallTarget: HostBound {
 
 /// The remainder of a middleware chain.
 ///
-/// Clone this value when a middleware may retry the wrapped call.
+/// Clone this value when a middleware may retry the wrapped call. A clone kept past the call,
+/// stored or moved into spawned work, still belongs to that call: once its caller drops it,
+/// [`Next::run`] refuses.
 #[derive(Clone)]
 pub struct Next {
     middleware: Arc<[Arc<dyn ErasedMiddleware>]>,
     index: usize,
     target: Arc<dyn CallTarget>,
+    liveness: Liveness,
 }
 
 impl fmt::Debug for Next {
@@ -281,26 +287,43 @@ impl Next {
     pub(crate) fn new(
         middleware: Arc<[Arc<dyn ErasedMiddleware>]>,
         target: Arc<dyn CallTarget>,
+        liveness: Liveness,
     ) -> Self {
         Self {
             middleware,
             index: 0,
             target,
+            liveness,
         }
     }
 
     /// Continues the chain with `call`.
+    ///
+    /// Nothing runs until the returned future is polled. If the invocation was cancelled by then,
+    /// because its caller dropped it, the future fails with [`CallErrorKind::Cancelled`] and
+    /// nothing further in the chain runs. Each middleware and the target are checked as the
+    /// chain reaches them; a target already running is not stopped by the cancellation, which
+    /// is left to its engine.
     #[must_use]
     pub fn run(self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
-        if let Some(middleware) = self.middleware.get(self.index).cloned() {
-            let next = Self {
-                index: self.index + 1,
-                ..self
-            };
-            Box::pin(async move { middleware.call(call, next).await })
-        } else {
-            self.target.call(call)
-        }
+        Box::pin(async move {
+            if self.liveness.is_cancelled() {
+                return Err(CallError::cancelled(format!(
+                    "call to `{}.{}` was cancelled",
+                    call.interface(),
+                    call.function()
+                )));
+            }
+            if let Some(middleware) = self.middleware.get(self.index).cloned() {
+                let next = Self {
+                    index: self.index + 1,
+                    ..self
+                };
+                middleware.call(call, next).await
+            } else {
+                self.target.call(call).await
+            }
+        })
     }
 }
 
@@ -315,7 +338,11 @@ mod tests {
 
     #[test]
     fn next_debug_reports_chain_position() {
-        let next = Next::new(Arc::from([]), Arc::new(UnreachableTarget));
+        let next = Next::new(
+            Arc::from([]),
+            Arc::new(UnreachableTarget),
+            Liveness::default(),
+        );
         let debug = format!("{next:?}");
         assert!(debug.contains("index: 0"));
         assert!(debug.contains("remaining: 0"));
@@ -374,7 +401,14 @@ mod tests {
         call: Call,
         trace: &Arc<Mutex<Vec<&'static str>>>,
     ) -> Result<Response, CallError> {
-        block_on(Next::new(middleware.into(), Arc::new(Target(trace.clone()))).run(call))
+        block_on(
+            Next::new(
+                middleware.into(),
+                Arc::new(Target(trace.clone())),
+                Liveness::default(),
+            )
+            .run(call),
+        )
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -396,7 +430,8 @@ mod tests {
         ];
         let target = Arc::new(Target(trace.clone()));
 
-        block_on(Next::new(middleware.into(), target).run(call("daily"))).unwrap();
+        block_on(Next::new(middleware.into(), target, Liveness::default()).run(call("daily")))
+            .unwrap();
 
         assert_eq!(
             *trace.lock().unwrap(),

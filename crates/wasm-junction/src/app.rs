@@ -922,7 +922,9 @@ impl App {
         });
         Dispatched {
             app: self.clone(),
-            running: Some(crate::Next::new(self.0.middleware.clone(), target).run(call)),
+            running: Some(
+                crate::Next::new(self.0.middleware.clone(), target, liveness.clone()).run(call),
+            ),
             liveness,
             invocation,
         }
@@ -1124,7 +1126,12 @@ impl Future for Dispatched {
         let result = std::task::ready!(running.as_mut().poll(context))
             .and_then(|response| Ok(response.into_checked_values()?));
         self.running = None;
-        if let Some(end) = self.take_end(InvocationOutcome::of(&result)) {
+        let outcome = if result.is_err() && self.liveness.is_cancelled() {
+            InvocationOutcome::Cancelled
+        } else {
+            InvocationOutcome::of(&result)
+        };
+        if let Some(end) = self.take_end(outcome) {
             self.app.emit(&end);
         }
         Poll::Ready(result)
@@ -3679,6 +3686,213 @@ mod tests {
                 (first, InvocationOutcome::Returned),
                 (second, InvocationOutcome::Cancelled)
             ]
+        );
+    }
+
+    type KeptChain = Arc<Mutex<Option<(crate::Next, Call)>>>;
+
+    /// Keeps the rest of the chain to run later, as middleware that defers work might.
+    struct KeepForLater(KeptChain);
+
+    impl Middleware for KeepForLater {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            *self.0.lock().unwrap() = Some((next, call));
+            std::future::pending().await
+        }
+    }
+
+    type StartedStep = Arc<Mutex<Option<BoxFuture<'static, Result<Response, CallError>>>>>;
+
+    /// Starts the rest of the chain, then keeps the started step to await later.
+    struct StartForLater(StartedStep);
+
+    impl Middleware for StartForLater {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            *self.0.lock().unwrap() = Some(next.run(call));
+            std::future::pending().await
+        }
+    }
+
+    /// Retries a call once when it traps.
+    struct RetryOnce;
+
+    impl Middleware for RetryOnce {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            match next.clone().run(call.clone()).await {
+                Err(error) if error.kind() == crate::CallErrorKind::Trap => next.run(call).await,
+                result => result,
+            }
+        }
+    }
+
+    /// Gives up on every call with a cancelled error of its own, as a confused timeout might.
+    struct GiveUp;
+
+    impl Middleware for GiveUp {
+        fn call(
+            &self,
+            _call: Call,
+            _next: crate::Next,
+        ) -> impl Future<Output = Result<Response, CallError>> + crate::MaybeSend {
+            std::future::ready(Err(CallError::cancelled("summary timed out")))
+        }
+    }
+
+    /// A summarizer whose network fails once `failed` is set, counting each attempt.
+    #[derive(Clone, Default)]
+    struct FlakySummarizer {
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+        failed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl FlakySummarizer {
+        fn attempts(&self) -> usize {
+            self.attempts.load(Ordering::Relaxed)
+        }
+    }
+
+    impl CallTarget for FlakySummarizer {
+        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            self.attempts.fetch_add(1, Ordering::Relaxed);
+            let failed = self.failed.clone();
+            Box::pin(std::future::poll_fn(move |_| {
+                if failed.load(Ordering::Relaxed) {
+                    Poll::Ready(Err(CallError::trap("network dropped")))
+                } else {
+                    Poll::Pending
+                }
+            }))
+        }
+    }
+
+    fn app_with(middleware: impl Middleware + 'static, events: &Events) -> App {
+        App::builder()
+            .engine(ExplicitEngine)
+            .middleware(RecordEvents(events.clone()))
+            .middleware(middleware)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn kept_middleware_chain_cannot_reach_the_target_after_the_call_is_dropped() {
+        let kept = KeptChain::default();
+        let app = app_with(KeepForLater(kept.clone()), &Events::default());
+        let summarizer = FlakySummarizer::default();
+        let mut call = app.dispatch(
+            Arc::new(summarizer.clone()),
+            summarize_call(),
+            Liveness::default(),
+            Some(InvocationId::__from_counter(1)),
+        );
+
+        assert!(poll_once(&mut call).is_pending());
+        drop(call);
+        let (next, kept_call) = kept.lock().unwrap().take().unwrap();
+        let error = run_to_end(next.run(kept_call)).unwrap_err();
+
+        assert_eq!(error.kind(), crate::CallErrorKind::Cancelled);
+        assert_eq!(summarizer.attempts(), 0);
+    }
+
+    #[test]
+    fn a_chain_step_started_before_the_drop_refuses_when_polled_after_it() {
+        let started = StartedStep::default();
+        let app = app_with(StartForLater(started.clone()), &Events::default());
+        let summarizer = FlakySummarizer::default();
+        let mut call = app.dispatch(
+            Arc::new(summarizer.clone()),
+            summarize_call(),
+            Liveness::default(),
+            Some(InvocationId::__from_counter(1)),
+        );
+
+        assert!(poll_once(&mut call).is_pending());
+        drop(call);
+        let step = started.lock().unwrap().take().unwrap();
+        let error = run_to_end(step).unwrap_err();
+
+        assert_eq!(error.kind(), crate::CallErrorKind::Cancelled);
+        assert_eq!(summarizer.attempts(), 0);
+    }
+
+    #[test]
+    fn a_retry_after_cancellation_is_refused_and_ends_cancelled() {
+        let events = Events::default();
+        let app = app_with(RetryOnce, &events);
+        let caller = Liveness::default();
+        let summarizer = FlakySummarizer::default();
+        let invocation = InvocationId::__from_counter(1);
+        let mut call = app.dispatch(
+            Arc::new(summarizer.clone()),
+            summarize_call(),
+            caller.child(),
+            Some(invocation),
+        );
+
+        assert!(poll_once(&mut call).is_pending());
+        caller.cancel();
+        summarizer.failed.store(true, Ordering::Relaxed);
+        let Poll::Ready(result) = poll_once(&mut call) else {
+            panic!("the retried call is still suspended");
+        };
+
+        assert_eq!(result.unwrap_err().kind(), crate::CallErrorKind::Cancelled);
+        assert_eq!(summarizer.attempts(), 1);
+        assert_eq!(
+            invocation_ends(&events),
+            [(invocation, InvocationOutcome::Cancelled)]
+        );
+    }
+
+    #[test]
+    fn a_call_under_a_cancelled_caller_starts_ends_cancelled_and_never_runs() {
+        let events = Events::default();
+        let app = recording_app(&events);
+        let caller = Liveness::default();
+        caller.cancel();
+        let summarizer = FlakySummarizer::default();
+        let invocation = InvocationId::__from_counter(1);
+
+        let result = run_to_end(app.dispatch(
+            Arc::new(summarizer.clone()),
+            summarize_call(),
+            caller.child(),
+            Some(invocation),
+        ));
+
+        assert_eq!(result.unwrap_err().kind(), crate::CallErrorKind::Cancelled);
+        assert_eq!(summarizer.attempts(), 0);
+        assert!(matches!(
+            events.lock().unwrap().first(),
+            Some(Event::InvocationStart { invocation: started, .. }) if *started == invocation
+        ));
+        assert_eq!(
+            invocation_ends(&events),
+            [(invocation, InvocationOutcome::Cancelled)]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_error_from_middleware_of_a_live_call_ends_failed() {
+        let events = Events::default();
+        let app = app_with(GiveUp, &events);
+        let invocation = InvocationId::__from_counter(1);
+
+        let result = run_to_end(app.dispatch(
+            Arc::new(FlakySummarizer::default()),
+            summarize_call(),
+            Liveness::default(),
+            Some(invocation),
+        ));
+
+        assert_eq!(result.unwrap_err().kind(), crate::CallErrorKind::Cancelled);
+        assert_eq!(
+            invocation_ends(&events),
+            [(
+                invocation,
+                InvocationOutcome::Failed(crate::CallErrorKind::Cancelled)
+            )]
         );
     }
 
