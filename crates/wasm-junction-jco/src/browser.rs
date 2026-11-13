@@ -42,6 +42,7 @@ extern "C" {
         drop_resource: &js_sys::Function,
         read_stream: &js_sys::Function,
         close_stream: &js_sys::Function,
+        settled: &js_sys::Function,
     ) -> Result<JsValue, JsValue>;
 
     fn poison(value: JsValue) -> JsValue;
@@ -282,7 +283,6 @@ impl CompiledComponent for BrowserCompiled {
         let resources = ResourceTracker::with_imports(imports.clone(), context.invocation_id());
         let args = lower_args_tracked(args, &signature, &resources);
         Box::pin(async move {
-            let _slot = slot;
             let args = args?;
             let import_error = Rc::new(RefCell::new(None));
             let guest_streams: Rc<RefCell<HashMap<u64, ActiveGuestStream>>> = Rc::default();
@@ -358,17 +358,28 @@ impl CompiledComponent for BrowserCompiled {
             self.engine
                 .instantiations
                 .set(self.engine.instantiations.get().saturating_add(1));
+            let functions: [JsValue; 4] = [
+                callback.as_ref().clone(),
+                drop_callback.as_ref().clone(),
+                read_callback.as_ref().clone(),
+                close_callback.as_ref().clone(),
+            ];
+            let held_until_settled = (slot, callback, drop_callback, read_callback, close_callback);
+            let settled = Closure::once_into_js(move || drop(held_until_settled));
+            let dropped = PoisonIfDropped(Some(cleanup_bridge.clone()));
             let result = invoke(
                 &self.runtime,
                 &interface,
                 &function,
                 &args,
-                callback.as_ref().unchecked_ref(),
-                drop_callback.as_ref().unchecked_ref(),
-                read_callback.as_ref().unchecked_ref(),
-                close_callback.as_ref().unchecked_ref(),
+                functions[0].unchecked_ref(),
+                functions[1].unchecked_ref(),
+                functions[2].unchecked_ref(),
+                functions[3].unchecked_ref(),
+                settled.unchecked_ref(),
             )
             .await;
+            dropped.disarm();
             let result = match result {
                 Ok(result) => {
                     if let Some(error) = import_error.borrow_mut().take() {
@@ -396,6 +407,23 @@ impl CompiledComponent for BrowserCompiled {
                 (Err(error), Err(cleanup)) => Err(error.with_cleanup_error(cleanup)),
             }
         })
+    }
+}
+
+/// Keeps a dropped call's guest from reaching the host again, so that it finishes and settles.
+struct PoisonIfDropped(Option<Bridge>);
+
+impl PoisonIfDropped {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PoisonIfDropped {
+    fn drop(&mut self) {
+        if let Some(bridge) = self.0.take() {
+            bridge.remember(CallError::trap("the call was dropped before it finished"));
+        }
     }
 }
 

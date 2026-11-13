@@ -68,6 +68,7 @@ export async function compileComponent(source, names, modules, resources = []) {
  * @param {DropResource} [dropResource]
  * @param {ReadStream} [readStream]
  * @param {CloseStream} [closeStream]
+ * @param {() => void} [settled] called once the guest's side of the call has finished
  * @returns {Promise<unknown>}
  */
 export async function invoke(
@@ -79,6 +80,44 @@ export async function invoke(
   dropResource = () => Promise.reject(new Error("resource drops are unavailable")),
   readStream = () => Promise.reject(new Error("stream reads are unavailable")),
   closeStream = () => Promise.reject(new Error("stream closes are unavailable")),
+  settled = () => {},
+) {
+  try {
+    return await run(
+      runtime,
+      interfaceName,
+      functionName,
+      args,
+      dispatch,
+      dropResource,
+      readStream,
+      closeStream,
+    );
+  } finally {
+    settled();
+  }
+}
+
+/**
+ * @param {ComponentRuntime} runtime
+ * @param {string} interfaceName
+ * @param {string} functionName
+ * @param {unknown[]} args
+ * @param {Dispatch} dispatch
+ * @param {DropResource} dropResource
+ * @param {ReadStream} readStream
+ * @param {CloseStream} closeStream
+ * @returns {Promise<unknown>}
+ */
+async function run(
+  runtime,
+  interfaceName,
+  functionName,
+  args,
+  dispatch,
+  dropResource,
+  readStream,
+  closeStream,
 ) {
   /** @type {Promise<void>[]} */
   const drops = [];

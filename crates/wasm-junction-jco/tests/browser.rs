@@ -1964,3 +1964,70 @@ async fn calls_between_components_share_their_callers_slot() {
         assert!(text.starts_with("host: draft"), "{text}");
     }
 }
+
+#[wasm_bindgen_test]
+async fn a_dropped_call_keeps_its_slot_until_its_guest_finishes() {
+    let (hold, summarizer) = held_summarizer(1, FixtureHost::default()).await;
+    let mut parked = vec![summarize(&summarizer)];
+    assert!(finish_or_hold(&mut parked, &hold).await.is_empty());
+    drop(parked);
+
+    let refused = echo(&summarizer).await.unwrap_err();
+    assert_eq!(refused.kind(), CallErrorKind::Unavailable);
+    hold.release();
+    let mut attempts = 0;
+    while let Err(error) = echo(&summarizer).await {
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        attempts += 1;
+        assert!(attempts < 100, "the dropped call never released its slot");
+        JsFuture::from(delay(10)).await.unwrap();
+    }
+}
+
+#[wasm_bindgen_test]
+async fn parked_dropped_calls_fill_the_limit() {
+    let (hold, summarizer) = held_summarizer(3, FixtureHost::default()).await;
+    let mut parked = (0..3).map(|_| summarize(&summarizer)).collect();
+    assert!(finish_or_hold(&mut parked, &hold).await.is_empty());
+    drop(parked);
+
+    let error = echo(&summarizer).await.unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(
+        error.to_string().contains("limit of 3 calls in flight"),
+        "{error}"
+    );
+}
+
+fn echo(summarizer: &Loaded) -> PendingCall<'_> {
+    Box::pin(summarizer.call(SUMMARIZER, "echo", vec![sample_note()]))
+}
+
+#[wasm_bindgen_test]
+async fn a_returned_host_stream_does_not_hold_its_slot() {
+    let app = App::builder().engine(calls_in_flight(1)).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(StreamHost::default().provided())
+        .await
+        .unwrap();
+    let mut returned = streams
+        .call(STREAM_PROBE, "return-host", Vec::new())
+        .await
+        .unwrap();
+    let stream = InputStream::try_from(returned.remove(0)).unwrap();
+
+    let echoed = streams
+        .call(
+            STREAM_PROBE,
+            "echo-bytes",
+            vec![Val::Bytes(b"note".to_vec())],
+        )
+        .await
+        .unwrap();
+    assert_eq!(echoed, [Val::Bytes(b"note".to_vec())]);
+    assert_eq!(stream.read_all().await.unwrap(), b"Have a good day.");
+}
