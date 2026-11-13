@@ -47,7 +47,7 @@ impl Middleware for Trace {
                 interfaces(old_exports),
                 interfaces(new_exports)
             )),
-            Event::Unload { component } => self.0(format!("unload {component}")),
+            Event::Unload { component, .. } => self.0(format!("unload {component}")),
             _ => {}
         }
     }

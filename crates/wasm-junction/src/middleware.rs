@@ -77,6 +77,7 @@ impl InvocationOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A component was loaded under an application name.
+    #[non_exhaustive]
     Load {
         /// The application component name.
         component: Arc<str>,
@@ -86,11 +87,13 @@ pub enum Event {
         links: Vec<EventLink>,
     },
     /// A loaded component was removed.
+    #[non_exhaustive]
     Unload {
         /// The application component name.
         component: Arc<str>,
     },
     /// A loaded component's generation was replaced.
+    #[non_exhaustive]
     Reload {
         /// The application component name.
         component: Arc<str>,
@@ -104,6 +107,7 @@ pub enum Event {
         added_links: Vec<EventLink>,
     },
     /// A loaded component's interface links were replaced.
+    #[non_exhaustive]
     Relink {
         /// The application component name.
         component: Arc<str>,
@@ -113,6 +117,7 @@ pub enum Event {
         target: LinkTarget,
     },
     /// An invocation of the named component is beginning.
+    #[non_exhaustive]
     InvocationStart {
         /// The application-local invocation identifier.
         invocation: InvocationId,
@@ -120,6 +125,7 @@ pub enum Event {
         component: Arc<str>,
     },
     /// An invocation of the named component has ended.
+    #[non_exhaustive]
     InvocationEnd {
         /// The application-local invocation identifier.
         invocation: InvocationId,
@@ -132,6 +138,7 @@ pub enum Event {
     ///
     /// This event fires before the provider's drop runs and remains observable whether that drop
     /// succeeds or fails.
+    #[non_exhaustive]
     ResourceDrop {
         /// The invocation that owned the resource.
         invocation: InvocationId,
@@ -143,6 +150,7 @@ pub enum Event {
         id: u32,
     },
     /// A stream began crossing the engine boundary.
+    #[non_exhaustive]
     ChannelOpen {
         /// The invocation whose call opened the channel.
         invocation: InvocationId,
@@ -152,6 +160,7 @@ pub enum Event {
         direction: ChannelDirection,
     },
     /// A stream stopped crossing the engine boundary.
+    #[non_exhaustive]
     ChannelClose {
         /// The invocation whose call opened the channel.
         invocation: InvocationId,
@@ -160,6 +169,47 @@ pub enum Event {
         /// The direction items traveled.
         direction: ChannelDirection,
     },
+}
+
+impl Event {
+    /// Builds a channel event, for tests of middleware that renders events.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __channel(
+        open: bool,
+        invocation: InvocationId,
+        stream: u64,
+        direction: ChannelDirection,
+    ) -> Self {
+        if open {
+            Self::ChannelOpen {
+                invocation,
+                stream,
+                direction,
+            }
+        } else {
+            Self::ChannelClose {
+                invocation,
+                stream,
+                direction,
+            }
+        }
+    }
+
+    /// Builds a relink event, for tests of middleware that renders events.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __relink(
+        component: impl Into<Arc<str>>,
+        interfaces: Vec<Arc<str>>,
+        target: LinkTarget,
+    ) -> Self {
+        Self::Relink {
+            component: component.into(),
+            interfaces,
+            target,
+        }
+    }
 }
 
 /// Logic that wraps every host-to-guest and guest-to-host call.

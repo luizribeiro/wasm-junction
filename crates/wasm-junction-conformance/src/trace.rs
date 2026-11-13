@@ -91,7 +91,7 @@ impl Middleware for Trace {
             } if self.1 => {
                 self.record(format!("relink {component} [{}]", interfaces(relinked)));
             }
-            Event::Unload { component } if self.1 => {
+            Event::Unload { component, .. } if self.1 => {
                 self.record(format!("unload {component}"));
             }
             Event::InvocationStart { component, .. } => {
@@ -487,16 +487,19 @@ mod tests {
     #[test]
     fn channel_trace_correlates_opaque_ids_with_stable_labels() {
         let trace = Trace::default();
-        trace.event(&Event::ChannelOpen {
-            invocation: wasm_junction::InvocationId::__from_counter(1),
-            stream: 91,
-            direction: ChannelDirection::HostToGuest,
-        });
-        trace.event(&Event::ChannelClose {
-            invocation: wasm_junction::InvocationId::__from_counter(1),
-            stream: 91,
-            direction: ChannelDirection::HostToGuest,
-        });
+        let invocation = wasm_junction::InvocationId::__from_counter(1);
+        trace.event(&Event::__channel(
+            true,
+            invocation,
+            91,
+            ChannelDirection::HostToGuest,
+        ));
+        trace.event(&Event::__channel(
+            false,
+            invocation,
+            91,
+            ChannelDirection::HostToGuest,
+        ));
         assert_eq!(
             trace.entries(),
             [
@@ -509,11 +512,11 @@ mod tests {
     #[test]
     fn lifecycle_trace_renders_relinked_interfaces() {
         let trace = Trace::with_lifecycle();
-        trace.event(&Event::Relink {
-            component: Arc::from("summariser"),
-            interfaces: vec![Arc::from("example:keys/store@0.1.0")],
-            target: wasm_junction::LinkTarget::Host,
-        });
+        trace.event(&Event::__relink(
+            "summariser",
+            vec![Arc::from("example:keys/store@0.1.0")],
+            wasm_junction::LinkTarget::Host,
+        ));
 
         assert_eq!(
             trace.entries(),

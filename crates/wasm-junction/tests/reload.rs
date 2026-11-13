@@ -1742,7 +1742,7 @@ fn middleware_observes_load_reload_and_unload_exports() {
         [
             Event::Load { component, exports, .. },
             Event::Reload { component: reloaded, old_exports, new_exports, .. },
-            Event::Unload { component: unloaded },
+            Event::Unload { component: unloaded, .. },
         ] if component.as_ref() == "service"
             && reloaded.as_ref() == "service"
             && unloaded.as_ref() == "service"
@@ -1817,7 +1817,7 @@ fn lifecycle_hook_can_change_the_app() {
             Event::Reload { component: trigger, .. },
             Event::Relink { component: writer, .. },
             Event::Reload { component: service, .. },
-            Event::Unload { component: unloading },
+            Event::Unload { component: unloading, .. },
             Event::Load { component: nested, .. },
             ..
         ] if trigger.as_ref() == "trigger"
@@ -2085,7 +2085,7 @@ fn unload_events_follow_swap_order() {
     unload_second.join().unwrap().unwrap();
     assert!(matches!(
         gate.events().as_slice(),
-        [Event::Unload { component: first }, Event::Unload { component: second }]
+        [Event::Unload { component: first, .. }, Event::Unload { component: second, .. }]
             if first.as_ref() == "first" && second.as_ref() == "second"
     ));
 }

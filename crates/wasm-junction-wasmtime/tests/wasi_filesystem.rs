@@ -715,11 +715,13 @@ impl Middleware for RecordChannels {
                 invocation,
                 stream,
                 direction,
+                ..
             } => Some((true, *invocation, *stream, *direction)),
             Event::ChannelClose {
                 invocation,
                 stream,
                 direction,
+                ..
             } => Some((false, *invocation, *stream, *direction)),
             _ => None,
         };

@@ -535,6 +535,7 @@ impl Middleware for RecordChannels {
                 invocation,
                 stream,
                 direction,
+                ..
             } => Some(ChannelObservation {
                 open: true,
                 invocation: *invocation,
@@ -545,6 +546,7 @@ impl Middleware for RecordChannels {
                 invocation,
                 stream,
                 direction,
+                ..
             } => Some(ChannelObservation {
                 open: false,
                 invocation: *invocation,
