@@ -48,6 +48,19 @@ pub trait Provider: HostBound {
 /// expose their own constructors. Pass the result to [`crate::Load::link`],
 /// [`crate::Reload::link`], or [`crate::Loaded::relink`].
 /// Clones share the same host value and its resource tables.
+///
+/// Each value is the issuer of the resource handles its provider hands out, and it accepts only
+/// those handles. Two limits follow from that:
+///
+/// - **A refused streamed handle fails the whole read.** When a stream argument carries a handle
+///   this provider did not issue, the read that meets it fails, and the other items of the same
+///   chunk never reach the provider. The refused item's owned handles are dropped at their issuer;
+///   the rest stay with the stream and are released when it is aborted.
+/// - **Equal ids from two providers can't meet in one invocation.** Handle ids are unique only
+///   within their issuer. When a guest invocation would hold two handles of the same resource
+///   type and id from different providers, the call that brings in the second one fails with
+///   [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable), and that handle is dropped
+///   at its issuer.
 #[derive(Clone)]
 pub struct Provided {
     kind: ProvidedKind,
