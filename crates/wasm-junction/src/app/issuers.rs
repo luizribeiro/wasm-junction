@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
@@ -7,7 +6,7 @@ use wasm_junction_core::{CleanupPanics, InvocationContext, ResourceIssuer, Strea
 use super::nested::{find_leaf, try_for_each_leaf_mut};
 use super::{App, lock_or_recover};
 use crate::provider::HostProvider;
-use crate::{CallContext, CallError, Caller, Resource, ResourceOwnership, Val, ValType, Vals};
+use crate::{CallContext, CallError, Caller, Resource, Val, ValType, Vals};
 
 /// What became of an imported call's owned handles on their way to a host provider and back.
 #[derive(Clone, Default)]
@@ -32,7 +31,7 @@ impl Delivery {
     /// Records the owned handles in a provider's result, which no one owns until the result
     /// reaches the guest.
     pub(super) fn record_returned(&self, values: &[Val]) {
-        let returned = owned_resources(values);
+        let returned = Val::__owned_resources(values);
         lock_or_recover(&self.0).returned.extend(returned);
     }
 
@@ -68,7 +67,7 @@ impl<'a> InFlight<'a> {
         Self {
             app,
             cx,
-            arguments: owned_resources(args),
+            arguments: Val::__owned_resources(args),
             delivery: Delivery::default(),
             settled: false,
         }
@@ -83,7 +82,7 @@ impl<'a> InFlight<'a> {
         self.settled = true;
         match result {
             Ok(values) => {
-                let delivered = owned_resources(&values);
+                let delivered = Val::__owned_resources(&values);
                 let discarded = self
                     .delivery
                     .take_returned()
@@ -130,20 +129,6 @@ impl Drop for InFlight<'_> {
 
 fn same_handle(left: &Resource, right: &Resource) -> bool {
     left == right && left.__issuer() == right.__issuer()
-}
-
-/// Returns the owned handles in `values`, which must be dropped if they never reach a provider.
-pub(super) fn owned_resources(values: &[Val]) -> Vec<Resource> {
-    let owned = RefCell::new(Vec::new());
-    find_leaf(values, &|value| {
-        if let Val::Resource(resource) = value
-            && resource.ownership() == ResourceOwnership::Own
-        {
-            owned.borrow_mut().push(resource.clone());
-        }
-        false
-    });
-    owned.into_inner()
 }
 
 /// Checks the handles a host provider receives against the provider that issued them.
@@ -198,7 +183,7 @@ impl IssuerCheck {
                         let cx = CallContext::new(check.caller.clone(), check.invocation.clone());
                         return Err(check.app.release_resources(
                             &cx,
-                            owned_resources(std::slice::from_ref(&value)),
+                            Val::__owned_resources(std::slice::from_ref(&value)),
                             error,
                         ));
                     }
@@ -306,6 +291,7 @@ mod tests {
     use wasm_junction_core::{CompiledComponent, Engine, EngineError};
 
     use super::*;
+    use crate::ResourceOwnership;
     use crate::{BoxFuture, Call, CallErrorKind, InputStream, OutputStream, Response};
 
     const KEYS: &str = "example:keys/sessions@0.1.0";

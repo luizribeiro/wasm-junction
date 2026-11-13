@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt::{self, Display};
 
-use crate::{FutureHandle, Resource, StreamHandle, ValType};
+use crate::{FutureHandle, Resource, ResourceOwnership, StreamHandle, ValType};
 
 /// An engine-neutral representation of a plain WIT value.
 ///
@@ -71,6 +71,18 @@ pub enum Val {
 pub type Vals = Vec<Val>;
 
 impl Val {
+    /// Returns the owned resource handles in `values`, at any depth, in order.
+    ///
+    /// The app and engines use it to find the handles that must be dropped when values never
+    /// reach their destination.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __owned_resources(values: &[Self]) -> Vec<Resource> {
+        let mut owned = Vec::new();
+        collect_owned(values, &mut owned);
+        owned
+    }
+
     /// Checks that this value has the declared WIT type.
     ///
     /// # Errors
@@ -445,6 +457,36 @@ impl Display for TypeError {
 
 impl Error for TypeError {}
 
+fn collect_owned(values: &[Val], owned: &mut Vec<Resource>) {
+    for value in values {
+        match value {
+            Val::List(values) | Val::Tuple(values) => collect_owned(values, owned),
+            Val::Record(fields) => {
+                for (_, value) in fields {
+                    collect_owned(std::slice::from_ref(value), owned);
+                }
+            }
+            Val::Variant { value, .. } | Val::Option(value) => {
+                if let Some(value) = value {
+                    collect_owned(std::slice::from_ref(value), owned);
+                }
+            }
+            Val::Result(result) => {
+                if let Some(value) = result
+                    .as_ref()
+                    .map_or_else(|error| error.as_deref(), |ok| ok.as_deref())
+                {
+                    collect_owned(std::slice::from_ref(value), owned);
+                }
+            }
+            Val::Resource(resource) if resource.ownership() == ResourceOwnership::Own => {
+                owned.push(resource.clone());
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -554,5 +596,25 @@ mod tests {
                 "value: expected list<string>, found list<u8> bytes"
             ))
         );
+    }
+
+    #[test]
+    fn owned_resources_are_found_at_any_depth_and_borrows_are_not() {
+        let file = Resource::__owned("example:files/host@1.0.0", "file", 3);
+        let session = Resource::__owned("example:keys/sessions@1.0.0", "session", 7);
+        let lent = Resource::__borrowed("example:keys/sessions@1.0.0", "session", 8);
+        let values = [
+            Val::Resource(file.clone()),
+            Val::Record(vec![(
+                "sessions".to_owned(),
+                Val::List(vec![
+                    Val::Result(Ok(Some(Box::new(Val::Resource(session.clone()))))),
+                    Val::Option(Some(Box::new(Val::Resource(lent)))),
+                ]),
+            )]),
+            Val::from("note"),
+        ];
+
+        assert_eq!(Val::__owned_resources(&values), [file, session]);
     }
 }
