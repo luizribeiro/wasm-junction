@@ -3496,8 +3496,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn routed_streams_are_refused_before_the_engine_call() {
+    fn route_across_component_boundary(param: crate::ValType, arg: crate::Val) -> CallError {
         let app = App::builder().engine(ExplicitEngine).build().unwrap();
         let target = ComponentTarget {
             compiled: Arc::new(StreamGeneration),
@@ -3517,16 +3516,43 @@ mod tests {
                 "example:streams/probe@0.1.0",
                 "accept",
                 false,
-                [(
-                    Arc::from("stream"),
-                    crate::ValType::Stream(Some(Box::new(crate::ValType::U8))),
-                )],
+                [(Arc::from("value"), param)],
                 None,
             )),
-            vec![crate::Val::from(crate::OutputStream::from_bytes(b"routed"))],
+            vec![arg],
+        );
+        ready(target.call(call)).unwrap_err()
+    }
+
+    #[test]
+    fn routed_streams_are_refused_before_the_engine_call() {
+        let error = route_across_component_boundary(
+            crate::ValType::Stream(Some(Box::new(crate::ValType::U8))),
+            crate::Val::from(crate::OutputStream::from_bytes(b"routed")),
         );
 
-        let error = ready(target.call(call)).unwrap_err();
+        assert_eq!(error.kind(), crate::CallErrorKind::Refused);
+        assert_eq!(
+            error.to_string(),
+            "only plain values can cross between components"
+        );
+    }
+
+    #[test]
+    fn routed_resources_are_refused_before_the_engine_call() {
+        let error = route_across_component_boundary(
+            crate::ValType::Resource {
+                interface: Arc::from("example:keys/sessions@0.1.0"),
+                name: Arc::from("session"),
+                ownership: crate::ResourceOwnership::Own,
+            },
+            crate::Val::Resource(Resource::__owned(
+                "example:keys/sessions@0.1.0",
+                "session",
+                0,
+            )),
+        );
+
         assert_eq!(error.kind(), crate::CallErrorKind::Refused);
         assert_eq!(
             error.to_string(),
