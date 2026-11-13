@@ -2956,13 +2956,7 @@ mod tests {
 
     impl Middleware for RerouteCall {
         async fn call(&self, mut call: Call, next: crate::Next) -> Result<Response, CallError> {
-            call.reroute(Arc::new(Signature::new(
-                "example:routing/target@1.0.0",
-                "rerouted",
-                false,
-                [],
-                Some(crate::ValType::U32),
-            )))?;
+            call.reroute(routing_signature("rerouted", crate::ValType::U32))?;
             next.run(call).await
         }
     }
@@ -3235,22 +3229,9 @@ mod tests {
             .middleware(RerouteCall)
             .build()
             .unwrap();
-        let original = Call::new(
-            Caller::Host,
-            "target",
-            Arc::new(Signature::new(
-                "example:routing/source@1.0.0",
-                "original",
-                false,
-                [],
-                Some(crate::ValType::String),
-            )),
-            Vec::new(),
-        );
-
         let values = ready(app.dispatch(
             Arc::new(ReturnReroutedValue),
-            original,
+            routing_call("original"),
             Liveness::default(),
             None,
         ))
