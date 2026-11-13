@@ -235,6 +235,12 @@ pub trait Middleware: HostBound {
     /// versions may therefore be dropped after the operation that retired them returns, on the
     /// thread draining the event queue. A panic from this hook is re-raised on that draining
     /// thread, which may be another operation's caller.
+    ///
+    /// Hooks must not panic or block: they also run while a dropped call is cleaned up, on
+    /// whichever thread dropped it. There, a panicking hook is caught so the remaining hooks and
+    /// cleanup still run, and the first panic is resumed afterwards. If the call was dropped by
+    /// an unwind already in progress, the hook's panic is discarded and the original one
+    /// continues. On `wasm32-unknown-unknown` any panic aborts.
     fn event(&self, _event: &Event) {}
 }
 

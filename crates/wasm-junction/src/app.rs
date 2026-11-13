@@ -1095,7 +1095,9 @@ impl App {
 /// A call on its way through the middleware chain, which reports how it ended exactly once.
 ///
 /// Finishing reports the call's own outcome. Dropping it first cancels its liveness, then drops
-/// the rest of the chain, so calls nested inside end before it, and reports a cancellation.
+/// the rest of the chain, so calls nested inside end before it, and reports a cancellation. A
+/// panic during that cleanup is resumed once the cleanup is complete, unless the call was dropped
+/// by an unwind already in progress, which then carries on with its own panic.
 /// Polling it again after it finished is a contract violation; it stays pending and reports
 /// nothing.
 struct Dispatched {
@@ -1144,9 +1146,18 @@ impl Drop for Dispatched {
             return;
         };
         self.liveness.cancel();
-        drop(running);
+        let mut first_panic = None;
+        record_panic(
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(running))),
+            &mut first_panic,
+        );
         if let Some(end) = self.take_end(InvocationOutcome::Cancelled) {
-            self.app.emit(&end);
+            self.app.emit_catching(&end, &mut first_panic);
+        }
+        if let Some(panic) = first_panic
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(panic);
         }
     }
 }
@@ -3686,6 +3697,141 @@ mod tests {
                 (first, InvocationOutcome::Returned),
                 (second, InvocationOutcome::Cancelled)
             ]
+        );
+    }
+
+    /// An audit hook that panics when an invocation ends.
+    struct PanicOnEnd;
+
+    impl Middleware for PanicOnEnd {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            next.run(call).await
+        }
+
+        fn event(&self, event: &Event) {
+            if matches!(event, Event::InvocationEnd { .. }) {
+                panic!("audit log is full");
+            }
+        }
+    }
+
+    /// A summarizer whose network socket panics when the call holding it is dropped.
+    struct PoisonedSocket;
+
+    struct PanicOnDrop;
+
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("network socket poisoned");
+        }
+    }
+
+    impl CallTarget for PoisonedSocket {
+        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            let socket = PanicOnDrop;
+            Box::pin(async move {
+                let _socket = socket;
+                std::future::pending().await
+            })
+        }
+    }
+
+    fn panic_message(payload: &(dyn Any + Send)) -> Option<&str> {
+        payload.downcast_ref::<&str>().copied()
+    }
+
+    fn app_after_panicking_audit(events: &Events) -> App {
+        App::builder()
+            .engine(ExplicitEngine)
+            .middleware(PanicOnEnd)
+            .middleware(RecordEvents(events.clone()))
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_panicking_end_hook_lets_the_dropped_call_finish_its_cleanup() {
+        let events = Events::default();
+        let app = app_after_panicking_audit(&events);
+        let translator = Hang::new(&events);
+        let summary = Liveness::default();
+        let mut call = app.dispatch(
+            Arc::new(CallTranslator {
+                app: app.clone(),
+                translator: translator.clone(),
+                liveness: summary.child(),
+            }),
+            summarize_call(),
+            summary,
+            Some(InvocationId::__from_counter(1)),
+        );
+        assert!(poll_once(&mut call).is_pending());
+
+        let panic =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(call))).unwrap_err();
+
+        assert_eq!(panic_message(&*panic), Some("audit log is full"));
+        assert_eq!(translator.cleaned_up_after(), Some(0));
+        assert_eq!(
+            invocation_ends(&events),
+            [
+                (
+                    InvocationId::__from_counter(2),
+                    InvocationOutcome::Cancelled
+                ),
+                (
+                    InvocationId::__from_counter(1),
+                    InvocationOutcome::Cancelled
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn a_call_dropped_by_an_unwind_keeps_the_original_panic() {
+        let events = Events::default();
+        let app = app_after_panicking_audit(&events);
+        let invocation = InvocationId::__from_counter(1);
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut call = app.dispatch(
+                Arc::new(Hang::new(&events)),
+                summarize_call(),
+                Liveness::default(),
+                Some(invocation),
+            );
+            assert!(poll_once(&mut call).is_pending());
+            panic!("summary request failed");
+        }))
+        .unwrap_err();
+
+        assert_eq!(panic_message(&*panic), Some("summary request failed"));
+        assert_eq!(
+            invocation_ends(&events),
+            [(invocation, InvocationOutcome::Cancelled)]
+        );
+    }
+
+    #[test]
+    fn a_panic_while_dropping_the_running_call_is_resumed_after_its_end() {
+        let events = Events::default();
+        let app = recording_app(&events);
+        let invocation = InvocationId::__from_counter(1);
+        let mut call = app.dispatch(
+            Arc::new(PoisonedSocket),
+            summarize_call(),
+            Liveness::default(),
+            Some(invocation),
+        );
+        assert!(poll_once(&mut call).is_pending());
+
+        let panic =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(call))).unwrap_err();
+
+        assert_eq!(panic_message(&*panic), Some("network socket poisoned"));
+        assert_eq!(
+            invocation_ends(&events),
+            [(invocation, InvocationOutcome::Cancelled)]
         );
     }
 
