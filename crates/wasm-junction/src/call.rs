@@ -443,7 +443,7 @@ impl Call {
     ///
     /// Returns [`TypeError`] when the call names `T` but its arguments have the wrong structure.
     pub fn view<T: TypedCall>(&self) -> Result<Option<T>, TypeError> {
-        (self.interface() == T::INTERFACE && self.function() == T::FUNCTION)
+        names_function::<T>(&self.signature)
             .then(|| {
                 self.signature.check_args(&self.args)?;
                 T::from_vals(&self.args)
@@ -457,9 +457,7 @@ impl Call {
     ///
     /// Returns [`TypeError`] without changing the call when `T` names another function.
     pub fn set_view<T: TypedCall>(&mut self, view: T) -> Result<(), TypeError> {
-        if self.interface() != T::INTERFACE || self.function() != T::FUNCTION {
-            return Err(TypeError::new("typed view does not match the call"));
-        }
+        check_view_function::<T>(&self.signature)?;
         let declared = view.into_vals();
         self.signature.check_args(&declared)?;
         self.args = declared;
@@ -477,6 +475,26 @@ impl Display for Call {
             self.interface(),
             self.function()
         )
+    }
+}
+
+/// Returns whether `signature` describes the function that `T` views.
+pub(crate) fn names_function<T: TypedCall>(signature: &Signature) -> bool {
+    signature.interface() == T::INTERFACE && signature.function() == T::FUNCTION
+}
+
+/// Refuses a typed view of `T` for a call or result of the function `signature` describes.
+pub(crate) fn check_view_function<T: TypedCall>(signature: &Signature) -> Result<(), TypeError> {
+    if names_function::<T>(signature) {
+        Ok(())
+    } else {
+        Err(TypeError::new(format!(
+            "typed view of `{}.{}` does not match `{}.{}`",
+            T::INTERFACE,
+            T::FUNCTION,
+            signature.interface(),
+            signature.function()
+        )))
     }
 }
 

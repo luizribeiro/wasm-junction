@@ -11,6 +11,9 @@ mod component;
 mod context;
 mod middleware;
 mod provider;
+mod response;
+#[cfg(test)]
+mod test_views;
 
 /// Implementation details used by bindings generated with [`bindgen!`].
 ///
@@ -128,6 +131,7 @@ pub use component::{Component, ComponentError};
 pub use context::CallContext;
 pub use middleware::{Event, EventLink, LinkTarget, Middleware, Next};
 pub use provider::Provided;
+pub use response::Response;
 pub use wasm_junction_core::{
     BoxFuture, CallError, CallErrorKind, ChannelDirection, EditableFact, EngineError, Extensions,
     Facts, FutureHandle, GuestBacktrace, GuestFrame, HostBound, InputStream, InvocationId,
