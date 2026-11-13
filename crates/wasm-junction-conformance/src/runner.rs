@@ -2896,11 +2896,11 @@ async fn expect_call(
 pub struct FixtureError(String);
 
 impl FixtureError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 
-    fn source(error: impl Display) -> Self {
+    pub(crate) fn source(error: impl Display) -> Self {
         Self::new(error.to_string())
     }
 }

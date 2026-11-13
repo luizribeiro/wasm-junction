@@ -39,9 +39,10 @@ use wasm_junction_conformance::{
     run_pinned_caller_imports, run_pinned_import_signature, run_relink, run_relink_refusal,
     run_relink_signature_validation, run_reload, run_reload_all_atomicity,
     run_reload_between_imports, run_reload_function_shape_change, run_resource_refusal,
-    run_resources, run_routed, run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
-    run_session_refusals_drop_at_issuer, run_session_signing, run_typed_handles, sample_note,
-    translator_component, trap_component, writer_component,
+    run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
+    run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
+    run_session_signing, run_typed_handles, sample_note, translator_component, trap_component,
+    writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -289,6 +290,11 @@ fn refused_sessions_are_dropped_at_their_issuer() {
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();
+}
+
+#[test]
+fn a_rewritten_result_reaches_outer_middleware_and_both_callers() {
+    block_on(run_rewritten_result(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

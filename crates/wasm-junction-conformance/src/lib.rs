@@ -8,6 +8,7 @@ mod host;
 mod relink;
 mod reload;
 mod resources;
+mod rewrite;
 mod runner;
 mod stream_host;
 mod trace;
@@ -46,6 +47,7 @@ pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use relink::{KeyStore, OpenGate, SessionKeys};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
+pub use rewrite::run_rewritten_result;
 pub use runner::run_lifecycle_stress;
 pub use runner::{
     Fixture, FixtureError, LifecycleStressShape, ResourceFixture, RoutedFixture, StreamFixture,
