@@ -16,6 +16,8 @@ use crate::__engine::{
     Liveness, WasiSettings,
 };
 use crate::__engine::{EngineCall, EngineTargetCall};
+use wasm_junction_core::CleanupPanics;
+
 use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{HostProvider, ProvidedKind, Provider};
@@ -969,12 +971,9 @@ impl App {
     }
 
     /// Delivers `event` to every middleware even when a hook panics, keeping the first panic.
-    fn emit_catching(&self, event: &Event, first_panic: &mut Option<Box<dyn Any + Send>>) {
+    fn emit_catching(&self, event: &Event, panics: &mut CleanupPanics) {
         for middleware in self.0.middleware.iter() {
-            record_panic(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| middleware.event(event))),
-                first_panic,
-            );
+            panics.run(|| middleware.event(event));
         }
     }
 
@@ -1005,7 +1004,7 @@ impl App {
     }
 
     fn drain_lifecycle_events(&self) {
-        let mut first_panic = None;
+        let mut panics = CleanupPanics::default();
         loop {
             let pending = {
                 let mut state = lock_or_recover(&self.0.lifecycle_events.state);
@@ -1023,13 +1022,11 @@ impl App {
                 events: &self.0.lifecycle_events,
                 ticket: pending.ticket,
             };
-            drop_retired(&mut pending.retired, &mut first_panic);
-            self.emit_catching(&pending.event, &mut first_panic);
+            drop_retired(&mut pending.retired, &mut panics);
+            self.emit_catching(&pending.event, &mut panics);
             drop(delivery);
         }
-        if let Some(panic) = first_panic {
-            std::panic::resume_unwind(panic);
-        }
+        panics.finish();
     }
 
     fn resolve_call_import(
@@ -1150,19 +1147,12 @@ impl Drop for Dispatched {
             return;
         };
         self.liveness.cancel();
-        let mut first_panic = None;
-        record_panic(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(running))),
-            &mut first_panic,
-        );
+        let mut panics = CleanupPanics::default();
+        panics.run(|| drop(running));
         if let Some(end) = self.take_end(InvocationOutcome::Cancelled) {
-            self.app.emit_catching(&end, &mut first_panic);
+            self.app.emit_catching(&end, &mut panics);
         }
-        if let Some(panic) = first_panic
-            && !std::thread::panicking()
-        {
-            std::panic::resume_unwind(panic);
-        }
+        panics.finish();
     }
 }
 
@@ -1635,29 +1625,12 @@ impl Drop for LifecycleEventDelivery<'_> {
     }
 }
 
-fn drop_retired(
-    retired: &mut RetiredLifecycleValues,
-    first_panic: &mut Option<Box<dyn Any + Send>>,
-) {
+fn drop_retired(retired: &mut RetiredLifecycleValues, panics: &mut CleanupPanics) {
     if let Some(links) = retired.links.take() {
-        record_panic(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(links))),
-            first_panic,
-        );
+        panics.run(|| drop(links));
     }
     if let Some(generation) = retired.generation.take() {
-        record_panic(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(generation))),
-            first_panic,
-        );
-    }
-}
-
-fn record_panic(result: std::thread::Result<()>, first_panic: &mut Option<Box<dyn Any + Send>>) {
-    if first_panic.is_none()
-        && let Err(panic) = result
-    {
-        *first_panic = Some(panic);
+        panics.run(|| drop(generation));
     }
 }
 

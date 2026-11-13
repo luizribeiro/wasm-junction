@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod cleanup;
 mod context;
 mod engine;
 mod error;
@@ -18,6 +19,7 @@ mod stream;
 mod val_type;
 mod values;
 
+pub use cleanup::CleanupPanics;
 pub use context::{Extensions, InvocationContext};
 pub use engine::{
     Access, ChannelDirection, CompiledComponent, Engine, EngineCall, EngineCallParts, EngineError,
