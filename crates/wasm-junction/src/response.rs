@@ -15,6 +15,55 @@ use crate::{Signature, TypeError, TypedCall, Val, Vals};
 /// Whatever middleware does, the result that leaves the chain is checked once more against the
 /// signature of the function the response answers, so a response can never return a value of the
 /// wrong type.
+///
+/// This middleware short-circuits reads of private notes, then reads each note it lets through
+/// and rewrites the ones that mention a password:
+///
+/// ```
+/// use wasm_junction::{Call, CallError, Middleware, Next, Response};
+///
+/// wasm_junction::bindgen!({ path: "tests/fixtures/host/wit" });
+///
+/// use notes::call::Read;
+///
+/// struct GuardNotes;
+///
+/// impl Middleware for GuardNotes {
+///     async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+///         if let Some(read) = call.view::<Read>()?
+///             && read.name.starts_with("private/")
+///         {
+///             return Ok(call.respond::<Read>(Err(notes::AccessError::Denied))?);
+///         }
+///         let mut response = next.run(call).await?;
+///         if let Some(Ok(mut note)) = response.view::<Read>()?
+///             && note.body.as_deref().is_some_and(|body| body.contains("password"))
+///         {
+///             note.body = Some("[redacted]".to_owned());
+///             response.set_view::<Read>(Ok(note))?;
+///         }
+///         Ok(response)
+///     }
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A tracer reads the result by its declared type instead:
+///
+/// ```
+/// use wasm_junction::{Call, CallError, Middleware, Next, Response};
+///
+/// struct Trace;
+///
+/// impl Middleware for Trace {
+///     async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+///         let label = call.to_string();
+///         let response = next.run(call).await?;
+///         println!("{label} returned {:?}", response.get()?);
+///         Ok(response)
+///     }
+/// }
+/// ```
 #[derive(Clone, Debug)]
 pub struct Response {
     signature: Arc<Signature>,

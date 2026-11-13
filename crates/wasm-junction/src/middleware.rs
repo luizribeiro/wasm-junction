@@ -138,6 +138,9 @@ pub enum Event {
 /// Logic that wraps every host-to-guest and guest-to-host call.
 pub trait Middleware: HostBound {
     /// Handles a call, optionally forwarding it through `next`.
+    ///
+    /// Return the [`Response`] that `next` produced, rewritten if needed, or one built with
+    /// [`Call::respond`] to answer without running the rest of the chain.
     fn call(
         &self,
         call: Call,
