@@ -174,6 +174,19 @@ impl StoreData {
 ///
 /// It compiles components with Wasmtime and serves only the host, component, and built-in provider
 /// links explicitly attached to each load.
+///
+/// # Calls that wait
+///
+/// Each call gets its own Wasmtime store and instance. A call that waits, for example on a
+/// consent prompt in middleware, holds its store, its instance and the guest's memory until it
+/// finishes or its caller drops it, so many unanswered prompts add up. Nothing bounds how long or
+/// how much a guest runs yet: there is no fuel or epoch deadline. Drop calls that are no longer
+/// wanted, or give up on a wait in middleware.
+///
+/// Dropping a call cleans it up at once, on the thread that drops it: the streams its guest was
+/// still writing are aborted, the host resources its guest still owns are dropped at their
+/// issuers, and its pending imports are dropped with their middleware. A guest that cancels one
+/// of its own asynchronous imports drops that import the same way.
 #[derive(Clone)]
 pub struct WasmtimeEngine {
     engine: RuntimeEngine,
