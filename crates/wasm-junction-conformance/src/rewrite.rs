@@ -2,7 +2,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use wasm_junction::__engine::Engine;
 use wasm_junction::{
-    App, Call, CallError, Component, Middleware, Next, Response, Signature, Val, ValType, Vals,
+    App, Call, CallError, CallErrorKind, Component, Middleware, Next, Response, Signature, Val,
+    ValType,
 };
 
 use crate::host::note;
@@ -125,14 +126,17 @@ impl Middleware for AnswerWordCount {
 /// differs from the one the guest called.
 ///
 /// The answer passes the result check, which follows the rerouted function, so the engine is
-/// left to deliver a `u32` where the guest expects a note. Returns what the guest's caller sees.
+/// left to deliver a `u32` where the guest expects a note. The guest's caller must see a trap
+/// whose message names both the `result` the guest expected and the `u32` it was given, which is
+/// returned for engine-specific checks.
 ///
 /// # Errors
 ///
-/// Returns [`FixtureError`] if setup fails.
+/// Returns [`FixtureError`] if setup fails, the call does not trap, or the trap does not say
+/// which types disagreed.
 pub async fn run_rerouted_result_type(
     engine: impl Engine + 'static,
-) -> Result<Result<Vals, CallError>, FixtureError> {
+) -> Result<CallError, FixtureError> {
     let app = App::builder()
         .engine(engine)
         .middleware(AnswerWordCount)
@@ -146,7 +150,23 @@ pub async fn run_rerouted_result_type(
         .link(FixtureHost::default().provided())
         .await
         .map_err(FixtureError::source)?;
-    Ok(summarizer
+    let error = match summarizer
         .call(SUMMARIZER, "summarize", vec![Val::from("daily")])
-        .await)
+        .await
+    {
+        Err(error) if error.kind() == CallErrorKind::Trap => error,
+        other => {
+            return Err(FixtureError::new(format!(
+                "expected a trap, got: {other:?}"
+            )));
+        }
+    };
+    let message = error.message().to_lowercase();
+    if message.contains("result") && message.contains("u32") {
+        Ok(error)
+    } else {
+        Err(FixtureError::new(format!(
+            "the trap does not say which types disagreed: {error}"
+        )))
+    }
 }

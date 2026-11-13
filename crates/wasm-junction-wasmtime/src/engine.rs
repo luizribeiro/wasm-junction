@@ -416,29 +416,44 @@ fn call_error(error: &wasmtime::Error, component: &str) -> CallError {
     if let Some(error) = error.downcast_ref::<CallError>() {
         return error.clone();
     }
+    let wasm_backtrace = error.downcast_ref::<wasmtime::WasmBacktrace>();
+    let backtrace = wasm_backtrace.map(|backtrace| {
+        GuestBacktrace::new(
+            backtrace
+                .frames()
+                .iter()
+                .map(|frame| {
+                    GuestFrame::new(
+                        component,
+                        frame.func_name().map(str::to_owned),
+                        frame.module_offset(),
+                    )
+                })
+                .collect(),
+        )
+    });
     let Some(trap) = error.downcast_ref::<wasmtime::Trap>() else {
-        return CallError::trap(error.to_string());
+        let message = wasm_backtrace.map_or_else(
+            || error.to_string(),
+            |location| failure_without_location(error, location),
+        );
+        return CallError::guest_trap(message, None, backtrace);
     };
     let code = trap_code(*trap);
     let message = code.map_or_else(|| trap.to_string(), |code| format!("wasm trap: {code}"));
-    let backtrace = error
-        .downcast_ref::<wasmtime::WasmBacktrace>()
-        .map(|backtrace| {
-            GuestBacktrace::new(
-                backtrace
-                    .frames()
-                    .iter()
-                    .map(|frame| {
-                        GuestFrame::new(
-                            component,
-                            frame.func_name().map(str::to_owned),
-                            frame.module_offset(),
-                        )
-                    })
-                    .collect(),
-            )
-        });
     CallError::guest_trap(message, code, backtrace)
+}
+
+/// Describes a host error raised under guest code by every layer of its context except the wasm
+/// backtrace that Wasmtime wraps it in, which says only where the error happened.
+fn failure_without_location(error: &wasmtime::Error, location: &wasmtime::WasmBacktrace) -> String {
+    let location = location.to_string();
+    error
+        .chain()
+        .map(ToString::to_string)
+        .filter(|layer| *layer != location)
+        .collect::<Vec<_>>()
+        .join(": ")
 }
 
 fn trap_code(trap: wasmtime::Trap) -> Option<TrapCode> {
@@ -873,6 +888,23 @@ mod tests {
         assert!(!dropped.load(Ordering::Relaxed));
         drop(store);
         assert!(dropped.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_host_error_under_guest_code_keeps_its_context_but_not_its_location() {
+        let store = Store::new(&RuntimeEngine::default(), ());
+        let error = wasmtime::Error::msg("type mismatch: expected result, found u32")
+            .context("lowering the result of `example:notes/notes.read`")
+            .context(wasmtime::WasmBacktrace::force_capture(&store));
+
+        let error = call_error(&error, "summarizer");
+
+        assert_eq!(
+            error.message(),
+            "lowering the result of `example:notes/notes.read`: type mismatch: expected result, \
+             found u32"
+        );
+        assert!(error.backtrace().is_some());
     }
 
     #[test]

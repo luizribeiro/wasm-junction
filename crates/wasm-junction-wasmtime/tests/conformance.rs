@@ -348,12 +348,11 @@ fn refused_sessions_are_dropped_at_their_issuer() {
 
 #[test]
 fn a_rerouted_result_of_another_type_traps_when_lowered_into_the_guest() {
-    let error = block_on(run_rerouted_result_type(WasmtimeEngine::new().unwrap()))
-        .unwrap()
-        .unwrap_err();
+    let error = block_on(run_rerouted_result_type(WasmtimeEngine::new().unwrap())).unwrap();
 
-    assert_eq!(error.kind(), CallErrorKind::Trap, "{error}");
+    assert_eq!(error.message(), "type mismatch: expected result, found u32");
     assert_eq!(error.trap_code(), None, "{error:?}");
+    assert!(error.backtrace().is_some(), "{error:?}");
 }
 
 #[test]
