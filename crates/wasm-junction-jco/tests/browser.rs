@@ -916,12 +916,24 @@ async fn forced_break_then_heal_and_dangling_dependents() {
 
 #[wasm_bindgen_test]
 async fn concurrent_calls_reloads_and_relinks_stress() {
-    wasm_junction_conformance::run_lifecycle_stress(
+    let out_of_memory = wasm_junction_conformance::run_lifecycle_stress(
         JcoEngine::new(),
-        LifecycleStressShape::new(4, 20, 10),
+        LifecycleStressShape::new(8, 20, 10).tolerating(ran_out_of_memory),
     )
     .await
     .unwrap();
+    wasm_bindgen_test::console_log!("stress 8 × 20: {out_of_memory} calls ran out of memory");
+}
+
+#[wasm_bindgen_test]
+async fn callers_at_the_default_limit_complete_under_lifecycle_changes() {
+    let out_of_memory = wasm_junction_conformance::run_lifecycle_stress(
+        JcoEngine::new(),
+        LifecycleStressShape::new(DEFAULT_MAX_CALLS_IN_FLIGHT, 4, 2).tolerating(ran_out_of_memory),
+    )
+    .await
+    .unwrap();
+    wasm_bindgen_test::console_log!("stress 32 × 4: {out_of_memory} calls ran out of memory");
 }
 
 #[wasm_bindgen_test]
@@ -1913,10 +1925,10 @@ fn calls_in_flight(limit: usize) -> JcoEngine {
     JcoEngine::new().max_calls_in_flight(std::num::NonZeroUsize::new(limit).unwrap())
 }
 
-async fn held_summarizer(limit: usize, host: FixtureHost) -> (HoldImport, Loaded) {
+async fn held_summarizer(engine: JcoEngine, host: FixtureHost) -> (HoldImport, Loaded) {
     let hold = HoldImport::new("read");
     let app = App::builder()
-        .engine(calls_in_flight(limit))
+        .engine(engine)
         .middleware(hold.clone())
         .build()
         .unwrap();
@@ -1935,7 +1947,7 @@ fn summarize(summarizer: &Loaded) -> PendingCall<'_> {
 #[wasm_bindgen_test]
 async fn calls_over_the_limit_are_refused_before_reaching_the_guest() {
     let host = FixtureHost::default();
-    let (hold, summarizer) = held_summarizer(3, host.clone()).await;
+    let (hold, summarizer) = held_summarizer(calls_in_flight(3), host.clone()).await;
     let mut calls = (0..5).map(|_| summarize(&summarizer)).collect();
 
     let refused = finish_or_hold(&mut calls, &hold).await;
@@ -1965,7 +1977,7 @@ async fn calls_over_the_limit_are_refused_before_reaching_the_guest() {
 
 #[wasm_bindgen_test]
 async fn failed_calls_free_their_slot() {
-    let (hold, summarizer) = held_summarizer(1, FixtureHost::default()).await;
+    let (hold, summarizer) = held_summarizer(calls_in_flight(1), FixtureHost::default()).await;
     hold.release();
 
     let trap = summarizer
@@ -1982,46 +1994,8 @@ async fn failed_calls_free_their_slot() {
 }
 
 #[wasm_bindgen_test]
-async fn calls_between_components_share_their_callers_slot() {
-    let hold = HoldImport::new("decorate");
-    let app = App::builder()
-        .engine(calls_in_flight(3))
-        .middleware(hold.clone())
-        .build()
-        .unwrap();
-    let translator = app
-        .load(
-            "translator",
-            Component::from_bytes(translator_component()).unwrap(),
-        )
-        .link(RoutedHost::default().provided())
-        .await
-        .unwrap();
-    let writer = app
-        .load("writer", Component::from_bytes(writer_component()).unwrap())
-        .link_component(&translator)
-        .await
-        .unwrap();
-    let mut calls: Vec<PendingCall<'_>> = (0..3)
-        .map(|_| {
-            Box::pin(writer.call(WRITER, "write", vec![Val::from("draft")])) as PendingCall<'_>
-        })
-        .collect();
-
-    assert!(finish_or_hold(&mut calls, &hold).await.is_empty());
-    hold.release();
-    for result in join_all(calls).await {
-        let values = result.unwrap();
-        let [Val::String(text)] = values.as_slice() else {
-            panic!("expected one string");
-        };
-        assert!(text.starts_with("host: draft"), "{text}");
-    }
-}
-
-#[wasm_bindgen_test]
 async fn a_dropped_call_keeps_its_slot_until_its_guest_finishes() {
-    let (hold, summarizer) = held_summarizer(1, FixtureHost::default()).await;
+    let (hold, summarizer) = held_summarizer(calls_in_flight(1), FixtureHost::default()).await;
     let mut parked = vec![summarize(&summarizer)];
     assert!(finish_or_hold(&mut parked, &hold).await.is_empty());
     drop(parked);
@@ -2040,7 +2014,7 @@ async fn a_dropped_call_keeps_its_slot_until_its_guest_finishes() {
 
 #[wasm_bindgen_test]
 async fn parked_dropped_calls_fill_the_limit() {
-    let (hold, summarizer) = held_summarizer(3, FixtureHost::default()).await;
+    let (hold, summarizer) = held_summarizer(calls_in_flight(3), FixtureHost::default()).await;
     let mut parked = (0..3).map(|_| summarize(&summarizer)).collect();
     assert!(finish_or_hold(&mut parked, &hold).await.is_empty());
     drop(parked);
@@ -2084,6 +2058,22 @@ async fn a_returned_host_stream_does_not_hold_its_slot() {
         .unwrap();
     assert_eq!(echoed, [Val::Bytes(b"note".to_vec())]);
     assert_eq!(stream.read_all().await.unwrap(), b"Have a good day.");
+}
+
+#[wasm_bindgen_test]
+async fn calls_between_components_share_their_callers_slot() {
+    let (hold, writer, _translator) = held_writer(calls_in_flight(3)).await;
+    let mut calls = (0..3).map(|_| write(&writer)).collect();
+
+    assert!(finish_or_hold(&mut calls, &hold).await.is_empty());
+    hold.release();
+    for result in join_all(calls).await {
+        let values = result.unwrap();
+        let [Val::String(text)] = values.as_slice() else {
+            panic!("expected one string");
+        };
+        assert!(text.starts_with("host: draft"), "{text}");
+    }
 }
 
 async fn cycle_app(limit: usize, starts_fresh_calls: bool, max_call_depth: usize) -> Loaded {
@@ -2148,7 +2138,7 @@ async fn summarize_while_instantiations_fail(
     count: u32,
     error: JsValue,
 ) -> Result<Vals, CallError> {
-    let (hold, summarizer) = held_summarizer(1, FixtureHost::default()).await;
+    let (hold, summarizer) = held_summarizer(calls_in_flight(1), FixtureHost::default()).await;
     hold.release();
     let _failing = FailingInstantiations::start(count, error);
     summarize(&summarizer).await
@@ -2214,4 +2204,62 @@ async fn instantiation_retries_are_bounded() {
         attempted_instantiations()
     );
     assert!(elapsed < 1000.0, "{elapsed} ms");
+}
+
+const DEFAULT_MAX_CALLS_IN_FLIGHT: usize = 32;
+
+/// Chromium frees the memory of finished calls late, so a burst can get this refusal even under
+/// the limit; any other error, and any trap, still fails a stress run.
+fn ran_out_of_memory(error: &CallError) -> bool {
+    error.kind() == CallErrorKind::Unavailable
+        && error.message().contains("ran out of WebAssembly memory")
+}
+
+#[wasm_bindgen_test]
+async fn callers_past_the_default_limit_see_only_refusals() {
+    let callers = DEFAULT_MAX_CALLS_IN_FLIGHT + 8;
+    let (hold, writer, _translator) = held_writer(JcoEngine::new()).await;
+    let mut calls = (0..callers).map(|_| write(&writer)).collect();
+
+    let refused = finish_or_hold(&mut calls, &hold).await;
+    assert_eq!(hold.entered(), DEFAULT_MAX_CALLS_IN_FLIGHT);
+    assert_eq!(refused.len(), callers - DEFAULT_MAX_CALLS_IN_FLIGHT);
+    for error in &refused {
+        assert_eq!(error.kind(), CallErrorKind::Unavailable, "{error}");
+        assert!(
+            error.to_string().contains(&format!(
+                "limit of {DEFAULT_MAX_CALLS_IN_FLIGHT} calls in flight"
+            )),
+            "{error}"
+        );
+    }
+    hold.release();
+    assert!(join_all(calls).await.iter().all(Result::is_ok));
+}
+
+async fn held_writer(engine: JcoEngine) -> (HoldImport, Loaded, Loaded) {
+    let hold = HoldImport::new("decorate");
+    let app = App::builder()
+        .engine(engine)
+        .middleware(hold.clone())
+        .build()
+        .unwrap();
+    let translator = app
+        .load(
+            "translator",
+            Component::from_bytes(translator_component()).unwrap(),
+        )
+        .link(RoutedHost::default().provided())
+        .await
+        .unwrap();
+    let writer = app
+        .load("writer", Component::from_bytes(writer_component()).unwrap())
+        .link_component(&translator)
+        .await
+        .unwrap();
+    (hold, writer, translator)
+}
+
+fn write(writer: &Loaded) -> PendingCall<'_> {
+    Box::pin(writer.call(WRITER, "write", vec![Val::from("draft")]))
 }

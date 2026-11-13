@@ -89,6 +89,7 @@ pub struct LifecycleStressShape {
     workers: usize,
     rounds: usize,
     changes: usize,
+    tolerated: Option<fn(&CallError) -> bool>,
 }
 
 impl LifecycleStressShape {
@@ -99,7 +100,20 @@ impl LifecycleStressShape {
             workers,
             rounds,
             changes,
+            tolerated: None,
         }
+    }
+
+    /// Lets a concurrent call fail with an error `tolerated` accepts, such as an engine's
+    /// documented transient refusal; the run counts those failures instead of stopping.
+    #[must_use]
+    pub const fn tolerating(mut self, tolerated: fn(&CallError) -> bool) -> Self {
+        self.tolerated = Some(tolerated);
+        self
+    }
+
+    fn tolerates(&self, error: &CallError) -> bool {
+        self.tolerated.is_some_and(|tolerated| tolerated(error))
     }
 }
 
@@ -2593,11 +2607,12 @@ pub async fn run_dropped_reload(engine: impl Engine + 'static) -> Result<(), Fix
 /// # Errors
 ///
 /// Returns [`FixtureError`] if any call or lifecycle operation fails, an invocation returns the
-/// wrong shape, or the lifecycle event counts do not match the successful operations.
+/// wrong shape, or the lifecycle event counts do not match the successful operations. Concurrent
+/// calls that fail with an error the shape tolerates don't stop the run; their number is returned.
 pub async fn run_lifecycle_stress(
     engine: impl Engine + 'static,
     shape: LifecycleStressShape,
-) -> Result<(), FixtureError> {
+) -> Result<usize, FixtureError> {
     let trace = Trace::with_lifecycle();
     let gate = ConcurrentCallGate::default();
     let compiled = CompiledGenerations::default();
@@ -2614,6 +2629,7 @@ pub async fn run_lifecycle_stress(
     trace.clear();
 
     let mut last_versions = vec![0; shape.workers];
+    let mut tolerated = 0;
     for round in 0..shape.rounds {
         gate.arm();
         let mut calls = (0..shape.workers)
@@ -2648,12 +2664,17 @@ pub async fn run_lifecycle_stress(
         gate.release();
 
         for ((call, ready), last_version) in calls.into_iter().zip(ready).zip(&mut last_versions) {
-            let values = match ready {
+            let result = match ready {
                 Some(result) => result,
                 None => call.await,
+            };
+            match result {
+                Ok(values) => *last_version = check_stress_output(&values, *last_version)?,
+                Err(error) if shape.tolerates(&error) => tolerated += 1,
+                Err(error) => {
+                    return Err(FixtureError::new(format!("stress round {round}: {error}")));
+                }
             }
-            .map_err(|error| FixtureError::new(format!("stress round {round}: {error}")))?;
-            *last_version = check_stress_output(&values, *last_version)?;
         }
     }
     app.reload_all([
@@ -2676,7 +2697,8 @@ pub async fn run_lifecycle_stress(
     }
 
     check_stress_events(&trace.entries(), shape.changes)?;
-    check_retired_generations(&compiled, shape.changes)
+    check_retired_generations(&compiled, shape.changes)?;
+    Ok(tolerated)
 }
 
 async fn load_lifecycle_stress(app: &App) -> Result<LifecycleStress, FixtureError> {

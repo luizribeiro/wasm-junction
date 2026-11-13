@@ -1670,9 +1670,10 @@ fn middleware_can_await_a_timer_during_a_plain_import() {
 
 #[test]
 fn concurrent_calls_reloads_and_relinks_stress() {
-    block_on(wasm_junction_conformance::run_lifecycle_stress(
+    let tolerated = block_on(wasm_junction_conformance::run_lifecycle_stress(
         WasmtimeEngine::new().unwrap(),
         LifecycleStressShape::new(32, 200, 50),
     ))
     .unwrap();
+    assert_eq!(tolerated, 0);
 }
