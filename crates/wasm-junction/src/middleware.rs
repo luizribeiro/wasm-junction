@@ -216,6 +216,28 @@ impl Event {
 }
 
 /// Logic that wraps every host-to-guest and guest-to-host call.
+///
+/// # Cancellation
+///
+/// A caller may drop a call at any time, so the future returned by [`Middleware::call`] can be
+/// dropped at any `.await`, and the code after it never runs. Write middleware to be
+/// cancel-safe:
+///
+/// - Hold counters, quotas and grants in guards that give them back in `Drop` unless the call
+///   committed them.
+/// - Commit audit records from [`Middleware::event`] on [`Event::InvocationEnd`], whose
+///   [`InvocationOutcome`] tells a returned call from a failed or cancelled one, rather than
+///   before or after calling `next`.
+/// - Don't hold a synchronous lock across an `.await`.
+/// - Re-check policy after a long wait, such as a consent prompt: a grant may have been revoked
+///   while the call waited.
+/// - Storing or spawning [`Next`] detaches work from its caller. Once the caller drops the call,
+///   [`Next::run`] refuses with [`CallErrorKind::Cancelled`], but what the detached work did
+///   before that stays done.
+/// - Wait by awaiting, never by blocking the thread.
+/// - A timeout of your own around `next` drops the rest of the chain when it fires, which can
+///   drop a provider in the middle of I/O. A side effect already started, such as an HTTP request
+///   already sent, is not undone.
 pub trait Middleware: HostBound {
     /// Handles a call, optionally forwarding it through `next`.
     ///
