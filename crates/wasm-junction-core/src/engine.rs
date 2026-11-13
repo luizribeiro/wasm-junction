@@ -373,12 +373,19 @@ pub trait ImportDispatcher: HostBound {
     fn call_engine(&self, call: EngineCall) -> BoxFuture<'_, Result<Vals, CallError>>;
 
     /// Drops a host resource owned by `caller` without passing through call middleware.
+    ///
+    /// This is synchronous, like [`Resource`] drops at their provider, so an engine can release
+    /// resources while it drops an abandoned call. It must not block or panic.
+    ///
+    /// # Errors
+    ///
+    /// Returns the provider's error, or an error when no provider issued `resource`.
     fn drop_resource(
         &self,
         context: InvocationContext,
         caller: Arc<str>,
         resource: Resource,
-    ) -> BoxFuture<'_, Result<(), CallError>>;
+    ) -> Result<(), CallError>;
 
     /// Reports an engine lifecycle event to the application.
     fn emit(&self, _event: EngineEvent) {}

@@ -1226,8 +1226,8 @@ mod tests {
             _context: InvocationContext,
             _caller: Arc<str>,
             _resource: Resource,
-        ) -> BoxFuture<'_, Result<(), CallError>> {
-            Box::pin(std::future::ready(Err(CallError::trap("unused drop"))))
+        ) -> Result<(), CallError> {
+            Err(CallError::trap("unused drop"))
         }
 
         fn emit(&self, event: EngineEvent) {

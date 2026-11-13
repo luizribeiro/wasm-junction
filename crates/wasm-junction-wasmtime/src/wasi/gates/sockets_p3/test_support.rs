@@ -34,8 +34,8 @@ impl ImportDispatcher for Pass {
         _context: InvocationContext,
         _caller: Arc<str>,
         _resource: JunctionResource,
-    ) -> BoxFuture<'_, Result<(), CallError>> {
-        Box::pin(async { Ok(()) })
+    ) -> Result<(), CallError> {
+        Ok(())
     }
 }
 

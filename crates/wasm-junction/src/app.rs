@@ -1243,12 +1243,10 @@ impl ImportDispatcher for GenerationImports {
         context: InvocationContext,
         _caller: Arc<str>,
         resource: Resource,
-    ) -> BoxFuture<'_, Result<(), CallError>> {
-        Box::pin(async move {
-            let context = self.app.ensure_invocation_id(context)?;
-            let context = CallContext::new(Caller::Component(self.component.clone()), context);
-            self.app.drop_host_resource(&context, resource)
-        })
+    ) -> Result<(), CallError> {
+        let context = self.app.ensure_invocation_id(context)?;
+        let context = CallContext::new(Caller::Component(self.component.clone()), context);
+        self.app.drop_host_resource(&context, resource)
     }
 
     fn emit(&self, event: EngineEvent) {

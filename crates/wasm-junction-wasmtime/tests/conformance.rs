@@ -104,12 +104,12 @@ fn call_resource_host(component: &Loaded, function: &str, args: Vals) -> Vals {
 }
 
 fn drop_host_resource(component: &Loaded, resource: Resource) {
-    block_on(ImportDispatcher::drop_resource(
+    ImportDispatcher::drop_resource(
         &*import_dispatcher(component).unwrap(),
         InvocationContext::default(),
         Arc::from("resource-client"),
         resource,
-    ))
+    )
     .unwrap();
 }
 

@@ -561,7 +561,7 @@ impl Compiled {
         }
         .await;
         crate::streams::abort_streams(store.data());
-        let cleanup = cleanup_resources(&mut store).await;
+        let cleanup = cleanup_resources(&mut store);
         match result {
             Ok(values) => cleanup.map(|()| values),
             Err(error) => match cleanup {
@@ -690,7 +690,7 @@ pub(crate) fn lower_resource(
     dynamic.try_into_resource_any(store.as_context_mut())
 }
 
-async fn cleanup_resources(store: &mut Store<StoreData>) -> Result<(), wasmtime::Error> {
+fn cleanup_resources(store: &mut Store<StoreData>) -> Result<(), wasmtime::Error> {
     let (imports, context, caller, resources) = {
         let data = store.data_mut();
         (
@@ -711,10 +711,7 @@ async fn cleanup_resources(store: &mut Store<StoreData>) -> Result<(), wasmtime:
                 continue;
             }
         }
-        if let Err(error) = imports
-            .drop_resource(context.clone(), caller.clone(), resource)
-            .await
-        {
+        if let Err(error) = imports.drop_resource(context.clone(), caller.clone(), resource) {
             failures.push(error.to_string());
         }
     }

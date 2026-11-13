@@ -1408,7 +1408,7 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     let [Val::Resource(returned)] = returned.as_slice() else {
         panic!("guest did not return the owned session")
     };
-    drop_host_resource(&component, returned.clone()).await;
+    drop_host_resource(&component, returned.clone());
     assert_eq!(host.active_resources(), 0);
 
     let file = one_resource(
@@ -1428,7 +1428,7 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
             .to_string()
             .contains("does not match the resource type")
     );
-    drop_host_resource(&component, file).await;
+    drop_host_resource(&component, file);
 }
 
 struct WrongResourceResult;
@@ -1501,14 +1501,13 @@ async fn call_resource_host(component: &Loaded, function: &str, args: Vals) -> V
     .unwrap()
 }
 
-async fn drop_host_resource(component: &Loaded, resource: Resource) {
+fn drop_host_resource(component: &Loaded, resource: Resource) {
     ImportDispatcher::drop_resource(
         &*import_dispatcher(component).unwrap(),
         InvocationContext::default(),
         Arc::from("resource-client"),
         resource,
     )
-    .await
     .unwrap();
 }
 

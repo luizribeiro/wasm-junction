@@ -334,7 +334,7 @@ impl CompiledComponent for BrowserCompiled {
                 move |interface: String, resource: String, id: u32| {
                     let bridge = drop_bridge.clone();
                     future_to_promise(async move {
-                        bridge.drop_resource(interface, resource, id).await?;
+                        bridge.drop_resource(&interface, &resource, id)?;
                         Ok(JsValue::UNDEFINED)
                     })
                 },
@@ -712,7 +712,7 @@ impl Bridge {
             stream.pump.wait().await;
             self.resources.close_guest(id);
         }
-        if let Err(error) = self.cleanup_resources().await {
+        if let Err(error) = self.cleanup_resources() {
             failures.push(error.to_string());
         }
         if failures.is_empty() {
@@ -764,34 +764,29 @@ impl Bridge {
         }
     }
 
-    async fn drop_resource(&self, interface: String, name: String, id: u32) -> Result<(), JsValue> {
+    fn drop_resource(&self, interface: &str, name: &str, id: u32) -> Result<(), JsValue> {
         if self.import_error.borrow().is_some() {
             return Ok(());
         }
-        let resource = self
-            .resources
-            .take(&interface, &name, id)
-            .map_err(|error| {
-                self.remember(error.clone());
-                js_sys::Error::new(&error.to_string())
-            })?;
+        let resource = self.resources.take(interface, name, id).map_err(|error| {
+            self.remember(error.clone());
+            js_sys::Error::new(&error.to_string())
+        })?;
         self.imports
             .drop_resource(self.context.clone(), self.component.clone(), resource)
-            .await
             .map_err(|error| {
                 self.remember(error.clone());
                 js_sys::Error::new(&error.to_string()).into()
             })
     }
 
-    async fn cleanup_resources(&self) -> Result<(), CallError> {
+    fn cleanup_resources(&self) -> Result<(), CallError> {
         let resources = self.resources.drain();
         let mut failures = Vec::new();
         for resource in resources {
-            if let Err(error) = self
-                .imports
-                .drop_resource(self.context.clone(), self.component.clone(), resource)
-                .await
+            if let Err(error) =
+                self.imports
+                    .drop_resource(self.context.clone(), self.component.clone(), resource)
             {
                 failures.push(error.to_string());
             }
@@ -941,9 +936,9 @@ mod tests {
             _context: InvocationContext,
             _caller: Arc<str>,
             _resource: wasm_junction_core::Resource,
-        ) -> BoxFuture<'_, Result<(), CallError>> {
+        ) -> Result<(), CallError> {
             self.0.set(self.0.get() + 1);
-            Box::pin(std::future::ready(Ok(())))
+            Ok(())
         }
     }
 
@@ -978,10 +973,7 @@ mod tests {
             bridge.dispatch(HOST, "read", &args).await.unwrap(),
             JsResult::Poison(_)
         ));
-        bridge
-            .drop_resource(HOST.to_owned(), "session".to_owned(), 7)
-            .await
-            .unwrap();
+        bridge.drop_resource(HOST, "session", 7).unwrap();
         assert_eq!(dispatcher.0.get(), 0);
     }
 

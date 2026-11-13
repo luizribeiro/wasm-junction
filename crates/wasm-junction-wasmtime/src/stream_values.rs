@@ -145,8 +145,8 @@ impl wasm_junction_core::ImportDispatcher for TestImports {
         _context: wasm_junction_core::InvocationContext,
         _caller: std::sync::Arc<str>,
         _resource: wasm_junction_core::Resource,
-    ) -> wasm_junction_core::BoxFuture<'_, Result<(), CallError>> {
-        Box::pin(async { Ok(()) })
+    ) -> Result<(), CallError> {
+        Ok(())
     }
 }
 

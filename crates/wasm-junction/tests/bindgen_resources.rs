@@ -471,12 +471,12 @@ struct ResourceApp {
 }
 
 fn drop_guest_resource(component: &Loaded, resource: Resource) -> Result<(), CallError> {
-    support::block_on(ImportDispatcher::drop_resource(
+    ImportDispatcher::drop_resource(
         &*import_dispatcher(component).unwrap(),
         InvocationContext::default(),
         Arc::from(component.name()),
         resource,
-    ))
+    )
 }
 
 fn resource_app(host: Arc<ResourceHost>) -> ResourceApp {
@@ -800,12 +800,9 @@ fn resource_cleanup_after_reload_or_unload_reaches_its_issuer() {
     support::block_on(reloaded.reload(Component::from_bytes(bare).unwrap())).unwrap();
     support::block_on(unloaded.unload().force()).unwrap();
     for (session, imports) in sessions {
-        support::block_on(imports.drop_resource(
-            InvocationContext::default(),
-            Arc::from("plugin"),
-            session,
-        ))
-        .unwrap();
+        imports
+            .drop_resource(InvocationContext::default(), Arc::from("plugin"), session)
+            .unwrap();
     }
 
     assert_eq!(*host.dropped.lock().unwrap(), ["Ada", "Grace"]);

@@ -88,7 +88,6 @@ pub(crate) fn define_imports(
                         });
                         imports
                             .drop_resource(context, caller, resource)
-                            .await
                             .map_err(wasmtime::Error::new)
                     })
                 },
