@@ -34,11 +34,12 @@ use wasm_junction_conformance::{
     cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
     resource_component, run, run_chain_relink_then_unload, run_component_link_signature_mismatch,
     run_consent_gate, run_consumer_reload_signature_mismatch, run_cycle, run_dropped_call,
-    run_dropped_reload, run_dropped_session_holder, run_dropped_sessions_in_flight,
-    run_dropped_stream_transfer, run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
-    run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
-    run_name_reuse_during_call, run_pinned_caller_imports, run_pinned_import_signature, run_relink,
-    run_relink_refusal, run_relink_signature_validation, run_reload, run_reload_all_atomicity,
+    run_dropped_nested_call, run_dropped_reload, run_dropped_session_holder,
+    run_dropped_sessions_in_flight, run_dropped_stream_transfer, run_failed_relinks,
+    run_failed_reloads, run_forced_break_and_heal, run_guest_resource_forgery,
+    run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_name_reuse_during_call,
+    run_pinned_caller_imports, run_pinned_import_signature, run_relink, run_relink_refusal,
+    run_relink_signature_validation, run_reload, run_reload_all_atomicity,
     run_reload_between_imports, run_reload_function_shape_change, run_rerouted_result_type,
     run_resource_refusal, run_resources, run_rewritten_result, run_routed,
     run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
@@ -160,6 +161,11 @@ fn a_session_refused_after_it_was_opened_is_dropped_once() {
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();
+}
+
+#[test]
+fn a_dropped_call_ends_the_component_it_called_first() {
+    block_on(run_dropped_nested_call(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 struct UncalledProvider;

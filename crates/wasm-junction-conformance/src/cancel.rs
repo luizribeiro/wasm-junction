@@ -139,7 +139,7 @@ impl Middleware for AuditTrailer {
 }
 
 /// Polls `call` until `reached` holds, failing if the call completes first.
-async fn drive_until<F: Future<Output = Result<Vals, CallError>>>(
+pub(crate) async fn drive_until<F: Future<Output = Result<Vals, CallError>>>(
     mut call: Pin<&mut F>,
     point: &str,
     reached: impl Fn() -> bool,
