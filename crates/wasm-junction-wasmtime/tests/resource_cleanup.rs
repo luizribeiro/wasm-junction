@@ -66,6 +66,7 @@ struct FailingDropState {
     sessions: Mutex<HashMap<u32, String>>,
     next_id: AtomicU32,
     attempts: Mutex<Vec<DropAttempt>>,
+    panics: std::sync::atomic::AtomicBool,
 }
 
 struct Session(u32);
@@ -130,7 +131,9 @@ impl host::Host for FailingDropHost {
             caller: cx.caller().to_string(),
             marker: cx.extensions().get::<DropMarker>().map(|marker| marker.0),
         });
-        if session.0 == 0 {
+        if session.0 == 0 && self.0.panics.load(Ordering::Relaxed) {
+            panic!("session store poisoned while dropping session#0");
+        } else if session.0 == 0 {
             Err(CallError::trap("drop refused for session#0"))
         } else {
             self.0.sessions.lock().unwrap().remove(&session.0);
@@ -164,6 +167,33 @@ fn successful_calls_report_cleanup_failures_after_attempting_every_drop() {
     );
     assert_eq!(provider.active_resources(), 1);
     provider.remove_failed_resource();
+}
+
+#[test]
+fn a_panicking_drop_does_not_stop_the_drops_after_it() {
+    let provider = FailingDropHost::default();
+    provider.0.panics.store(true, Ordering::Relaxed);
+    let (_, component) = provider.app();
+
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block_on(component.call(RESOURCE_CLIENT, "retain", Vec::new()))
+    }))
+    .unwrap_err();
+
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"session store poisoned while dropping session#0")
+    );
+    let dropped = provider
+        .0
+        .attempts
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|attempt| attempt.resource)
+        .collect::<Vec<_>>();
+    assert_eq!(dropped, [0, 1]);
+    assert_eq!(provider.active_resources(), 1);
 }
 
 #[test]

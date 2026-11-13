@@ -43,7 +43,7 @@ mod relink_bindings {
     });
 }
 
-pub use cancel::{run_dropped_call, run_dropped_stream_transfer};
+pub use cancel::{run_dropped_call, run_dropped_session_holder, run_dropped_stream_transfer};
 pub use consent::ConsentGate;
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use relink::{KeyStore, OpenGate, SessionKeys};

@@ -1971,7 +1971,7 @@ async fn first_session(component: &Loaded) -> Result<Resource, FixtureError> {
     }
 }
 
-async fn load_session_signer(
+pub(crate) async fn load_session_signer(
     app: &App,
     name: &str,
     keys: &SessionKeys,
@@ -1983,7 +1983,7 @@ async fn load_session_signer(
         .map_err(FixtureError::source)
 }
 
-fn expect_sessions(
+pub(crate) fn expect_sessions(
     keys: &SessionKeys,
     [opened, signed, dropped]: [usize; 3],
 ) -> Result<(), FixtureError> {
@@ -1998,7 +1998,7 @@ fn expect_sessions(
     }
 }
 
-fn expect_resource_drops(trace: &Trace, expected: usize) -> Result<(), FixtureError> {
+pub(crate) fn expect_resource_drops(trace: &Trace, expected: usize) -> Result<(), FixtureError> {
     let drops = trace
         .entries()
         .iter()

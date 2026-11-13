@@ -12,9 +12,9 @@ use wasm_junction_core::WASI_HTTP_PROVIDER_NAME;
 #[cfg(feature = "wasi")]
 use wasm_junction_core::{Access, WASI_PROVIDER_NAME, WasiSettings};
 use wasm_junction_core::{
-    BoxFuture, CallError, CompiledComponent, Engine, EngineError, FutureHandle, GuestBacktrace,
-    GuestFrame, HeldResources, ImportDispatcher, InvocationContext, Resource, TrapCode, Val, Vals,
-    validate_resource_lowering,
+    BoxFuture, CallError, CleanupPanics, CompiledComponent, Engine, EngineError, FutureHandle,
+    GuestBacktrace, GuestFrame, HeldResources, ImportDispatcher, InvocationContext, Resource,
+    TrapCode, Val, Vals, validate_resource_lowering,
 };
 use wasmtime::component::{
     Component, FutureAny, InstancePre, Linker, ResourceAny, ResourceDynamic, ResourceType,
@@ -575,36 +575,46 @@ impl Compiled {
     }
 }
 
-/// The store of one call, which aborts the call's streams if the call is dropped before it
-/// finishes.
+/// The store of one call, which releases what the call still holds exactly once: when the call
+/// finishes, or when it is dropped before then.
 ///
-/// A writer dropped with the store would end its stream cleanly, so a reader could not tell a
-/// truncated stream from a complete one.
+/// Releasing aborts the streams the guest was still writing, then drops the resources the guest
+/// still owns at their issuers. Streams go first because a writer dropped with the store would end
+/// its stream cleanly, so a reader could not tell a truncated stream from a complete one.
 struct CallStore {
     store: Store<StoreData>,
-    finished: bool,
+    released: bool,
 }
 
 impl CallStore {
     const fn new(store: Store<StoreData>) -> Self {
         Self {
             store,
-            finished: false,
+            released: false,
         }
     }
 
     fn finish(mut self) -> Result<(), wasmtime::Error> {
-        self.finished = true;
-        crate::streams::abort_streams(self.store.data());
-        cleanup_resources(&mut self.store)
+        self.release()
+    }
+
+    fn release(&mut self) -> Result<(), wasmtime::Error> {
+        if std::mem::replace(&mut self.released, true) {
+            return Ok(());
+        }
+        let mut panics = CleanupPanics::default();
+        crate::streams::abort_streams(self.store.data(), &mut panics);
+        let cleanup = cleanup_resources(&mut self.store, &mut panics);
+        panics.finish();
+        cleanup
     }
 }
 
 impl Drop for CallStore {
     fn drop(&mut self) {
-        if !self.finished {
-            crate::streams::abort_streams(self.store.data());
-        }
+        // A dropped call has no caller left to report a failed resource drop to. Middleware
+        // still saw each drop attempted, though not whether it failed.
+        let _ = self.release();
     }
 }
 
@@ -723,7 +733,10 @@ pub(crate) fn lower_resource(
     dynamic.try_into_resource_any(store.as_context_mut())
 }
 
-fn cleanup_resources(store: &mut Store<StoreData>) -> Result<(), wasmtime::Error> {
+fn cleanup_resources(
+    store: &mut Store<StoreData>,
+    panics: &mut CleanupPanics,
+) -> Result<(), wasmtime::Error> {
     let (imports, context, caller, resources) = {
         let data = store.data_mut();
         (
@@ -735,17 +748,19 @@ fn cleanup_resources(store: &mut Store<StoreData>) -> Result<(), wasmtime::Error
     };
     let mut failures = Vec::new();
     for resource in resources {
-        #[cfg(feature = "wasi-p3")]
-        match crate::wasi::drop_owned_resource(store.data_mut(), &resource) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => {
-                failures.push(error.to_string());
-                continue;
+        let dropped = panics.run(|| {
+            #[cfg(feature = "wasi-p3")]
+            match crate::wasi::drop_owned_resource(store.data_mut(), &resource) {
+                Ok(true) => return Ok(()),
+                Ok(false) => {}
+                Err(error) => return Err(error.to_string()),
             }
-        }
-        if let Err(error) = imports.drop_resource(context.clone(), caller.clone(), resource) {
-            failures.push(error.to_string());
+            imports
+                .drop_resource(context.clone(), caller.clone(), resource)
+                .map_err(|error| error.to_string())
+        });
+        if let Some(Err(error)) = dropped {
+            failures.push(error);
         }
     }
     if !failures.is_empty() {

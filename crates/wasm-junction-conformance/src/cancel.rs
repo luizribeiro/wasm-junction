@@ -10,10 +10,10 @@ use wasm_junction::{
     Vals,
 };
 
-use crate::runner::expect_pending;
+use crate::runner::{expect_pending, expect_resource_drops, expect_sessions, load_session_signer};
 use crate::{
-    ConsentGate, FixtureError, FixtureHost, NOTES, RetainHost, STREAM_HOST, STREAM_PROBE,
-    SUMMARIZER, component, stream_component,
+    ConsentGate, FixtureError, FixtureHost, KEY_GATE, NOTES, RetainHost, SESSION_CLIENT,
+    STREAM_HOST, STREAM_PROBE, SUMMARIZER, SessionKeys, Trace, component, stream_component,
 };
 
 /// Records how each invocation ended, as an audit log would.
@@ -214,4 +214,34 @@ pub async fn run_dropped_stream_transfer(
         ));
     }
     Ok(())
+}
+
+/// Drops a call while its guest holds a session and waits for consent.
+///
+/// The session the guest owned must be dropped once, at the provider that opened it.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails or the session is not dropped exactly once.
+pub async fn run_dropped_session_holder(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let gate = ConsentGate::new(KEY_GATE, "wait");
+    let trace = Trace::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let keys = SessionKeys::new("key-1");
+    let signer = load_session_signer(&app, "signer", &keys).await?;
+    gate.park_next().map_err(FixtureError::source)?;
+    {
+        let call = signer.call(SESSION_CLIENT, "keep-across-gate", Vec::new());
+        let mut call = std::pin::pin!(call);
+        drive_until(call.as_mut(), "consent", || gate.is_parked()).await?;
+    }
+    gate.release();
+
+    expect_sessions(&keys, [1, 0, 1])?;
+    expect_resource_drops(&trace, 1)
 }

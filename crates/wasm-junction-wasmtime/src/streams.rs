@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll};
 
 use wasm_junction_core::{
-    ChannelDirection, EngineEvent, ImportDispatcher, InputStream, InvocationId, OutputStream,
-    OutputStreamWriter, StreamHandle, Val,
+    ChannelDirection, CleanupPanics, EngineEvent, ImportDispatcher, InputStream, InvocationId,
+    OutputStream, OutputStreamWriter, StreamHandle, Val,
 };
 use wasmtime::component::{
     Destination, Source, StreamAny, StreamConsumer, StreamProducer, StreamReader, StreamResult,
@@ -37,17 +37,19 @@ impl ActiveWriter {
     }
 }
 
-pub(crate) fn abort_streams(store: &StoreData) {
+pub(crate) fn abort_streams(store: &StoreData, panics: &mut CleanupPanics) {
     let streams = lock_active(&store.active_streams)
         .drain()
         .collect::<Vec<_>>();
     for (id, (writer, direction)) in streams {
         writer.abort();
         if let Some(invocation) = store.context.invocation_id() {
-            store.imports.emit(EngineEvent::ChannelClose {
-                invocation,
-                stream: id,
-                direction,
+            panics.run(|| {
+                store.imports.emit(EngineEvent::ChannelClose {
+                    invocation,
+                    stream: id,
+                    direction,
+                });
             });
         }
     }
