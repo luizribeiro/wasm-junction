@@ -34,15 +34,16 @@ use wasm_junction_conformance::{
     cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
     resource_component, run, run_chain_relink_then_unload, run_component_link_signature_mismatch,
     run_consent_gate, run_consumer_reload_signature_mismatch, run_cycle, run_dropped_call,
-    run_dropped_reload, run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
-    run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
-    run_name_reuse_during_call, run_pinned_caller_imports, run_pinned_import_signature, run_relink,
-    run_relink_refusal, run_relink_signature_validation, run_reload, run_reload_all_atomicity,
-    run_reload_between_imports, run_reload_function_shape_change, run_rerouted_result_type,
-    run_resource_refusal, run_resources, run_rewritten_result, run_routed,
-    run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
-    run_session_refusals_drop_at_issuer, run_session_signing, run_typed_handles, sample_note,
-    translator_component, trap_component, writer_component,
+    run_dropped_reload, run_dropped_stream_transfer, run_failed_relinks, run_failed_reloads,
+    run_forced_break_and_heal, run_guest_resource_forgery, run_host_owned_resource_lending,
+    run_lent_borrow_bound_to_issuer, run_name_reuse_during_call, run_pinned_caller_imports,
+    run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
+    run_reload, run_reload_all_atomicity, run_reload_between_imports,
+    run_reload_function_shape_change, run_rerouted_result_type, run_resource_refusal,
+    run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
+    run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
+    run_session_signing, run_typed_handles, sample_note, translator_component, trap_component,
+    writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -133,6 +134,11 @@ fn consent_gate_releases_before_the_provider_runs() {
 #[test]
 fn a_call_dropped_while_its_import_waits_ends_cancelled_and_never_reads() {
     block_on(run_dropped_call(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn a_call_dropped_mid_stream_aborts_the_stream_its_host_kept() {
+    block_on(run_dropped_stream_transfer(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 struct UncalledProvider;

@@ -476,7 +476,7 @@ impl Compiled {
     ) -> Result<Vals, wasmtime::Error> {
         #[cfg(feature = "wasi")]
         let wasi = wasi_settings(&context);
-        let mut store = Store::new(
+        let mut call = CallStore::new(Store::new(
             self.pre.engine(),
             StoreData {
                 imports,
@@ -489,20 +489,21 @@ impl Compiled {
                 active_streams: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 active_futures: ActiveFutures::default(),
             },
-        );
+        ));
         let result = async {
+            let store = &mut call.store;
             self.instantiations.fetch_add(1, Ordering::Relaxed);
-            let instance = self.pre.instantiate_async(&mut store).await?;
+            let instance = self.pre.instantiate_async(&mut *store).await?;
             let interface = instance
-                .get_export_index(&mut store, None, interface)
+                .get_export_index(&mut *store, None, interface)
                 .ok_or_else(|| wasmtime::Error::msg("missing exported interface"))?;
             let function = instance
-                .get_export_index(&mut store, Some(&interface), function)
+                .get_export_index(&mut *store, Some(&interface), function)
                 .ok_or_else(|| wasmtime::Error::msg("missing exported function"))?;
             let function = instance
-                .get_func(&mut store, function)
+                .get_func(&mut *store, function)
                 .ok_or_else(|| wasmtime::Error::msg("export is not a function"))?;
-            let function_type = function.ty(&store);
+            let function_type = function.ty(&*store);
             let parameter_types = function_type.params().map(|(_, ty)| ty).collect::<Vec<_>>();
             let result_types = function_type.results().collect::<Vec<_>>();
             let result_count = result_types.len();
@@ -560,8 +561,7 @@ impl Compiled {
             Ok(values)
         }
         .await;
-        crate::streams::abort_streams(store.data());
-        let cleanup = cleanup_resources(&mut store);
+        let cleanup = call.finish();
         match result {
             Ok(values) => cleanup.map(|()| values),
             Err(error) => match cleanup {
@@ -571,6 +571,39 @@ impl Compiled {
                         .with_cleanup_error(call_error(&cleanup, &component)),
                 )),
             },
+        }
+    }
+}
+
+/// The store of one call, which aborts the call's streams if the call is dropped before it
+/// finishes.
+///
+/// A writer dropped with the store would end its stream cleanly, so a reader could not tell a
+/// truncated stream from a complete one.
+struct CallStore {
+    store: Store<StoreData>,
+    finished: bool,
+}
+
+impl CallStore {
+    const fn new(store: Store<StoreData>) -> Self {
+        Self {
+            store,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self) -> Result<(), wasmtime::Error> {
+        self.finished = true;
+        crate::streams::abort_streams(self.store.data());
+        cleanup_resources(&mut self.store)
+    }
+}
+
+impl Drop for CallStore {
+    fn drop(&mut self) {
+        if !self.finished {
+            crate::streams::abort_streams(self.store.data());
         }
     }
 }
