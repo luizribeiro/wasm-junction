@@ -6,14 +6,15 @@ use std::task::Poll;
 
 use wasm_junction::__engine::Engine;
 use wasm_junction::{
-    App, Call, CallError, Component, Event, InvocationOutcome, Middleware, Next, Response, Val,
-    Vals,
+    App, Call, CallError, CallErrorKind, Component, Event, InvocationOutcome, Middleware, Next,
+    Response, Val, Vals,
 };
 
 use crate::runner::{expect_pending, expect_resource_drops, expect_sessions, load_session_signer};
 use crate::{
     ConsentGate, FixtureError, FixtureHost, KEY_GATE, NOTES, RetainHost, SESSION_CLIENT,
-    STREAM_HOST, STREAM_PROBE, SUMMARIZER, SessionKeys, Trace, component, stream_component,
+    SESSION_KEYS, STREAM_HOST, STREAM_PROBE, SUMMARIZER, SessionKeys, Trace, component,
+    stream_component,
 };
 
 /// Records how each invocation ended, as an audit log would.
@@ -242,6 +243,61 @@ pub async fn run_dropped_session_holder(engine: impl Engine + 'static) -> Result
     }
     gate.release();
 
+    expect_sessions(&keys, [1, 0, 1])?;
+    expect_resource_drops(&trace, 1)
+}
+
+fn opens_a_session(call: &Call) -> bool {
+    call.interface() == SESSION_KEYS && call.function() == "[constructor]session"
+}
+
+/// Refuses every session the provider opens, after the provider opened it.
+struct RefuseOpenedSession;
+
+impl Middleware for RefuseOpenedSession {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        let refuses = opens_a_session(&call);
+        let response = next.run(call).await?;
+        if refuses {
+            return Err(CallError::refused("sessions are not allowed here"));
+        }
+        Ok(response)
+    }
+}
+
+/// Refuses a session in middleware after the provider opened it.
+///
+/// The session never reaches the guest, so it must be dropped once, at the provider that opened
+/// it.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the call is not refused, or the session is not dropped
+/// exactly once.
+pub async fn run_session_refused_after_opening(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trace = Trace::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(RefuseOpenedSession)
+        .build()
+        .map_err(FixtureError::source)?;
+    let keys = SessionKeys::new("key-1");
+    let signer = load_session_signer(&app, "signer", &keys).await?;
+
+    match signer
+        .call(SESSION_CLIENT, "keep-across-gate", Vec::new())
+        .await
+    {
+        Err(error) if error.kind() == CallErrorKind::Refused => {}
+        other => {
+            return Err(FixtureError::new(format!(
+                "expected the session to be refused, got: {other:?}"
+            )));
+        }
+    }
     expect_sessions(&keys, [1, 0, 1])?;
     expect_resource_drops(&trace, 1)
 }

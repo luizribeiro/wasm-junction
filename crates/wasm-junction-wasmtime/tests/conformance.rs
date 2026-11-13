@@ -42,8 +42,8 @@ use wasm_junction_conformance::{
     run_reload_between_imports, run_reload_function_shape_change, run_rerouted_result_type,
     run_resource_refusal, run_resources, run_rewritten_result, run_routed,
     run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
-    run_session_refusals_drop_at_issuer, run_session_signing, run_typed_handles, sample_note,
-    translator_component, trap_component, writer_component,
+    run_session_refusals_drop_at_issuer, run_session_refused_after_opening, run_session_signing,
+    run_typed_handles, sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -144,6 +144,14 @@ fn a_call_dropped_mid_stream_aborts_the_stream_its_host_kept() {
 #[test]
 fn a_call_dropped_while_its_guest_holds_a_session_drops_it_once() {
     block_on(run_dropped_session_holder(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn a_session_refused_after_it_was_opened_is_dropped_once() {
+    block_on(run_session_refused_after_opening(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 struct UncalledProvider;

@@ -664,13 +664,16 @@ impl App {
                 &delivery,
             )
             .await;
-        match result {
-            Err(error) if !delivery.happened() => {
-                let cx = CallContext::new(Caller::Component(caller.component.clone()), context);
-                Err(self.release_resources(&cx, owned, error))
-            }
-            result => result,
-        }
+        result.map_err(|error| {
+            let mut stranded = if delivery.happened() {
+                Vec::new()
+            } else {
+                owned
+            };
+            stranded.extend(delivery.take_returned());
+            let cx = CallContext::new(Caller::Component(caller.component.clone()), context);
+            self.release_resources(&cx, stranded, error)
+        })
     }
 
     #[cfg_attr(
@@ -1360,6 +1363,7 @@ impl CallTarget for HostTarget {
                 signature.result(),
                 check.host.issuer(),
             );
+            delivery.record_returned(response.values_mut());
             Ok(response)
         })
     }
@@ -4656,5 +4660,191 @@ mod tests {
         )])];
 
         assert!(values_are_plain(&values));
+    }
+
+    const SESSIONS: &str = "example:keys/sessions@1.0.0";
+
+    fn session_type() -> crate::ValType {
+        crate::ValType::Resource {
+            interface: Arc::from(SESSIONS),
+            name: Arc::from("session"),
+            ownership: crate::ResourceOwnership::Own,
+        }
+    }
+
+    fn sessions_signature(function: &str, params: usize, opens: bool) -> Arc<Signature> {
+        Arc::new(Signature::new(
+            SESSIONS,
+            function,
+            false,
+            ["first", "second"]
+                .into_iter()
+                .take(params)
+                .map(|name| (Arc::from(name), session_type())),
+            Some(if opens {
+                session_type()
+            } else {
+                crate::ValType::String
+            }),
+        ))
+    }
+
+    /// A key store that opens numbered sessions, closes the ones it is given, and records the
+    /// sessions dropped at it.
+    #[derive(Clone, Default)]
+    struct SessionStore {
+        opened: Arc<std::sync::atomic::AtomicU32>,
+        dropped: Arc<Mutex<Vec<u32>>>,
+        panics_on_first_drop: bool,
+    }
+
+    impl SessionStore {
+        fn dropped(&self) -> Vec<u32> {
+            self.dropped.lock().unwrap().clone()
+        }
+    }
+
+    impl Provider for SessionStore {
+        fn call<'a>(
+            &'a self,
+            _cx: &'a CallContext,
+            call: Call,
+        ) -> BoxFuture<'a, Result<Response, CallError>> {
+            let response = if call.function() == "open" {
+                let id = self.opened.fetch_add(1, Ordering::Relaxed);
+                call.respond_with(Some(Val::Resource(Resource::__owned(
+                    SESSIONS, "session", id,
+                ))))
+            } else {
+                call.respond_with(Some(Val::from("closed")))
+            };
+            Box::pin(std::future::ready(response.map_err(CallError::from)))
+        }
+
+        fn drop_resource(&self, _cx: &CallContext, resource: Resource) -> Result<(), CallError> {
+            let first = {
+                let mut dropped = self.dropped.lock().unwrap();
+                dropped.push(resource.id());
+                dropped.len() == 1
+            };
+            assert!(
+                !(first && self.panics_on_first_drop),
+                "session store poisoned"
+            );
+            Ok(())
+        }
+    }
+
+    struct SessionImports(Vec<Arc<Signature>>);
+
+    impl CompiledComponent for SessionImports {
+        fn import_signatures(&self) -> Vec<Arc<Signature>> {
+            self.0.clone()
+        }
+
+        fn import_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+            self.0
+                .iter()
+                .find(|signature| {
+                    signature.interface() == interface && signature.function() == function
+                })
+                .cloned()
+        }
+
+        fn export_signatures(&self) -> Vec<Arc<Signature>> {
+            Vec::new()
+        }
+
+        fn call(
+            &self,
+            _imports: Arc<dyn ImportDispatcher>,
+            _context: InvocationContext,
+            _component: Arc<str>,
+            _interface: Arc<str>,
+            _function: Arc<str>,
+            _args: Vals,
+        ) -> BoxFuture<'_, Result<Vals, CallError>> {
+            Box::pin(async { unreachable!() })
+        }
+    }
+
+    /// A guest that imports the session store through `middleware`, and the store's issuer.
+    fn session_guest(
+        middleware: impl Middleware + 'static,
+        store: &SessionStore,
+    ) -> (GenerationImports, wasm_junction_core::ResourceIssuer) {
+        let signatures = vec![
+            sessions_signature("open", 0, true),
+            sessions_signature("close", 1, false),
+            sessions_signature("close-both", 2, false),
+        ];
+        let host = HostProvider::new(Arc::new(store.clone()));
+        let issuer = host.issuer().clone();
+        let mut links = LinkTable::default();
+        links.entries.insert(
+            SESSIONS.to_owned(),
+            LinkedProvider::Host {
+                provider: host,
+                signatures: Arc::from(signatures.clone()),
+            },
+        );
+        let app = app_with(middleware, &Events::default());
+        let imports = guest_importing(&app, SESSIONS, links, Arc::new(SessionImports(signatures)));
+        (imports, issuer)
+    }
+
+    fn issued_session(id: u32, issuer: &wasm_junction_core::ResourceIssuer) -> Val {
+        Val::Resource(Resource::__owned(SESSIONS, "session", id).__with_issuer(issuer.clone()))
+    }
+
+    fn call_sessions<'a>(
+        imports: &'a GenerationImports,
+        function: &str,
+        args: Vals,
+    ) -> PendingImport<'a> {
+        imports.call(
+            InvocationContext::default().with_invocation_id(InvocationId::__from_counter(1)),
+            Arc::from("guest"),
+            Arc::from(SESSIONS),
+            Arc::from(function),
+            args,
+        )
+    }
+
+    /// Fails every call after the provider answered it, as a policy check on results would.
+    struct RefuseAfterNext;
+
+    impl Middleware for RefuseAfterNext {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            next.run(call).await?;
+            Err(CallError::refused("result withheld by policy"))
+        }
+    }
+
+    #[test]
+    fn a_session_refused_after_it_was_opened_is_dropped_once() {
+        let store = SessionStore::default();
+        let (imports, _) = session_guest(RefuseAfterNext, &store);
+
+        let error = run_to_end(call_sessions(&imports, "open", Vec::new())).unwrap_err();
+
+        assert_eq!(error.kind(), crate::CallErrorKind::Refused);
+        assert_eq!(store.dropped(), [0]);
+    }
+
+    #[test]
+    fn a_session_delivered_before_a_refusal_is_left_to_its_provider() {
+        let store = SessionStore::default();
+        let (imports, issuer) = session_guest(RefuseAfterNext, &store);
+
+        let error = run_to_end(call_sessions(
+            &imports,
+            "close",
+            vec![issued_session(4, &issuer)],
+        ))
+        .unwrap_err();
+
+        assert_eq!(error.kind(), crate::CallErrorKind::Refused);
+        assert!(store.dropped().is_empty());
     }
 }

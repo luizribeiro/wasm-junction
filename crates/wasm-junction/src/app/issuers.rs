@@ -1,26 +1,44 @@
 use std::cell::RefCell;
 use std::convert::Infallible;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use wasm_junction_core::{InvocationContext, ResourceIssuer, StreamHandle};
 
-use super::App;
 use super::nested::{find_leaf, try_for_each_leaf_mut};
+use super::{App, lock_or_recover};
 use crate::provider::HostProvider;
 use crate::{CallContext, CallError, Caller, Resource, ResourceOwnership, Val, ValType};
 
-/// Whether an imported call reached its host provider, which then owns the call's handles.
+/// What became of an imported call's owned handles on their way to a host provider and back.
 #[derive(Clone, Default)]
-pub(super) struct Delivery(Arc<AtomicBool>);
+pub(super) struct Delivery(Arc<Mutex<Handoff>>);
+
+#[derive(Default)]
+struct Handoff {
+    reached_provider: bool,
+    returned: Vec<Resource>,
+}
 
 impl Delivery {
+    /// Records that the call reached its provider, which then owns the call's handles.
     pub(super) fn mark(&self) {
-        self.0.store(true, Ordering::Release);
+        lock_or_recover(&self.0).reached_provider = true;
     }
 
     pub(super) fn happened(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        lock_or_recover(&self.0).reached_provider
+    }
+
+    /// Records the owned handles in a provider's result, which no one owns until the result
+    /// reaches the guest.
+    pub(super) fn record_returned(&self, values: &[Val]) {
+        let returned = owned_resources(values);
+        lock_or_recover(&self.0).returned.extend(returned);
+    }
+
+    /// Takes the owned handles the provider returned, for a call that will not pass them on.
+    pub(super) fn take_returned(&self) -> Vec<Resource> {
+        std::mem::take(&mut lock_or_recover(&self.0).returned)
     }
 }
 
