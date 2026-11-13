@@ -30,11 +30,18 @@ own entry points. Retry once calls finish, or raise the limit when the component
 The default sits well below the lowest per-page cap measured across browsers (see the crate
 README for the numbers and the command that measures them).
 
+The limit counts operations, not instances. One operation never refuses itself: a call made inside
+a call, whether a guest calling another component through a link or a host provider continuing the
+call that reached it, runs under the slot of the outermost call, yet every such nested instance
+still uses browser memory. The default assumes an operation uses a handful of instances; one that
+fans out past the browser's memory fails with the same `Unavailable` kind, reporting that the
+browser ran out of WebAssembly memory. Host code that starts a fresh call through the application
+takes a slot of its own. A `CallContext` kept and used to continue a call after that call ended, or
+from another task, runs without a slot.
+
 The limit belongs to the engine value it is set on. Set it before handing the engine to an
 application, and use one engine per page, since the browser's cap is per page: setting it on a
 clone gives that clone a limit and a count of its own.
-
-Calls made inside a call, such as a guest calling another component, run under its slot.
 
 A slot is released exactly once, when the guest's side of its call settles: with a result or with
 an error. Dropping a call future does not stop the guest at once: its later imports fail, and the

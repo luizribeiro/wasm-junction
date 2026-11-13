@@ -1522,7 +1522,10 @@ impl InterfaceHandle for CycleA {
 }
 
 #[derive(Clone, Default)]
-struct CycleBack(Rc<RefCell<Option<CycleA>>>);
+struct CycleBack {
+    target: Rc<RefCell<Option<CycleA>>>,
+    starts_fresh_calls: bool,
+}
 
 impl Provider for CycleBack {
     fn call<'a>(
@@ -1532,13 +1535,17 @@ impl Provider for CycleBack {
     ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             let handle = self
-                .0
+                .target
                 .borrow()
                 .clone()
-                .ok_or_else(|| CallError::unavailable("cycle target is not loaded"))?;
+                .ok_or_else(|| CallError::unavailable("cycle target is not loaded"))?
+                .0;
+            let handle = if self.starts_fresh_calls {
+                handle
+            } else {
+                handle.within(context)
+            };
             let result = handle
-                .0
-                .within(context)
                 .call(
                     CYCLE_A,
                     "recurse",
@@ -1649,7 +1656,7 @@ async fn cyclic_routed_calls_stop_at_the_depth_limit_without_leaking_errors() {
         .link_component(&b)
         .await
         .unwrap();
-    *cycle_back.0.borrow_mut() = Some(a.get::<CycleA>().unwrap());
+    *cycle_back.target.borrow_mut() = Some(a.get::<CycleA>().unwrap());
     let translator = app
         .load(
             "translator",
@@ -2030,4 +2037,62 @@ async fn a_returned_host_stream_does_not_hold_its_slot() {
         .unwrap();
     assert_eq!(echoed, [Val::Bytes(b"note".to_vec())]);
     assert_eq!(stream.read_all().await.unwrap(), b"Have a good day.");
+}
+
+async fn cycle_app(limit: usize, starts_fresh_calls: bool, max_call_depth: usize) -> Loaded {
+    let cycle_back = CycleBack {
+        starts_fresh_calls,
+        ..CycleBack::default()
+    };
+    let app = App::builder()
+        .engine(calls_in_flight(limit))
+        .max_call_depth(max_call_depth)
+        .build()
+        .unwrap();
+    let b = app
+        .load("b", Component::from_bytes(cycle_b_component()).unwrap())
+        .link(provided(CYCLE_A, cycle_back.clone()))
+        .await
+        .unwrap();
+    let a = app
+        .load("a", Component::from_bytes(cycle_a_component()).unwrap())
+        .link_component(&b)
+        .await
+        .unwrap();
+    *cycle_back.target.borrow_mut() = Some(a.get::<CycleA>().unwrap());
+    a
+}
+
+async fn recurse(a: &Loaded, max: u32) -> Result<Vals, CallError> {
+    a.call(CYCLE_A, "recurse", vec![Val::U32(0), Val::U32(max)])
+        .await
+}
+
+async fn cycle(limit: usize, starts_fresh_calls: bool) -> Result<Vals, CallError> {
+    recurse(&cycle_app(limit, starts_fresh_calls, 64).await, 2).await
+}
+
+#[wasm_bindgen_test]
+async fn a_host_continuing_a_call_shares_its_slot() {
+    assert_eq!(cycle(1, false).await.unwrap(), [Val::from("a1>b>a1")]);
+}
+
+#[wasm_bindgen_test]
+async fn a_host_starting_a_fresh_call_takes_a_new_slot() {
+    let error = cycle(1, true).await.unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(
+        error.to_string().contains("limit of 1 calls in flight"),
+        "{error}"
+    );
+    assert_eq!(cycle(2, true).await.unwrap(), [Val::from("a1>b>a1")]);
+}
+
+#[wasm_bindgen_test]
+async fn a_nested_call_refused_by_the_depth_limit_frees_the_outer_slot() {
+    let a = cycle_app(1, false, 1).await;
+    let error = recurse(&a, 5).await.unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Refused);
+    assert_eq!(error.to_string(), "maximum call depth of 1 exceeded");
+    assert_eq!(recurse(&a, 0).await.unwrap(), [Val::from("a1")]);
 }
