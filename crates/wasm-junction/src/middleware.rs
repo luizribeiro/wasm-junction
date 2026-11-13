@@ -3,7 +3,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::{
-    BoxFuture, Call, CallError, ChannelDirection, HostBound, InvocationId, MaybeSend, Response,
+    BoxFuture, Call, CallError, CallErrorKind, ChannelDirection, HostBound, InvocationId,
+    MaybeSend, Response,
 };
 
 /// A component import and the kind of link that serves it.
@@ -45,6 +46,30 @@ pub enum LinkTarget {
         /// The application component name.
         component: Arc<str>,
     },
+}
+
+/// How an invocation ended, as reported by [`Event::InvocationEnd`].
+///
+/// Audit and information-flow middleware use it to tell a finished call from one its caller
+/// abandoned.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvocationOutcome {
+    /// The invocation returned a result to its caller.
+    Returned,
+    /// The invocation failed with an error of this kind.
+    Failed(CallErrorKind),
+    /// The caller dropped the invocation before it finished.
+    Cancelled,
+}
+
+impl InvocationOutcome {
+    pub(crate) const fn of<T>(result: &Result<T, CallError>) -> Self {
+        match result {
+            Ok(_) => Self::Returned,
+            Err(error) => Self::Failed(error.kind()),
+        }
+    }
 }
 
 /// A lifecycle notification observed by middleware.
@@ -100,6 +125,8 @@ pub enum Event {
         invocation: InvocationId,
         /// The application name of the invoked component.
         component: Arc<str>,
+        /// How the invocation ended.
+        outcome: InvocationOutcome,
     },
     /// A guest's owned host-resource handle is gone.
     ///

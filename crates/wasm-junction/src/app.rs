@@ -18,8 +18,8 @@ use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{HostProvider, ProvidedKind, Provider};
 use crate::{
     BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, EventLink,
-    HostBound, InvocationId, LinkTarget, Middleware, Provided, Resource, Response, Signature, Val,
-    Vals, interfaces_compatible,
+    HostBound, InvocationId, InvocationOutcome, LinkTarget, Middleware, Provided, Resource,
+    Response, Signature, Val, Vals, interfaces_compatible,
 };
 
 mod issuers;
@@ -906,14 +906,16 @@ impl App {
         }
         let result = crate::Next::new(self.0.middleware.clone(), target.clone())
             .run(call)
-            .await;
+            .await
+            .and_then(|response| Ok(response.into_checked_values()?));
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationEnd {
                 invocation,
                 component,
+                outcome: InvocationOutcome::of(&result),
             });
         }
-        Ok(result?.into_checked_values()?)
+        result
     }
 
     fn check_call_depth(&self, context: &InvocationContext) -> Result<(), CallError> {
@@ -3305,6 +3307,74 @@ mod tests {
 
         assert_eq!(plain.unwrap(), [crate::Val::from("plain")]);
         assert_eq!(rerouted.unwrap(), [crate::Val::U32(7)]);
+    }
+
+    fn invocation_ends(events: &Mutex<Vec<Event>>) -> Vec<(InvocationId, InvocationOutcome)> {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                Event::InvocationEnd {
+                    invocation,
+                    outcome,
+                    ..
+                } => Some((*invocation, *outcome)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn recording_app(events: &Arc<Mutex<Vec<Event>>>) -> App {
+        App::builder()
+            .engine(ExplicitEngine)
+            .middleware(RecordEvents(events.clone()))
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn invocation_end_reports_how_each_finished_call_ended() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let app = recording_app(&events);
+        let answer: Arc<dyn CallTarget> = Arc::new(AnswerByFunction {
+            answer: crate::Val::from("note"),
+        });
+        let mistyped: Arc<dyn CallTarget> = Arc::new(AnswerByFunction {
+            answer: crate::Val::U32(3),
+        });
+        let (returned, refused, failed_check) = (
+            InvocationId::__from_counter(1),
+            InvocationId::__from_counter(2),
+            InvocationId::__from_counter(3),
+        );
+
+        ready(app.dispatch(answer, routing_call("read"), Some(returned))).unwrap();
+        ready(app.dispatch(Arc::new(Refuse), routing_call("read"), Some(refused))).unwrap_err();
+        ready(app.dispatch(mistyped, routing_call("read"), Some(failed_check))).unwrap_err();
+
+        assert_eq!(
+            invocation_ends(&events),
+            [
+                (returned, InvocationOutcome::Returned),
+                (
+                    refused,
+                    InvocationOutcome::Failed(crate::CallErrorKind::Refused)
+                ),
+                (
+                    failed_check,
+                    InvocationOutcome::Failed(crate::CallErrorKind::Trap)
+                ),
+            ]
+        );
+    }
+
+    struct Refuse;
+
+    impl CallTarget for Refuse {
+        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            Box::pin(async { Err(CallError::refused("notes are private")) })
+        }
     }
 
     fn resource_signature(

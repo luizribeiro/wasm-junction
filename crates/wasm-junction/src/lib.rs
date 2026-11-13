@@ -129,7 +129,7 @@ pub use app::{
 pub use call::{ArgError, ArgErrorKind, Args, ArgsMut, Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};
 pub use context::CallContext;
-pub use middleware::{Event, EventLink, LinkTarget, Middleware, Next};
+pub use middleware::{Event, EventLink, InvocationOutcome, LinkTarget, Middleware, Next};
 pub use provider::Provided;
 pub use response::Response;
 pub use wasm_junction_core::{
