@@ -46,7 +46,7 @@ mod relink_bindings {
 
 pub use cancel::{
     run_dropped_call, run_dropped_session_holder, run_dropped_sessions_in_flight,
-    run_dropped_stream_transfer, run_session_refused_after_opening,
+    run_dropped_stream_transfer, run_guest_abandoned_import, run_session_refused_after_opening,
 };
 pub use consent::ConsentGate;
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
@@ -86,6 +86,8 @@ pub const NOTES: &str = notes::INTERFACE;
 pub const SUMMARIZER: &str = summarizer::INTERFACE;
 /// The routed fixture's imported host interface.
 pub const DECORATION: &str = decoration::INTERFACE;
+/// The interface exported by the component that gives up on a note read.
+pub const ABANDONER: &str = abandoner::INTERFACE;
 /// The interface exported by the routed fixture's translator.
 pub const TRANSLATOR: &str = translator::INTERFACE;
 /// The interface exported by the routed fixture's writer.
@@ -154,6 +156,12 @@ pub fn trap_component() -> &'static [u8] {
 #[must_use]
 pub fn dispatch_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/dispatch.wasm"))
+}
+
+/// Returns a component that gives up on a note read it started and reads another note instead.
+#[must_use]
+pub fn abandoner_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/abandoner.wasm"))
 }
 
 /// Returns the routed fixture's translator component.

@@ -12,9 +12,9 @@ use wasm_junction::{
 
 use crate::runner::{expect_pending, expect_resource_drops, expect_sessions, load_session_signer};
 use crate::{
-    ConsentGate, FixtureError, FixtureHost, KEY_GATE, NOTES, RetainHost, SESSION_CLIENT,
-    SESSION_KEYS, STREAM_HOST, STREAM_PROBE, SUMMARIZER, SessionKeys, Trace, component,
-    stream_component,
+    ABANDONER, ConsentGate, FixtureError, FixtureHost, KEY_GATE, NOTES, RetainHost, SESSION_CLIENT,
+    SESSION_KEYS, STREAM_HOST, STREAM_PROBE, SUMMARIZER, SessionKeys, Trace, abandoner_component,
+    component, stream_component,
 };
 
 /// Records how each invocation ended, as an audit log would.
@@ -368,4 +368,123 @@ pub async fn run_session_refused_after_opening(
     }
     expect_sessions(&keys, [1, 0, 1])?;
     expect_resource_drops(&trace, 1)
+}
+
+/// Journals each note read: when it starts, and whether it returned or was dropped first.
+#[derive(Clone, Default)]
+struct ReadJournal(Arc<Mutex<Vec<String>>>);
+
+impl ReadJournal {
+    fn push(&self, entry: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(entry);
+    }
+
+    fn entries(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// A note read in progress, journaled when it ends.
+struct ReadInProgress {
+    journal: ReadJournal,
+    name: String,
+    returned: bool,
+}
+
+impl Drop for ReadInProgress {
+    fn drop(&mut self) {
+        let ending = if self.returned { "returned" } else { "dropped" };
+        self.journal.push(format!("read {} {ending}", self.name));
+    }
+}
+
+impl Middleware for ReadJournal {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        if call.interface() != NOTES || call.function() != "read" {
+            return next.run(call).await;
+        }
+        let name = match call.args().get("name")? {
+            Val::String(name) => name.clone(),
+            other => format!("{other:?}"),
+        };
+        self.push(format!("read {name} started"));
+        let mut read = ReadInProgress {
+            journal: self.clone(),
+            name,
+            returned: false,
+        };
+        let result = next.run(call).await;
+        read.returned = true;
+        result
+    }
+}
+
+/// Has a guest give up on a note read that waits for consent, then read another note.
+///
+/// The guest cancels the waiting read itself. The engine must drop that import before the guest
+/// carries on, so its middleware stops at once and the read never reaches the provider, even
+/// once consent is granted.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the call fails, the abandoned read is dropped late or
+/// not at all, or it reaches the provider.
+pub async fn run_guest_abandoned_import(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let journal = ReadJournal::default();
+    let gate = ConsentGate::new(NOTES, "read");
+    let host = FixtureHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(journal.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let abandoner = app
+        .load(
+            "abandoner",
+            Component::from_bytes(abandoner_component()).map_err(FixtureError::source)?,
+        )
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    gate.park_next().map_err(FixtureError::source)?;
+
+    let output = abandoner
+        .call(
+            ABANDONER,
+            "read-or-give-up",
+            vec![Val::from("daily"), Val::from("weekly")],
+        )
+        .await
+        .map_err(FixtureError::source)?;
+    gate.release();
+
+    if output != [Val::from("gave up; Daily")] {
+        return Err(FixtureError::new(format!("unexpected output: {output:?}")));
+    }
+    let expected = [
+        "read daily started",
+        "read daily dropped",
+        "read weekly started",
+        "read weekly returned",
+    ];
+    if journal.entries() != expected {
+        return Err(FixtureError::new(format!(
+            "reads journaled as {:?}, expected {expected:?}",
+            journal.entries()
+        )));
+    }
+    if host.reads() != 1 {
+        return Err(FixtureError::new(format!(
+            "the provider served {} reads, including the abandoned one",
+            host.reads()
+        )));
+    }
+    Ok(())
 }

@@ -51,6 +51,16 @@ world notes-summary {
   export summarizer;
 }
 
+interface abandoner {
+  read-or-give-up: async func(first: string, fallback: string) -> string;
+}
+
+world abandoner-component {
+  import types;
+  import notes;
+  export abandoner;
+}
+
 interface decoration {
   decorate: func(text: string) -> string;
   decorate-async: async func(text: string) -> string;
