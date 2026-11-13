@@ -70,6 +70,12 @@ impl ConsentGate {
         .await;
     }
 
+    /// Reports whether the selected call is parked.
+    #[must_use]
+    pub fn is_parked(&self) -> bool {
+        self.lock().phase == GatePhase::Waiting
+    }
+
     /// Releases the parked call to continue through the middleware chain.
     pub fn release(&self) {
         let mut state = self.lock();

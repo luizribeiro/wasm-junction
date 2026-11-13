@@ -1,12 +1,20 @@
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 
 use wasm_junction::__engine::Engine;
 use wasm_junction::{
     App, Call, CallError, Component, Event, InvocationOutcome, Middleware, Next, Response, Val,
+    Vals,
 };
 
 use crate::runner::expect_pending;
-use crate::{ConsentGate, FixtureError, FixtureHost, NOTES, SUMMARIZER, component};
+use crate::{
+    ConsentGate, FixtureError, FixtureHost, NOTES, RetainHost, STREAM_HOST, STREAM_PROBE,
+    SUMMARIZER, component, stream_component,
+};
 
 /// Records how each invocation ended, as an audit log would.
 #[derive(Clone, Default)]
@@ -95,6 +103,115 @@ pub async fn run_dropped_call(engine: impl Engine + 'static) -> Result<(), Fixtu
             "unexpected outcomes: {:?}",
             outcomes.recorded()
         )));
+    }
+    Ok(())
+}
+
+/// Appends a trailer to every audit stream that ends cleanly, and records whether one did.
+#[derive(Clone, Default)]
+struct AuditTrailer(Arc<AtomicBool>);
+
+impl AuditTrailer {
+    fn flushed(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Middleware for AuditTrailer {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
+        if call.interface() == STREAM_HOST
+            && call.function() == "audit"
+            && let Val::Stream(lines) = call.args().get("lines")?.clone()
+        {
+            let flushed = self.0.clone();
+            let lines = lines.map_chunks_with_flush(
+                |chunk| chunk,
+                move || {
+                    flushed.store(true, Ordering::Relaxed);
+                    b"-- end of audit --".to_vec()
+                },
+            );
+            call.args_mut().set("lines", Val::Stream(lines))?;
+        }
+        next.run(call).await
+    }
+}
+
+/// Polls `call` until `reached` holds, failing if the call completes first.
+async fn drive_until<F: Future<Output = Result<Vals, CallError>>>(
+    mut call: Pin<&mut F>,
+    point: &str,
+    reached: impl Fn() -> bool,
+) -> Result<(), FixtureError> {
+    poll_fn(|context| match call.as_mut().poll(context) {
+        Poll::Ready(result) => Poll::Ready(Err(FixtureError::new(format!(
+            "call completed before {point}: {result:?}"
+        )))),
+        Poll::Pending if reached() => Poll::Ready(Ok(())),
+        Poll::Pending => Poll::Pending,
+    })
+    .await
+}
+
+/// Drops a call while its guest is in the middle of writing a stream that the host keeps.
+///
+/// The reader is a host provider because a stream cannot pass from one component to another:
+/// only plain values cross between components. The host has read the first chunk and the guest
+/// waits for consent before writing the rest.
+/// Once the call is dropped, the host's reader must see the stream aborted rather than ended,
+/// so it cannot take the truncated audit for a complete one, and the trailer that middleware
+/// appends at a clean end must not be written.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the stream ends cleanly or yields more data, or the
+/// trailer is written.
+pub async fn run_dropped_stream_transfer(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let trailer = AuditTrailer::default();
+    let gate = ConsentGate::new(STREAM_HOST, "checkpoint");
+    let host = RetainHost::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trailer.clone())
+        .middleware(gate.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).map_err(FixtureError::source)?,
+        )
+        .link(host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    gate.park_next().map_err(FixtureError::source)?;
+    {
+        let call = streams.call(STREAM_PROBE, "leave-open", Vec::new());
+        let mut call = std::pin::pin!(call);
+        drive_until(call.as_mut(), "the guest's checkpoint", || {
+            gate.is_parked() && !host.first().is_empty()
+        })
+        .await?;
+    }
+    gate.release();
+
+    let mut audit = host
+        .take_input()
+        .ok_or_else(|| FixtureError::new("the host did not keep the audit stream"))?;
+    match audit.read().await {
+        Err(error) if error.to_string() == "stream was aborted when its invocation ended" => {}
+        other => {
+            return Err(FixtureError::new(format!(
+                "the kept audit stream read {other:?} after its call was dropped"
+            )));
+        }
+    }
+    if trailer.flushed() {
+        return Err(FixtureError::new(
+            "the trailer was appended to a truncated audit",
+        ));
     }
     Ok(())
 }
