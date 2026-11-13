@@ -47,6 +47,9 @@ extern "C" {
 
     fn poison(value: JsValue) -> JsValue;
 
+    #[wasm_bindgen(js_name = isInstantiationOutOfMemory)]
+    fn is_instantiation_out_of_memory(value: &JsValue) -> bool;
+
     #[wasm_bindgen(catch, js_name = readGuestStream)]
     async fn read_guest_stream(stream: &JsValue, byte_stream: bool) -> Result<JsValue, JsValue>;
 
@@ -300,7 +303,7 @@ impl CompiledComponent for BrowserCompiled {
             let bridge = Bridge {
                 imports,
                 context,
-                component,
+                component: component.clone(),
                 signatures: self.signatures.clone(),
                 import_error: import_error.clone(),
                 resources: resources.clone(),
@@ -391,6 +394,17 @@ impl CompiledComponent for BrowserCompiled {
                 Err(error) => {
                     if let Some(error) = import_error.borrow_mut().take() {
                         Err(error)
+                    } else if is_instantiation_out_of_memory(&error) {
+                        let call = CallLabel {
+                            component: &component,
+                            interface: &interface,
+                            function: &function,
+                        };
+                        Err(CallError::unavailable(format!(
+                            "browser engine ran out of WebAssembly memory for {call} ({}); retry \
+                             once calls finish or lower `JcoEngine::max_calls_in_flight`",
+                            js_error(&error)
+                        )))
                     } else if let Some(result) =
                         lift_result_error_tracked(&error, &signature, &resources)?
                     {

@@ -210,6 +210,21 @@ export async function jspiSmoke(bytes) {
   return WebAssembly.promising(instance.exports.run)();
 }
 
+const instantiateCore = WebAssembly.instantiate;
+
+export function failInstantiations(count, error) {
+  let remaining = count;
+  WebAssembly.instantiate = (...args) => {
+    if (remaining === 0) return instantiateCore(...args);
+    remaining -= 1;
+    return Promise.reject(error);
+  };
+}
+
+export function restoreInstantiations() {
+  WebAssembly.instantiate = instantiateCore;
+}
+
 export function delay(milliseconds) {
   return new Promise(resolve => setTimeout(resolve, milliseconds));
 }
@@ -219,6 +234,27 @@ extern "C" {
     async fn jspi_smoke(bytes: Uint8Array) -> Result<JsValue, JsValue>;
 
     fn delay(milliseconds: u32) -> js_sys::Promise;
+
+    #[wasm_bindgen(js_name = failInstantiations)]
+    fn fail_instantiations(count: u32, error: JsValue);
+
+    #[wasm_bindgen(js_name = restoreInstantiations)]
+    fn restore_instantiations();
+}
+
+struct FailingInstantiations;
+
+impl FailingInstantiations {
+    fn start(count: u32, error: JsValue) -> Self {
+        fail_instantiations(count, error);
+        Self
+    }
+}
+
+impl Drop for FailingInstantiations {
+    fn drop(&mut self) {
+        restore_instantiations();
+    }
 }
 
 #[wasm_bindgen(module = "/js/benchmark.js")]
@@ -2095,4 +2131,51 @@ async fn a_nested_call_refused_by_the_depth_limit_frees_the_outer_slot() {
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert_eq!(error.to_string(), "maximum call depth of 1 exceeded");
     assert_eq!(recurse(&a, 0).await.unwrap(), [Val::from("a1")]);
+}
+
+async fn summarize_while_instantiations_fail(
+    count: u32,
+    error: JsValue,
+) -> Result<Vals, CallError> {
+    let (hold, summarizer) = held_summarizer(1, FixtureHost::default()).await;
+    hold.release();
+    let _failing = FailingInstantiations::start(count, error);
+    summarize(&summarizer).await
+}
+
+#[wasm_bindgen_test]
+async fn instantiation_out_of_memory_is_unavailable() {
+    let chromium = js_sys::RangeError::new(
+        "WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance",
+    );
+    for (error, reported) in [
+        (JsValue::from(chromium), "Cannot allocate Wasm memory"),
+        (
+            js_sys::RangeError::new("could not reserve memory").into(),
+            "could not reserve memory",
+        ),
+        (JsValue::from_str("out of memory"), "(out of memory)"),
+    ] {
+        let error = summarize_while_instantiations_fail(u32::MAX, error)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        let message = error.to_string();
+        assert!(
+            message.starts_with(&format!(
+                "browser engine ran out of WebAssembly memory for a call to \
+                 `{SUMMARIZER}.summarize` of component `summarizer`"
+            )),
+            "{message}"
+        );
+        assert!(message.contains(reported), "{message}");
+    }
+}
+
+#[wasm_bindgen_test]
+async fn other_instantiation_failures_stay_traps() {
+    let error = summarize_while_instantiations_fail(1, js_sys::Error::new("link failed").into())
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Trap);
 }

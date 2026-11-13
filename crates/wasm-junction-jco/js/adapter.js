@@ -6,6 +6,10 @@
  * @typedef {{ instantiate: (
  *   getModule: (name: string) => WebAssembly.Module,
  *   imports: WebAssembly.Imports,
+ *   instantiateCore?: (
+ *     module: WebAssembly.Module,
+ *     imports: WebAssembly.Imports,
+ *   ) => Promise<WebAssembly.Instance>,
  * ) => Promise<ComponentInstance> }} ComponentNamespace
  * @typedef {{
  *   namespace: ComponentNamespace,
@@ -131,14 +135,7 @@ async function run(
     state,
     streams,
   );
-  const instance = await runtime.namespace.instantiate(
-    name => {
-      const module = runtime.modules.get(name);
-      if (!module) throw new Error(`missing compiled core module ${name}`);
-      return module;
-    },
-    makeImports(dispatch, classes, state, streams),
-  );
+  const instance = await instantiate(runtime, makeImports(dispatch, classes, state, streams));
   const shortName = interfaceName
     .slice(interfaceName.lastIndexOf("/") + 1)
     .split("@")[0]
@@ -157,6 +154,60 @@ async function run(
   } finally {
     await Promise.all(drops);
   }
+}
+
+class InstantiationOutOfMemory extends Error {}
+
+/** @param {unknown} value @returns {boolean} */
+export function isInstantiationOutOfMemory(value) {
+  return value instanceof InstantiationOutOfMemory;
+}
+
+/**
+ * Browsers report a failed memory reservation differently and give no error code: Chromium and
+ * WebKit throw a `RangeError`, Firefox rejects with the bare string "out of memory". A stack
+ * overflow in a start function is also a `RangeError` and cannot be told apart, so it is reported
+ * as out of memory too.
+ *
+ * @param {unknown} error
+ * @returns {string | undefined}
+ */
+function outOfMemoryMessage(error) {
+  if (error instanceof RangeError) return error.message;
+  if (typeof error === "string" && /out of memory/i.test(error)) return error;
+  return undefined;
+}
+
+/**
+ * @param {WebAssembly.Module} module
+ * @param {WebAssembly.Imports} imports
+ * @returns {Promise<WebAssembly.Instance>}
+ */
+async function instantiateCore(module, imports) {
+  try {
+    return await WebAssembly.instantiate(module, imports);
+  } catch (error) {
+    const message = outOfMemoryMessage(error);
+    if (message === undefined) throw error;
+    throw new InstantiationOutOfMemory(message);
+  }
+}
+
+/**
+ * @param {ComponentRuntime} runtime
+ * @param {WebAssembly.Imports} imports
+ * @returns {Promise<ComponentInstance>}
+ */
+function instantiate(runtime, imports) {
+  return runtime.namespace.instantiate(
+    name => {
+      const module = runtime.modules.get(name);
+      if (!module) throw new Error(`missing compiled core module ${name}`);
+      return module;
+    },
+    imports,
+    instantiateCore,
+  );
 }
 
 /**
