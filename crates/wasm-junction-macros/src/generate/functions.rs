@@ -98,9 +98,9 @@ impl Generator<'_> {
                     ::std::vec![#(#encoded,)*]
                 }
 
-                fn output(value: Self::Output) -> ::wasm_junction::Vals { #encode_output }
+                fn __encode_output(value: Self::Output) -> ::wasm_junction::Vals { #encode_output }
 
-                fn decode_output(values: &[::wasm_junction::Val]) ->
+                fn __decode_output(values: &[::wasm_junction::Val]) ->
                     ::std::result::Result<Self::Output, ::wasm_junction::TypeError>
                 { #decode_output }
             }

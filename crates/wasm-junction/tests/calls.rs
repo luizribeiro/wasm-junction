@@ -172,11 +172,11 @@ fn arguments_are_exactly_the_declared_parameters() {
 
 #[test]
 fn typed_outputs_encode_and_decode() {
-    let values = Read::output(String::from("buy tea"));
-    assert_eq!(Read::decode_output(&values).unwrap(), "buy tea");
-    assert!(Read::decode_output(&[]).is_err());
-    assert!(Read::decode_output(&[Val::U32(3)]).is_err());
-    Delete::decode_output(&Delete::output(())).unwrap();
+    let values = Read::__encode_output(String::from("buy tea"));
+    assert_eq!(Read::__decode_output(&values).unwrap(), "buy tea");
+    assert!(Read::__decode_output(&[]).is_err());
+    assert!(Read::__decode_output(&[Val::U32(3)]).is_err());
+    Delete::__decode_output(&Delete::__encode_output(())).unwrap();
 }
 
 #[test]

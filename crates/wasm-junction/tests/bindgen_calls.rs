@@ -111,11 +111,12 @@ fn typed_views_round_trip_arguments_and_results() {
 
     let result = Err(notes::AccessError::Denied);
     assert_eq!(
-        notes::call::Read::decode_output(&notes::call::Read::output(result.clone())).unwrap(),
+        notes::call::Read::__decode_output(&notes::call::Read::__encode_output(result.clone()))
+            .unwrap(),
         result
     );
     assert!(notes::call::Search::from_vals(&[]).is_err());
-    notes::call::Clear::decode_output(&notes::call::Clear::output(())).unwrap();
+    notes::call::Clear::__decode_output(&notes::call::Clear::__encode_output(())).unwrap();
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
             notes::call::Read { name }.into_vals(),
         ))
     };
-    let note = notes::call::Read::decode_output(&invoke("daily".into()).unwrap())
+    let note = notes::call::Read::__decode_output(&invoke("daily".into()).unwrap())
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -197,7 +198,7 @@ fn provider_calls_and_typed_refusals_cross_the_app() {
         ("daily", Some("contents"))
     );
     assert_eq!(
-        notes::call::Read::decode_output(&invoke("secret".into()).unwrap()).unwrap(),
+        notes::call::Read::__decode_output(&invoke("secret".into()).unwrap()).unwrap(),
         Err(notes::AccessError::Denied)
     );
 

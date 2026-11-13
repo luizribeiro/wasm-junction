@@ -1048,11 +1048,11 @@ impl TypedCall for Read {
         vec![self.name.into()]
     }
 
-    fn output(value: Self::Output) -> Vals {
+    fn __encode_output(value: Self::Output) -> Vals {
         vec![value.into()]
     }
 
-    fn decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
+    fn __decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
         let [Val::String(value)] = values else {
             return Err(TypeError::new("notes.read returns one string"));
         };
@@ -1084,11 +1084,11 @@ impl TypedCall for Delete {
         vec![self.name.into()]
     }
 
-    fn output(_value: Self::Output) -> Vals {
+    fn __encode_output(_value: Self::Output) -> Vals {
         Vec::new()
     }
 
-    fn decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
+    fn __decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
         if values.is_empty() {
             Ok(())
         } else {

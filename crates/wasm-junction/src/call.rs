@@ -545,15 +545,18 @@ pub trait TypedCall: Sized {
     /// Encodes this typed view as function arguments.
     fn into_vals(self) -> Vals;
 
-    /// Encodes a typed function return value.
-    fn output(value: Self::Output) -> Vals;
+    /// Encodes a typed function return value; middleware uses [`Call::respond`] and
+    /// [`Response::set_view`] instead.
+    #[doc(hidden)]
+    fn __encode_output(value: Self::Output) -> Vals;
 
-    /// Decodes a typed function return value.
+    /// Decodes a typed function return value; middleware uses [`Response::view`] instead.
     ///
     /// # Errors
     ///
     /// Returns [`TypeError`] when the results have the wrong arity or structure.
-    fn decode_output(values: &[Val]) -> Result<Self::Output, TypeError>;
+    #[doc(hidden)]
+    fn __decode_output(values: &[Val]) -> Result<Self::Output, TypeError>;
 }
 
 #[cfg(test)]
@@ -585,11 +588,11 @@ mod tests {
             vec![Val::from(self.0)]
         }
 
-        fn output((): Self::Output) -> Vals {
+        fn __encode_output((): Self::Output) -> Vals {
             Vec::new()
         }
 
-        fn decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
+        fn __decode_output(values: &[Val]) -> Result<Self::Output, TypeError> {
             values
                 .is_empty()
                 .then_some(())

@@ -18,7 +18,8 @@ fn byte_lists_use_the_canonical_bytes_value() {
     assert_eq!(values, [Val::Bytes(bytes.clone())]);
     assert_eq!(codec::call::Echo::from_vals(&values).unwrap().value, bytes);
     assert_eq!(
-        codec::call::Echo::decode_output(&codec::call::Echo::output(vec![1, 2])).unwrap(),
+        codec::call::Echo::__decode_output(&codec::call::Echo::__encode_output(vec![1, 2]))
+            .unwrap(),
         [1, 2]
     );
 }

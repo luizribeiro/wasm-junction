@@ -23,11 +23,11 @@ impl TypedCall for Read {
         vec![Val::from(self.0)]
     }
 
-    fn output(value: String) -> Vals {
+    fn __encode_output(value: String) -> Vals {
         vec![Val::from(value)]
     }
 
-    fn decode_output(values: &[Val]) -> Result<String, TypeError> {
+    fn __decode_output(values: &[Val]) -> Result<String, TypeError> {
         let [Val::String(text)] = values else {
             return Err(TypeError::new("expected one string"));
         };
@@ -51,11 +51,11 @@ impl TypedCall for MisencodedSize {
         Vec::new()
     }
 
-    fn output(value: u32) -> Vals {
+    fn __encode_output(value: u32) -> Vals {
         vec![Val::from(value.to_string())]
     }
 
-    fn decode_output(values: &[Val]) -> Result<u32, TypeError> {
+    fn __decode_output(values: &[Val]) -> Result<u32, TypeError> {
         let [Val::U32(size)] = values else {
             return Err(TypeError::new("expected one u32"));
         };

@@ -87,7 +87,7 @@ impl Generator<'_> {
                         call::#call { #(#names: #values,)* }
                     ),
                 ).await?;
-                let value = <call::#call as ::wasm_junction::TypedCall>::decode_output(&values)
+                let value = <call::#call as ::wasm_junction::TypedCall>::__decode_output(&values)
                     .map_err(::wasm_junction::CallError::from)?;
                 #convert_output
             }

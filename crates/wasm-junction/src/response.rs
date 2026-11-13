@@ -85,7 +85,7 @@ impl Response {
         output: F::Output,
     ) -> Result<Self, TypeError> {
         check_view_function::<F>(&signature)?;
-        Self::checked(signature, F::output(output))
+        Self::checked(signature, F::__encode_output(output))
     }
 
     pub(crate) fn values_mut(&mut self) -> &mut [Val] {
@@ -120,7 +120,7 @@ impl Response {
         names_function::<F>(&self.signature)
             .then(|| {
                 self.signature.check_result(&self.values)?;
-                F::decode_output(&self.values)
+                F::__decode_output(&self.values)
             })
             .transpose()
     }
