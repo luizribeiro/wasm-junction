@@ -3649,7 +3649,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_call_ends_once_and_a_dropped_one_ends_cancelled_even_if_ready() {
+    fn a_finished_call_ends_returned_and_one_dropped_before_its_result_ends_cancelled() {
         let events = Events::default();
         let app = recording_app(&events);
         let target: Arc<dyn CallTarget> = Arc::new(AnswerByFunction {
