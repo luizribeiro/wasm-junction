@@ -2,15 +2,18 @@ use std::any::Any;
 use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt::{self, Display};
+use std::future::Future;
 use std::hash::{Hash, Hasher};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
+use std::task::{Context, Poll};
 
 #[cfg(feature = "wasi")]
 use crate::__engine::WASI_PROVIDER_NAME;
 use crate::__engine::{
     CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget, InvocationContext,
-    WasiSettings,
+    Liveness, WasiSettings,
 };
 use crate::__engine::{EngineCall, EngineTargetCall};
 use crate::component::ComponentParts;
@@ -615,6 +618,7 @@ impl App {
             Call::new(Caller::Host, component_name.clone(), signature, args),
         );
         let invocation = context.invocation_id();
+        let liveness = context.liveness().clone();
         self.dispatch(
             Arc::new(ComponentTarget {
                 compiled: imports.compiled.clone(),
@@ -624,6 +628,7 @@ impl App {
                 component_boundary: false,
             }),
             call,
+            liveness,
             invocation,
         )
         .await
@@ -727,7 +732,9 @@ impl App {
                         .with_wasi(wasi)
                         .with_invocation_id(self.next_invocation_id()?);
                     self.check_call_depth(&context)?;
-                    let invocation = context.invocation_id();
+                    let invocation = context
+                        .invocation_id()
+                        .map(|invocation| (invocation, context.liveness().clone()));
                     let provided = callee
                         .compiled
                         .export_signature(&interface, &function)
@@ -762,7 +769,11 @@ impl App {
                 args,
             ),
         );
-        self.dispatch(target, call, invocation).await
+        let (liveness, invocation) = match invocation {
+            Some((invocation, liveness)) => (liveness, Some(invocation)),
+            None => (context.liveness().clone(), None),
+        };
+        self.dispatch(target, call, liveness, invocation).await
     }
 
     #[cfg_attr(
@@ -795,8 +806,14 @@ impl App {
             )
             .with_engine_facts(facts),
         );
-        self.dispatch(Arc::new(EngineTarget { target, context }), call, None)
-            .await
+        let liveness = context.liveness().clone();
+        self.dispatch(
+            Arc::new(EngineTarget { target, context }),
+            call,
+            liveness,
+            None,
+        )
+        .await
     }
 
     fn validate_engine_import(
@@ -884,38 +901,31 @@ impl App {
         });
     }
 
-    #[cfg_attr(
-        target_family = "wasm",
-        allow(
-            clippy::arc_with_non_send_sync,
-            reason = "middleware targets use the engine-neutral Arc contract while browser calls stay on one thread"
-        )
-    )]
-    async fn dispatch(
+    /// Runs `call` through the middleware chain to `target`.
+    ///
+    /// Dropping the returned future before it finishes cancels `liveness`, which every call made
+    /// on behalf of this one descends from.
+    fn dispatch(
         &self,
         target: Arc<dyn CallTarget>,
         call: Call,
+        liveness: Liveness,
         invocation: Option<InvocationId>,
-    ) -> Result<Vals, CallError> {
-        let component = call.shared_callee();
-        if let Some(invocation) = invocation {
+    ) -> Dispatched {
+        let invocation = invocation.map(|invocation| {
+            let component = call.shared_callee();
             self.emit(&Event::InvocationStart {
                 invocation,
                 component: component.clone(),
             });
+            (invocation, component)
+        });
+        Dispatched {
+            app: self.clone(),
+            running: Some(crate::Next::new(self.0.middleware.clone(), target).run(call)),
+            liveness,
+            invocation,
         }
-        let result = crate::Next::new(self.0.middleware.clone(), target.clone())
-            .run(call)
-            .await
-            .and_then(|response| Ok(response.into_checked_values()?));
-        if let Some(invocation) = invocation {
-            self.emit(&Event::InvocationEnd {
-                invocation,
-                component,
-                outcome: InvocationOutcome::of(&result),
-            });
-        }
-        result
     }
 
     fn check_call_depth(&self, context: &InvocationContext) -> Result<(), CallError> {
@@ -1076,6 +1086,60 @@ impl App {
         match self.0.components.lock() {
             Ok(components) => components,
             Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+/// A call on its way through the middleware chain, which reports how it ended exactly once.
+///
+/// Finishing reports the call's own outcome. Dropping it first cancels its liveness, then drops
+/// the rest of the chain, so calls nested inside end before it, and reports a cancellation.
+/// Polling it again after it finished is a contract violation; it stays pending and reports
+/// nothing.
+struct Dispatched {
+    app: App,
+    liveness: Liveness,
+    invocation: Option<(InvocationId, Arc<str>)>,
+    running: Option<BoxFuture<'static, Result<Response, CallError>>>,
+}
+
+impl Dispatched {
+    fn take_end(&mut self, outcome: InvocationOutcome) -> Option<Event> {
+        let (invocation, component) = self.invocation.take()?;
+        Some(Event::InvocationEnd {
+            invocation,
+            component,
+            outcome,
+        })
+    }
+}
+
+impl Future for Dispatched {
+    type Output = Result<Vals, CallError>;
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let Some(running) = self.running.as_mut() else {
+            return Poll::Pending;
+        };
+        let result = std::task::ready!(running.as_mut().poll(context))
+            .and_then(|response| Ok(response.into_checked_values()?));
+        self.running = None;
+        if let Some(end) = self.take_end(InvocationOutcome::of(&result)) {
+            self.app.emit(&end);
+        }
+        Poll::Ready(result)
+    }
+}
+
+impl Drop for Dispatched {
+    fn drop(&mut self) {
+        let Some(running) = self.running.take() else {
+            return;
+        };
+        self.liveness.cancel();
+        drop(running);
+        if let Some(end) = self.take_end(InvocationOutcome::Cancelled) {
+            self.app.emit(&end);
         }
     }
 }
@@ -3166,7 +3230,13 @@ mod tests {
             Vec::new(),
         );
 
-        let values = ready(app.dispatch(Arc::new(ReturnReroutedValue), original, None)).unwrap();
+        let values = ready(app.dispatch(
+            Arc::new(ReturnReroutedValue),
+            original,
+            Liveness::default(),
+            None,
+        ))
+        .unwrap();
 
         assert_eq!(values, [crate::Val::U32(7)]);
     }
@@ -3267,7 +3337,9 @@ mod tests {
             answer: crate::Val::U32(3),
         });
 
-        let error = ready(routing_app().dispatch(target, routing_call("plain"), None)).unwrap_err();
+        let error =
+            ready(routing_app().dispatch(target, routing_call("plain"), Liveness::default(), None))
+                .unwrap_err();
 
         assert_eq!(error.kind(), crate::CallErrorKind::Trap);
         assert!(
@@ -3283,8 +3355,14 @@ mod tests {
             answer: crate::Val::from("plain"),
         });
 
-        let rerouted = run_to_end(app.dispatch(target.clone(), routing_call("original"), None));
-        let cached = run_to_end(app.dispatch(target, routing_call("cached"), None));
+        let rerouted = run_to_end(app.dispatch(
+            target.clone(),
+            routing_call("original"),
+            Liveness::default(),
+            None,
+        ));
+        let cached =
+            run_to_end(app.dispatch(target, routing_call("cached"), Liveness::default(), None));
 
         assert_eq!(rerouted.unwrap(), [crate::Val::U32(7)]);
         assert_eq!(cached.unwrap(), [crate::Val::from("cached")]);
@@ -3297,11 +3375,15 @@ mod tests {
             answer: crate::Val::from("plain"),
         });
         let mut context = Context::from_waker(Waker::noop());
-        let mut rerouted =
-            std::pin::pin!(app.dispatch(target.clone(), routing_call("original"), None));
+        let mut rerouted = std::pin::pin!(app.dispatch(
+            target.clone(),
+            routing_call("original"),
+            Liveness::default(),
+            None
+        ));
 
         assert!(rerouted.as_mut().poll(&mut context).is_pending());
-        let plain = ready(app.dispatch(target, routing_call("plain"), None));
+        let plain = ready(app.dispatch(target, routing_call("plain"), Liveness::default(), None));
         let Poll::Ready(rerouted) = rerouted.as_mut().poll(&mut context) else {
             panic!("the rerouted call is still suspended");
         };
@@ -3350,9 +3432,27 @@ mod tests {
             InvocationId::__from_counter(3),
         );
 
-        ready(app.dispatch(answer, routing_call("read"), Some(returned))).unwrap();
-        ready(app.dispatch(Arc::new(Refuse), routing_call("read"), Some(refused))).unwrap_err();
-        ready(app.dispatch(mistyped, routing_call("read"), Some(failed_check))).unwrap_err();
+        ready(app.dispatch(
+            answer,
+            routing_call("read"),
+            Liveness::default(),
+            Some(returned),
+        ))
+        .unwrap();
+        ready(app.dispatch(
+            Arc::new(Refuse),
+            routing_call("read"),
+            Liveness::default(),
+            Some(refused),
+        ))
+        .unwrap_err();
+        ready(app.dispatch(
+            mistyped,
+            routing_call("read"),
+            Liveness::default(),
+            Some(failed_check),
+        ))
+        .unwrap_err();
 
         assert_eq!(
             invocation_ends(&events),
@@ -3366,6 +3466,154 @@ mod tests {
                     failed_check,
                     InvocationOutcome::Failed(crate::CallErrorKind::Trap)
                 ),
+            ]
+        );
+    }
+
+    type Events = Arc<Mutex<Vec<Event>>>;
+
+    /// Records, when dropped, how many invocations had ended by then.
+    struct Cleanup {
+        events: Events,
+        ended_before: Arc<Mutex<Option<usize>>>,
+    }
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            *self.ended_before.lock().unwrap() = Some(invocation_ends(&self.events).len());
+        }
+    }
+
+    /// A component that never answers, like one waiting on a slow network.
+    #[derive(Clone)]
+    struct Hang {
+        events: Events,
+        ended_before: Arc<Mutex<Option<usize>>>,
+    }
+
+    impl Hang {
+        fn new(events: &Events) -> Self {
+            Self {
+                events: events.clone(),
+                ended_before: Arc::default(),
+            }
+        }
+
+        /// How many invocations had ended when this component's work was dropped.
+        fn cleaned_up_after(&self) -> Option<usize> {
+            *self.ended_before.lock().unwrap()
+        }
+    }
+
+    impl CallTarget for Hang {
+        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            let cleanup = Cleanup {
+                events: self.events.clone(),
+                ended_before: self.ended_before.clone(),
+            };
+            Box::pin(async move {
+                let _cleanup = cleanup;
+                std::future::pending().await
+            })
+        }
+    }
+
+    fn summarize_call() -> Call {
+        Call::new(
+            Caller::Host,
+            "summarizer",
+            routing_signature("summarize", crate::ValType::String),
+            Vec::new(),
+        )
+    }
+
+    fn poll_once<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
+        std::pin::Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    #[test]
+    fn dropping_a_call_inside_middleware_cancels_it_and_ends_it_once() {
+        let events = Events::default();
+        let app = recording_app(&events);
+        let summarizer = Hang::new(&events);
+        let liveness = Liveness::default();
+        let invocation = InvocationId::__from_counter(1);
+        let mut call = app.dispatch(
+            Arc::new(summarizer.clone()),
+            summarize_call(),
+            liveness.clone(),
+            Some(invocation),
+        );
+
+        assert!(poll_once(&mut call).is_pending());
+        drop(call);
+
+        assert!(liveness.is_cancelled());
+        assert_eq!(summarizer.cleaned_up_after(), Some(0));
+        assert_eq!(
+            invocation_ends(&events),
+            [(invocation, InvocationOutcome::Cancelled)]
+        );
+    }
+
+    #[test]
+    fn dropping_a_call_before_its_first_poll_ends_it_cancelled_once() {
+        let events = Events::default();
+        let app = recording_app(&events);
+        let liveness = Liveness::default();
+        let invocation = InvocationId::__from_counter(1);
+
+        drop(app.dispatch(
+            Arc::new(Hang::new(&events)),
+            summarize_call(),
+            liveness.clone(),
+            Some(invocation),
+        ));
+
+        assert!(liveness.is_cancelled());
+        assert_eq!(
+            invocation_ends(&events),
+            [(invocation, InvocationOutcome::Cancelled)]
+        );
+    }
+
+    #[test]
+    fn a_finished_call_ends_once_and_a_dropped_one_ends_cancelled_even_if_ready() {
+        let events = Events::default();
+        let app = recording_app(&events);
+        let target: Arc<dyn CallTarget> = Arc::new(AnswerByFunction {
+            answer: crate::Val::from("unused"),
+        });
+        let rerouted = || {
+            Call::new(
+                Caller::Host,
+                "summarizer",
+                routing_signature("rerouted", crate::ValType::U32),
+                Vec::new(),
+            )
+        };
+        let (finished, abandoned) = (Liveness::default(), Liveness::default());
+        let (first, second) = (
+            InvocationId::__from_counter(1),
+            InvocationId::__from_counter(2),
+        );
+
+        let mut call = app.dispatch(target.clone(), rerouted(), finished.clone(), Some(first));
+        assert!(poll_once(&mut call).is_pending());
+        assert!(poll_once(&mut call).is_ready());
+        assert!(poll_once(&mut call).is_pending());
+        drop(call);
+        let mut call = app.dispatch(target, rerouted(), abandoned.clone(), Some(second));
+        assert!(poll_once(&mut call).is_pending());
+        drop(call);
+
+        assert!(!finished.is_cancelled());
+        assert!(abandoned.is_cancelled());
+        assert_eq!(
+            invocation_ends(&events),
+            [
+                (first, InvocationOutcome::Returned),
+                (second, InvocationOutcome::Cancelled)
             ]
         );
     }
