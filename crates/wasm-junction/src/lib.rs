@@ -114,7 +114,7 @@ pub mod __engine {
 
     pub use wasm_junction_core::{
         Access, CompiledComponent, Engine, EngineCall, EngineCallParts, EngineEvent, EngineFacts,
-        EngineTargetCall, ImportDispatcher, ImportTarget, InvocationContext,
+        EngineTargetCall, ImportDispatcher, ImportTarget, InvocationContext, Liveness,
         WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME, WasiSettings,
     };
 }

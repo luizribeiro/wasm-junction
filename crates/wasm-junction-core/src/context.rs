@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::{InvocationId, WasiSettings, future::HostBound};
+use crate::{InvocationId, Liveness, WasiSettings, future::HostBound};
 
 trait ExtensionValue: Any + HostBound {
     fn clone_box(&self) -> Box<dyn ExtensionValue>;
@@ -106,6 +106,7 @@ pub struct InvocationContext {
     extensions: Extensions,
     wasi: Arc<WasiSettings>,
     call_depth: usize,
+    liveness: Liveness,
 }
 
 impl InvocationContext {
@@ -119,6 +120,7 @@ impl InvocationContext {
             extensions,
             wasi: Arc::new(WasiSettings::default()),
             call_depth: 0,
+            liveness: Liveness::default(),
         }
     }
 
@@ -129,13 +131,25 @@ impl InvocationContext {
         self.id
     }
 
-    /// Replaces the invocation identifier while preserving all propagated context.
+    /// Starts invocation `id` within this context, preserving all propagated context.
+    ///
+    /// The new invocation gets its own [`Liveness`], cancelled with this context's.
     #[doc(hidden)]
     #[must_use]
     pub fn with_invocation_id(&self, id: InvocationId) -> Self {
         let mut context = self.clone();
         context.id = Some(id);
+        context.liveness = self.liveness.child();
         context
+    }
+
+    /// Returns whether the caller still wants this invocation.
+    ///
+    /// Engines check it before starting work for the invocation and stop when it is cancelled.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn liveness(&self) -> &Liveness {
+        &self.liveness
     }
 
     /// Returns data attached to this invocation.
@@ -160,6 +174,7 @@ impl InvocationContext {
             extensions,
             wasi: self.wasi.clone(),
             call_depth: self.call_depth,
+            liveness: self.liveness.clone(),
         }
     }
 
@@ -172,10 +187,14 @@ impl InvocationContext {
             extensions: self.extensions.clone(),
             wasi,
             call_depth: self.call_depth,
+            liveness: self.liveness.clone(),
         }
     }
 
     /// Returns a copy entered one component-to-component call deeper.
+    ///
+    /// The copy keeps this invocation's [`Liveness`]; the nested call gets its own child token
+    /// when it starts its invocation with [`InvocationContext::with_invocation_id`].
     ///
     /// This is public only for the facade dispatcher across the crate boundary. Engine
     /// implementations should pass invocation context through unchanged.
@@ -187,6 +206,7 @@ impl InvocationContext {
             extensions: self.extensions.clone(),
             wasi: self.wasi.clone(),
             call_depth: self.call_depth.saturating_add(1),
+            liveness: self.liveness.clone(),
         }
     }
 
@@ -299,6 +319,54 @@ mod tests {
         let _ = clone.get_mut::<CloneProbe>();
 
         assert_eq!(clones.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn cancelling_an_invocation_cancels_the_calls_it_made() {
+        let summary =
+            InvocationContext::with(Marker(1)).with_invocation_id(InvocationId::__from_counter(1));
+        let translation = summary
+            .descend()
+            .with_invocation_id(InvocationId::__from_counter(2));
+        let unrelated =
+            InvocationContext::with(Marker(1)).with_invocation_id(InvocationId::__from_counter(3));
+
+        summary.liveness().cancel();
+
+        assert!(translation.liveness().is_cancelled());
+        assert!(!unrelated.liveness().is_cancelled());
+    }
+
+    #[test]
+    fn descending_keeps_the_token_until_the_nested_invocation_starts() {
+        let summary =
+            InvocationContext::with(Marker(1)).with_invocation_id(InvocationId::__from_counter(1));
+        let descended = summary.descend();
+        let translation = descended.with_invocation_id(InvocationId::__from_counter(2));
+
+        translation.liveness().cancel();
+        assert!(!descended.liveness().is_cancelled());
+        descended.liveness().cancel();
+
+        assert!(summary.liveness().is_cancelled());
+    }
+
+    #[test]
+    fn each_new_invocation_can_be_cancelled_alone() {
+        let handle_context = InvocationContext::with(Marker(1));
+        let first = handle_context.with_invocation_id(InvocationId::__from_counter(1));
+        let second = handle_context.with_invocation_id(InvocationId::__from_counter(2));
+
+        first.liveness().cancel();
+
+        assert!(!second.liveness().is_cancelled());
+        assert!(!handle_context.liveness().is_cancelled());
+        assert!(
+            first
+                .with_extensions(first.extensions().clone())
+                .liveness()
+                .is_cancelled()
+        );
     }
 
     #[test]

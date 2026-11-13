@@ -11,6 +11,7 @@ mod future;
 mod future_value;
 mod interface;
 mod invocation;
+mod liveness;
 mod resource;
 mod signature;
 mod stream;
@@ -30,6 +31,7 @@ pub use future::{BoxFuture, HostBound, MaybeSend};
 pub use future_value::FutureHandle;
 pub use interface::interfaces_compatible;
 pub use invocation::InvocationId;
+pub use liveness::Liveness;
 pub use resource::{
     HeldResources, Resource, ResourceIssuer, ResourceOwnership, ResourceTable,
     validate_resource_for_invocation, validate_resource_lowering,
