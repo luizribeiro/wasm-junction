@@ -10,7 +10,7 @@ use support::{FakeEngine, block_on, component_bytes};
 
 use wasm_junction::{
     App, Call, CallContext, CallError, Caller, Component, InterfaceHandle, Middleware, Next,
-    TypedCall, Vals,
+    Response, TypedCall,
 };
 
 wasm_junction::bindgen!({ path: "tests/fixtures/keywords/wit" });
@@ -71,7 +71,7 @@ impl host::Host for RecursiveHost {
 struct CountHostCalls(Arc<AtomicUsize>);
 
 impl Middleware for CountHostCalls {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.callee() == "plugin" {
             assert_eq!(call.caller(), &Caller::Host);
             self.0.fetch_add(1, Ordering::Relaxed);

@@ -14,7 +14,7 @@ use support::{HttpServer, TcpProbeServer};
 use wasm_junction::wasi::http::{Method, OutgoingRequest, Scheme};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
-    Resource, Val, Vals,
+    Resource, Response, Val, Vals,
 };
 use wasm_junction_conformance::ConsentGate;
 use wasm_junction_wasmtime::__engine::WASI_HTTP_INTERFACES;
@@ -117,7 +117,7 @@ fn empty_request(
 struct RecordSend(Arc<Mutex<Option<(Vals, OutgoingRequest)>>>);
 
 impl Middleware for RecordSend {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:http/client@0.3.0" && call.function() == "send" {
             call.fact_mut::<OutgoingRequest>()
                 .unwrap()
@@ -183,7 +183,7 @@ enum InvalidRequestEdit {
 struct RetryInvalidEdit(InvalidRequestEdit);
 
 impl Middleware for RetryInvalidEdit {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
             return next.run(call).await;
         }
@@ -426,7 +426,7 @@ struct SendPolicy {
 }
 
 impl Middleware for SendPolicy {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if self.deny && call.interface() == "wasi:http/client@0.3.0" && call.function() == "send" {
             return Err(CallError::refused("origin denied"));
         }
@@ -481,7 +481,7 @@ struct CorruptHandle {
 }
 
 impl Middleware for CorruptHandle {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
             return next.run(call).await;
         }
@@ -534,7 +534,7 @@ fn invalid_http_handles_are_refused() {
 struct ReuseTrailerFuture(Mutex<Option<Val>>);
 
 impl Middleware for ReuseTrailerFuture {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:http/types@0.3.0" || call.function() != "[static]request.new" {
             return next.run(call).await;
         }
@@ -763,7 +763,7 @@ fn every_http_type_shape_completes() {
 struct RecordHttp(Arc<Mutex<BTreeSet<(String, String)>>>);
 
 impl Middleware for RecordHttp {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface().starts_with("wasi:http/") {
             self.0
                 .lock()

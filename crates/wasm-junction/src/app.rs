@@ -18,8 +18,8 @@ use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{HostProvider, ProvidedKind, Provider};
 use crate::{
     BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, EventLink,
-    HostBound, InvocationId, LinkTarget, Middleware, Provided, Resource, Signature, Val, Vals,
-    interfaces_compatible,
+    HostBound, InvocationId, LinkTarget, Middleware, Provided, Resource, Response, Signature, Val,
+    Vals, interfaces_compatible,
 };
 
 mod issuers;
@@ -622,7 +622,6 @@ impl App {
                 context,
                 component: component_name,
                 component_boundary: false,
-                received_signature: ReceivedSignature::default(),
             }),
             call,
             invocation,
@@ -708,7 +707,6 @@ impl App {
                         },
                         delivery: delivery.clone(),
                         context: context.clone(),
-                        received_signature: ReceivedSignature::default(),
                     }),
                     None,
                 ),
@@ -750,7 +748,6 @@ impl App {
                             context,
                             component: name,
                             component_boundary: true,
-                            received_signature: ReceivedSignature::default(),
                         }),
                         invocation,
                     )
@@ -798,16 +795,8 @@ impl App {
             )
             .with_engine_facts(facts),
         );
-        self.dispatch(
-            Arc::new(EngineTarget {
-                target,
-                context,
-                received_signature: ReceivedSignature::default(),
-            }),
-            call,
-            None,
-        )
-        .await
+        self.dispatch(Arc::new(EngineTarget { target, context }), call, None)
+            .await
     }
 
     fn validate_engine_import(
@@ -908,7 +897,6 @@ impl App {
         call: Call,
         invocation: Option<InvocationId>,
     ) -> Result<Vals, CallError> {
-        let fallback_signature = call.shared_signature();
         let component = call.shared_callee();
         if let Some(invocation) = invocation {
             self.emit(&Event::InvocationStart {
@@ -925,10 +913,7 @@ impl App {
                 component,
             });
         }
-        let values = result?;
-        let signature = target.received_signature().unwrap_or(fallback_signature);
-        signature.check_result(&values)?;
-        Ok(values)
+        Ok(result?.into_checked_values()?)
     }
 
     fn check_call_depth(&self, context: &InvocationContext) -> Result<(), CallError> {
@@ -1087,19 +1072,6 @@ impl App {
             Ok(components) => components,
             Err(poisoned) => poisoned.into_inner(),
         }
-    }
-}
-
-#[derive(Default)]
-struct ReceivedSignature(Mutex<Option<Arc<Signature>>>);
-
-impl ReceivedSignature {
-    fn record(&self, call: &Call) {
-        *lock_or_recover(&self.0) = Some(call.shared_signature());
-    }
-
-    fn get(&self) -> Option<Arc<Signature>> {
-        lock_or_recover(&self.0).clone()
     }
 }
 
@@ -1286,12 +1258,10 @@ struct HostTarget {
     check: IssuerCheck,
     delivery: Delivery,
     context: InvocationContext,
-    received_signature: ReceivedSignature,
 }
 
 impl CallTarget for HostTarget {
-    fn call(&self, mut call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
-        self.received_signature.record(&call);
+    fn call(&self, mut call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
         let check = self.check.clone();
         let delivery = self.delivery.clone();
         let invocation = self.context.with_extensions(call.extensions().clone());
@@ -1305,14 +1275,14 @@ impl CallTarget for HostTarget {
             );
             delivery.mark();
             let context = CallContext::new(call.caller().clone(), invocation);
-            let mut values = check.host.get().call(&context, call).await?;
-            record_issuer(&mut values, signature.result(), check.host.issuer());
-            Ok(values)
+            let mut response = check.host.get().call(&context, call).await?;
+            record_issuer(
+                response.values_mut(),
+                signature.result(),
+                check.host.issuer(),
+            );
+            Ok(response)
         })
-    }
-
-    fn received_signature(&self) -> Option<Arc<Signature>> {
-        self.received_signature.get()
     }
 }
 
@@ -1322,19 +1292,17 @@ struct ComponentTarget {
     context: InvocationContext,
     component: Arc<str>,
     component_boundary: bool,
-    received_signature: ReceivedSignature,
 }
 
 struct EngineTarget {
     target: Arc<dyn ImportTarget>,
     context: InvocationContext,
-    received_signature: ReceivedSignature,
 }
 
 impl CallTarget for EngineTarget {
-    fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
-        self.received_signature.record(&call);
+    fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
         let context = self.context.with_extensions(call.extensions().clone());
+        let signature = call.shared_signature();
         let (args, facts) = call.into_engine_parts();
         let Some(facts) = facts else {
             return Box::pin(async {
@@ -1343,18 +1311,15 @@ impl CallTarget for EngineTarget {
                 ))
             });
         };
-        self.target
-            .call(EngineTargetCall::new(context, args, facts))
-    }
-
-    fn received_signature(&self) -> Option<Arc<Signature>> {
-        self.received_signature.get()
+        let result = self
+            .target
+            .call(EngineTargetCall::new(context, args, facts));
+        Box::pin(async move { Ok(Response::new(signature, result.await?)) })
     }
 }
 
 impl CallTarget for ComponentTarget {
-    fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
-        self.received_signature.record(&call);
+    fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
         let compiled = self.compiled.clone();
         let imports = self.imports.clone();
         let context = self.context.with_extensions(call.extensions().clone());
@@ -1366,6 +1331,7 @@ impl CallTarget for ComponentTarget {
                     "only plain values can cross between components",
                 ));
             }
+            let signature = call.shared_signature();
             let (interface, function, args) = call.into_target_parts();
             let mut result = compiled
                 .call(imports, context, component, interface, function, args)
@@ -1376,12 +1342,8 @@ impl CallTarget for ComponentTarget {
                 ));
             }
             pin_streams(&mut result, &compiled)?;
-            Ok(result)
+            Ok(Response::new(signature, result))
         })
-    }
-
-    fn received_signature(&self) -> Option<Arc<Signature>> {
-        self.received_signature.get()
     }
 }
 
@@ -2344,12 +2306,12 @@ impl AppBuilder {
     /// Prefer `apply` when the same setup is reused at several application build sites.
     ///
     /// ```
-    /// use wasm_junction::{App, AppBuilder, Call, CallError, Middleware, Next, Vals};
+    /// use wasm_junction::{App, AppBuilder, Call, CallError, Middleware, Next, Response};
     ///
     /// struct Trace;
     ///
     /// impl Middleware for Trace {
-    ///     async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    ///     async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
     ///         println!("{call}");
     ///         next.run(call).await
     ///     }
@@ -2889,8 +2851,7 @@ mod tests {
 
     struct RecordEvents(Arc<Mutex<Vec<Event>>>);
 
-    #[derive(Default)]
-    struct ReturnReroutedValue(ReceivedSignature);
+    struct ReturnReroutedValue;
 
     struct RerouteCall;
 
@@ -2899,7 +2860,7 @@ mod tests {
     struct SignatureProvider;
 
     impl Middleware for RecordEvents {
-        async fn call(&self, call: Call, next: crate::Next) -> Result<Vals, CallError> {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
             next.run(call).await
         }
 
@@ -2909,7 +2870,7 @@ mod tests {
     }
 
     impl Middleware for RerouteCall {
-        async fn call(&self, mut call: Call, next: crate::Next) -> Result<Vals, CallError> {
+        async fn call(&self, mut call: Call, next: crate::Next) -> Result<Response, CallError> {
             call.reroute(Arc::new(Signature::new(
                 "example:routing/target@1.0.0",
                 "rerouted",
@@ -2922,14 +2883,10 @@ mod tests {
     }
 
     impl CallTarget for ReturnReroutedValue {
-        fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
-            self.0.record(&call);
+        fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
             assert_eq!(call.function(), "rerouted");
-            Box::pin(async { Ok(vec![crate::Val::U32(7)]) })
-        }
-
-        fn received_signature(&self) -> Option<Arc<Signature>> {
-            self.0.get()
+            let response = call.respond_with(Some(crate::Val::U32(7)));
+            Box::pin(async { Ok(response?) })
         }
     }
 
@@ -2965,14 +2922,14 @@ mod tests {
             &'a self,
             _cx: &'a CallContext,
             _call: Call,
-        ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        ) -> BoxFuture<'a, Result<Response, CallError>> {
             Box::pin(async { unreachable!() })
         }
     }
 
     #[cfg(feature = "wasi")]
     impl Middleware for RewriteEngineImport {
-        async fn call(&self, mut call: Call, next: crate::Next) -> Result<Vals, CallError> {
+        async fn call(&self, mut call: Call, next: crate::Next) -> Result<Response, CallError> {
             assert_eq!(call.caller(), &Caller::Component(Arc::from("guest")));
             assert_eq!(call.interface(), "system:settings/config@1.0.0");
             assert_eq!(call.function(), "read");
@@ -3206,10 +3163,148 @@ mod tests {
             Vec::new(),
         );
 
-        let values =
-            ready(app.dispatch(Arc::new(ReturnReroutedValue::default()), original, None)).unwrap();
+        let values = ready(app.dispatch(Arc::new(ReturnReroutedValue), original, None)).unwrap();
 
         assert_eq!(values, [crate::Val::U32(7)]);
+    }
+
+    /// Reroutes `original` to `rerouted` and answers `cached` itself.
+    struct RerouteOriginal;
+
+    impl Middleware for RerouteOriginal {
+        async fn call(&self, mut call: Call, next: crate::Next) -> Result<Response, CallError> {
+            match call.function() {
+                "original" => {
+                    call.reroute(routing_signature("rerouted", crate::ValType::U32))?;
+                    next.run(call).await
+                }
+                "cached" => Ok(call.respond_with(Some(crate::Val::from("cached")))?),
+                _ => next.run(call).await,
+            }
+        }
+    }
+
+    /// Answers `rerouted` with a `u32` after yielding once, and anything else with `answer`.
+    struct AnswerByFunction {
+        answer: crate::Val,
+    }
+
+    impl CallTarget for AnswerByFunction {
+        fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            let signature = call.shared_signature();
+            let answer = self.answer.clone();
+            Box::pin(async move {
+                if signature.function() == "rerouted" {
+                    YieldOnce(false).await;
+                    return Ok(Response::new(signature, vec![crate::Val::U32(7)]));
+                }
+                Ok(Response::new(signature, vec![answer]))
+            })
+        }
+    }
+
+    struct YieldOnce(bool);
+
+    impl Future for YieldOnce {
+        type Output = ();
+
+        fn poll(mut self: std::pin::Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                Poll::Ready(())
+            } else {
+                self.0 = true;
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }
+    }
+
+    fn routing_signature(function: &str, result: crate::ValType) -> Arc<Signature> {
+        Arc::new(Signature::new(
+            "example:routing/source@1.0.0",
+            function,
+            false,
+            [],
+            Some(result),
+        ))
+    }
+
+    fn routing_call(function: &str) -> Call {
+        Call::new(
+            Caller::Host,
+            "target",
+            routing_signature(function, crate::ValType::String),
+            Vec::new(),
+        )
+    }
+
+    fn routing_app() -> App {
+        App::builder()
+            .engine(ExplicitEngine)
+            .middleware(RerouteOriginal)
+            .build()
+            .unwrap()
+    }
+
+    fn run_to_end<F: Future>(future: F) -> F::Output {
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let Poll::Ready(output) = future
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            {
+                return output;
+            }
+        }
+    }
+
+    #[test]
+    fn a_mistyped_target_result_is_refused_at_the_boundary() {
+        let target = Arc::new(AnswerByFunction {
+            answer: crate::Val::U32(3),
+        });
+
+        let error = ready(routing_app().dispatch(target, routing_call("plain"), None)).unwrap_err();
+
+        assert_eq!(error.kind(), crate::CallErrorKind::Trap);
+        assert!(
+            error.to_string().contains("expected string, found u32"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_short_circuit_after_a_rerouted_call_is_checked_against_its_own_function() {
+        let app = routing_app();
+        let target: Arc<dyn CallTarget> = Arc::new(AnswerByFunction {
+            answer: crate::Val::from("plain"),
+        });
+
+        let rerouted = run_to_end(app.dispatch(target.clone(), routing_call("original"), None));
+        let cached = run_to_end(app.dispatch(target, routing_call("cached"), None));
+
+        assert_eq!(rerouted.unwrap(), [crate::Val::U32(7)]);
+        assert_eq!(cached.unwrap(), [crate::Val::from("cached")]);
+    }
+
+    #[test]
+    fn interleaved_calls_are_each_checked_against_their_own_function() {
+        let app = routing_app();
+        let target: Arc<dyn CallTarget> = Arc::new(AnswerByFunction {
+            answer: crate::Val::from("plain"),
+        });
+        let mut context = Context::from_waker(Waker::noop());
+        let mut rerouted =
+            std::pin::pin!(app.dispatch(target.clone(), routing_call("original"), None));
+
+        assert!(rerouted.as_mut().poll(&mut context).is_pending());
+        let plain = ready(app.dispatch(target, routing_call("plain"), None));
+        let Poll::Ready(rerouted) = rerouted.as_mut().poll(&mut context) else {
+            panic!("the rerouted call is still suspended");
+        };
+
+        assert_eq!(plain.unwrap(), [crate::Val::from("plain")]);
+        assert_eq!(rerouted.unwrap(), [crate::Val::U32(7)]);
     }
 
     fn resource_signature(
@@ -3507,7 +3602,6 @@ mod tests {
             context: InvocationContext::default(),
             component: Arc::from("destination"),
             component_boundary: true,
-            received_signature: ReceivedSignature::default(),
         };
         let call = Call::new(
             Caller::Component(Arc::from("source")),

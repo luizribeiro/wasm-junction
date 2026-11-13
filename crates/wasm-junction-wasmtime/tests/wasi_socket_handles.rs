@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Resource, Val, Vals};
+use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Resource, Response, Val};
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -24,7 +24,7 @@ struct RewriteHandle {
 }
 
 impl Middleware for RewriteHandle {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() != self.target {
             return next.run(call).await;
         }

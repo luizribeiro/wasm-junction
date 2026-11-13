@@ -7,7 +7,7 @@ use std::time::Duration;
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, InputStream,
-    OutputStream, Resource, StreamHandle, Val, Vals,
+    OutputStream, Resource, Response, StreamHandle, Val,
 };
 use wasm_junction_conformance::{
     PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ResourceHost, RetainHost, STREAM_PROBE, StreamHost,
@@ -33,23 +33,23 @@ impl Provider for InvalidResourceStreamHost {
         &'a self,
         _cx: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             match call.function() {
                 "[constructor]session" => {
-                    let call = self.0.constructor_calls.fetch_add(1, Ordering::Relaxed);
-                    let id = match call {
+                    let constructed = self.0.constructor_calls.fetch_add(1, Ordering::Relaxed);
+                    let id = match constructed {
                         0 | 1 => 0,
                         _ => 1,
                     };
-                    if call != 1 {
+                    if constructed != 1 {
                         self.0.active.fetch_add(1, Ordering::Relaxed);
                     }
-                    Ok(vec![Val::Resource(Resource::__owned(
+                    Ok(call.respond_with(Some(Val::Resource(Resource::__owned(
                         RESOURCE_HOST,
                         "session",
                         id,
-                    ))])
+                    ))))?)
                 }
                 "sessions" => {
                     self.0.active.fetch_add(1, Ordering::Relaxed);
@@ -62,9 +62,11 @@ impl Provider for InvalidResourceStreamHost {
                             7,
                         )),
                     ];
-                    Ok(vec![OutputStream::from_items(items).into()])
+                    Ok(call.respond_with(Some(OutputStream::from_items(items).into()))?)
                 }
-                "[method]session.profile" => Ok(vec![Val::from("profile:recovered")]),
+                "[method]session.profile" => {
+                    Ok(call.respond_with(Some(Val::from("profile:recovered")))?)
+                }
                 "accept-sessions" => {
                     let Val::Stream(stream) = call.args().get("values")?.clone() else {
                         return Err(CallError::trap("accept-sessions expects a stream"));
@@ -80,7 +82,7 @@ impl Provider for InvalidResourceStreamHost {
                             Err(error) => error.to_string(),
                         }
                     }));
-                    Ok(vec![Val::from("reading")])
+                    Ok(call.respond_with(Some(Val::from("reading")))?)
                 }
                 _ => Err(CallError::trap("unexpected resource call")),
             }

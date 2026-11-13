@@ -12,7 +12,7 @@ use wasm_junction::__engine::{ImportDispatcher, InvocationContext, import_dispat
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, InputStream, Loaded,
-    Middleware, Next, OutputStream, Provided, Resource, TypedCall, Val, Vals,
+    Middleware, Next, OutputStream, Provided, Resource, Response, TypedCall, Val, Vals,
 };
 
 wasm_junction::bindgen!({ path: "tests/fixtures/resources/wit" });
@@ -92,18 +92,18 @@ struct ResourceHost {
 struct ObserveResourceItems(Arc<ResourceHost>);
 
 impl Middleware for ObserveResourceItems {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
-        let mut values = next.run(call).await?;
-        if let Some(Val::Stream(stream)) = values.first_mut() {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        let mut response = next.run(call).await?;
+        if let Some(Val::Stream(stream)) = response.get()?.cloned() {
             let host = self.0.clone();
-            *stream = stream.take().map_items(move |item| {
+            response.set(Val::Stream(stream.map_items(move |item| {
                 if matches!(item, Val::Resource(_)) {
                     host.stream_items.fetch_add(1, Ordering::Relaxed);
                 }
                 item
-            });
+            })))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
@@ -576,14 +576,12 @@ impl Provider for HandWrittenSessions {
         &'a self,
         _cx: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             match call.function() {
-                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
-                    resources::INTERFACE,
-                    "session",
-                    7,
-                ))]),
+                "[constructor]session" => Ok(call.respond_with(Some(Val::Resource(
+                    Resource::__owned(resources::INTERFACE, "session", 7),
+                )))?),
                 "consume-stream" => {
                     let Val::Stream(mut stream) = call.args().get("values")?.clone() else {
                         return Err(CallError::trap("values is not a stream"));
@@ -591,12 +589,12 @@ impl Provider for HandWrittenSessions {
                     let sessions = InputStream::<Resource>::from_handle(stream.take())?
                         .read_all()
                         .await?;
-                    Ok(vec![Val::List(
+                    Ok(call.respond_with(Some(Val::List(
                         sessions
                             .iter()
                             .map(|session| Val::from(format!("session#{}", session.id())))
                             .collect(),
-                    )])
+                    )))?)
                 }
                 function => Err(CallError::refused(format!("unexpected `{function}`"))),
             }
@@ -636,6 +634,81 @@ fn a_hand_written_provider_reads_only_its_own_streamed_handles() {
         "{error}"
     );
     assert_eq!(*host.dropped.lock().unwrap(), ["Grace"]);
+}
+
+/// Rewrites each new session through a typed view or by value, or swaps in another handle.
+enum RewriteSession {
+    View,
+    Value,
+    Swap(Arc<Mutex<Option<Resource>>>),
+}
+
+impl Middleware for RewriteSession {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        let constructs = call.function() == "[constructor]session";
+        let mut response = next.run(call).await?;
+        if !constructs {
+            return Ok(response);
+        }
+        match self {
+            Self::View => {
+                if let Some(session) = response.view::<resources::call::ConstructorSession>()? {
+                    response.set_view::<resources::call::ConstructorSession>(session)?;
+                }
+            }
+            Self::Value => {
+                if let Some(session) = response.get()?.cloned() {
+                    response.set(session)?;
+                }
+            }
+            Self::Swap(foreign) => {
+                if let Some(session) = foreign.lock().unwrap().clone() {
+                    response.set(Val::Resource(session))?;
+                }
+            }
+        }
+        Ok(response)
+    }
+}
+
+fn rewriting_app(rewrite: RewriteSession) -> App {
+    App::builder()
+        .engine(support::FakeEngine)
+        .middleware(rewrite)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn a_rewritten_session_keeps_its_issuer() {
+    for rewrite in [RewriteSession::View, RewriteSession::Value] {
+        let host = Arc::new(ResourceHost::default());
+        let plugin = load_plugin(&rewriting_app(rewrite), "plugin", resources::provider(host));
+        let session = open_session(&plugin, "Ada");
+
+        let profile = call_plugin(&plugin, "profile", vec![Val::Resource(session.borrow())]);
+
+        assert_eq!(profile.unwrap(), [Val::from("profile:Ada")]);
+    }
+}
+
+#[test]
+fn a_session_swapped_in_from_another_provider_is_refused() {
+    let foreign = Arc::new(Mutex::new(None));
+    let app = rewriting_app(RewriteSession::Swap(foreign.clone()));
+    let host = Arc::new(ResourceHost::default());
+    let plugin = load_plugin(&app, "plugin", resources::provider(host.clone()));
+    let other = load_plugin(&app, "other", resources::provider(host));
+    *foreign.lock().unwrap() = Some(open_session(&other, "Grace"));
+
+    let swapped = open_session(&plugin, "Ada");
+    let error = call_plugin(&plugin, "profile", vec![Val::Resource(swapped.borrow())]).unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(
+        error.to_string().contains("not issued by the provider"),
+        "{error}"
+    );
 }
 
 struct RelinkedPlugin {

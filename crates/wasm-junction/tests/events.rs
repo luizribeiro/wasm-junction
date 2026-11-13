@@ -13,7 +13,7 @@ use wasm_junction::__engine::{
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, Call, CallContext, CallError, Component, Event, EventLink, LinkTarget, Middleware, Next,
-    Val, Vals,
+    Response, Val,
 };
 
 const NOTES: &str = "example:notes/notes@1.0.0";
@@ -104,14 +104,14 @@ impl Provider for NoopProvider {
     fn call<'a>(
         &'a self,
         _cx: &'a CallContext,
-        _call: Call,
-    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Ok(vec![Val::from("unused")]) })
+        call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move { Ok(call.respond_with(Some(Val::from("unused")))?) })
     }
 }
 
 impl Middleware for EventLog {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 

@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use wasm_junction::__private::{Provider, provided, provided_with_signatures};
 use wasm_junction::{
-    BoxFuture, Call, CallContext, CallError, Provided, Signature, Val, ValType, Vals,
+    BoxFuture, Call, CallContext, CallError, Provided, Response, Signature, Val, ValType,
 };
 
 use crate::relink_bindings::{gate, sessions, store};
@@ -184,11 +184,13 @@ impl Provider for RecordingStore {
         &'a self,
         _context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         let names: Vec<&str> = call.args().iter().map(|(name, _)| name).collect();
         self.lock().push(names.join(","));
         let value = match call.args().iter().next() {
-            Some((_, Val::String(value))) => Ok(vec![Val::from(format!("signed:{value}"))]),
+            Some((_, Val::String(value))) => call
+                .respond_with(Some(Val::from(format!("signed:{value}"))))
+                .map_err(CallError::from),
             _ => Err(CallError::trap("signing call had no value")),
         };
         Box::pin(std::future::ready(value))
@@ -202,7 +204,7 @@ impl Provider for UncalledProvider {
         &'a self,
         _context: &'a CallContext,
         _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async { unreachable!() })
     }
 }

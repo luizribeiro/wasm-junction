@@ -27,7 +27,7 @@ use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatu
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
     InputStream, InterfaceHandle, LifecycleError, Loaded, Middleware, Next, OutputStream, Resource,
-    Signature, TrapCode, Val, ValType, Vals,
+    Response, Signature, TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, LifecycleStressShape,
@@ -122,7 +122,7 @@ impl Provider for UncalledProvider {
         &'a self,
         _cx: &'a CallContext,
         _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async { unreachable!() })
     }
 }
@@ -500,7 +500,7 @@ async fn bidirectional_streams_match_the_engine_neutral_trace() {
 struct FilterValueItems;
 
 impl Middleware for FilterValueItems {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "echo-strings" {
             let Val::Stream(mut stream) = call.args().get("values")?.clone() else {
                 return Err(CallError::trap("values had the wrong shape"));
@@ -665,18 +665,22 @@ impl Provider for InvalidResourceStreamHost {
         &'a self,
         _cx: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             match call.function() {
                 "[constructor]session" => {
-                    let call = self.0.constructor_calls.fetch_add(1, Ordering::Relaxed);
-                    let id = u32::from(call >= 2);
-                    if call != 1 {
+                    let constructed = self.0.constructor_calls.fetch_add(1, Ordering::Relaxed);
+                    let id = u32::from(constructed >= 2);
+                    if constructed != 1 {
                         self.0.active.fetch_add(1, Ordering::Relaxed);
                     }
-                    Ok(vec![Resource::__owned(RESOURCE_HOST, "session", id).into()])
+                    Ok(call.respond_with(Some(
+                        Resource::__owned(RESOURCE_HOST, "session", id).into(),
+                    ))?)
                 }
-                "[method]session.profile" => Ok(vec![Val::from("profile:recovered")]),
+                "[method]session.profile" => {
+                    Ok(call.respond_with(Some(Val::from("profile:recovered")))?)
+                }
                 "accept-sessions" => {
                     let Val::Stream(stream) = call.args().get("values")?.clone() else {
                         return Err(CallError::trap("accept-sessions expects a stream"));
@@ -686,7 +690,7 @@ impl Provider for InvalidResourceStreamHost {
                         .await
                         .map_or_else(|error| error.to_string(), |_| "stream completed".to_owned());
                     *self.0.read.lock().unwrap() = Some(result);
-                    Ok(vec![Val::from("reading")])
+                    Ok(call.respond_with(Some(Val::from("reading")))?)
                 }
                 _ => Err(CallError::trap("unexpected resource call")),
             }
@@ -1357,14 +1361,12 @@ impl Provider for WrongResourceResult {
         &'a self,
         _context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             match call.function() {
-                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
-                    wasm_junction_conformance::RESOURCE_HOST,
-                    "file",
-                    0,
-                ))]),
+                "[constructor]session" => Ok(call.respond_with(Some(Val::Resource(
+                    Resource::__owned(wasm_junction_conformance::RESOURCE_HOST, "file", 0),
+                )))?),
                 function => Err(CallError::unavailable(format!(
                     "wrong resource host has no `{function}` function"
                 ))),
@@ -1469,7 +1471,7 @@ async fn malformed_component_has_a_typed_compilation_error() {
 struct AwaitTimer(Rc<Cell<bool>>);
 
 impl Middleware for AwaitTimer {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "normalize" {
             JsFuture::from(delay(10))
                 .await
@@ -1483,7 +1485,7 @@ impl Middleware for AwaitTimer {
 struct AwaitRoutedCall(Rc<Cell<bool>>);
 
 impl Middleware for AwaitRoutedCall {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.callee() == "translator" {
             JsFuture::from(delay(10))
                 .await
@@ -1497,7 +1499,7 @@ impl Middleware for AwaitRoutedCall {
 struct RecordCalls(Rc<RefCell<Vec<String>>>);
 
 impl Middleware for RecordCalls {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         self.0.borrow_mut().push(call.interface().to_owned());
         next.run(call).await
     }
@@ -1522,14 +1524,14 @@ impl Provider for CycleBack {
         &'a self,
         context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             let handle = self
                 .0
                 .borrow()
                 .clone()
                 .ok_or_else(|| CallError::unavailable("cycle target is not loaded"))?;
-            handle
+            let result = handle
                 .0
                 .within(context)
                 .call(
@@ -1541,7 +1543,8 @@ impl Provider for CycleBack {
                         .cloned()
                         .collect(),
                 )
-                .await
+                .await?;
+            Ok(call.respond_with(result.into_iter().next())?)
         })
     }
 }
@@ -1549,7 +1552,7 @@ impl Provider for CycleBack {
 struct RefuseDecoration(Rc<Cell<usize>>);
 
 impl Middleware for RefuseDecoration {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == DECORATION {
             self.0.set(self.0.get() + 1);
             Err(CallError::refused("decoration refused"))
@@ -1707,13 +1710,13 @@ impl Provider for DelayedDecoration {
         &'a self,
         _context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             let text = call.args().get_as::<String>("text")?;
             JsFuture::from(delay(10))
                 .await
                 .map_err(|error| CallError::trap(format!("timer failed: {error:?}")))?;
-            Ok(vec![Val::from(format!("host: {text}"))])
+            Ok(call.respond_with(Some(Val::from(format!("host: {text}"))))?)
         })
     }
 }

@@ -13,7 +13,8 @@ use crate::{Signature, TypeError, TypedCall, Val, Vals};
 /// chain, build a response with [`Call::respond`](crate::Call::respond).
 ///
 /// Whatever middleware does, the result that leaves the chain is checked once more against the
-/// signature the target received, so a response can never return a value of the wrong type.
+/// signature of the function the response answers, so a response can never return a value of the
+/// wrong type.
 #[derive(Clone, Debug)]
 pub struct Response {
     signature: Arc<Signature>,
@@ -36,6 +37,15 @@ impl Response {
     ) -> Result<Self, TypeError> {
         check_view_function::<F>(&signature)?;
         Self::checked(signature, F::output(output))
+    }
+
+    pub(crate) fn values_mut(&mut self) -> &mut [Val] {
+        &mut self.values
+    }
+
+    pub(crate) fn into_checked_values(self) -> Result<Vals, TypeError> {
+        self.signature.check_result(&self.values)?;
+        Ok(self.values)
     }
 
     /// Returns the signature of the function this response answers.

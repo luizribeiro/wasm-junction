@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use wasm_junction::{Call, CallError, Middleware, Next, Vals};
+use wasm_junction::{Call, CallError, Middleware, Next, Response};
 
 use super::{Console, Settings, repl};
 use crate::test_support::SharedOutput;
@@ -13,7 +13,7 @@ struct Reached {
 }
 
 impl Middleware for Reached {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "example:assistant/notes-tools@0.1.0" {
             self.notes_tools.store(true, Ordering::Relaxed);
         }

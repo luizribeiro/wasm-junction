@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use wasm_junction::wasi::sockets::{Address, Addresses};
-use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals};
+use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Response, Val, Vals};
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -34,7 +34,7 @@ struct SocketPolicy {
 }
 
 impl Middleware for SocketPolicy {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let relevant = call.interface() == "wasi:sockets/tcp@0.2.12"
             && call.function() == "[method]tcp-socket.start-connect"
             || call.interface() == "wasi:sockets/ip-name-lookup@0.2.12"

@@ -5,7 +5,7 @@ use crate::__engine::WasiSettings;
 use wasm_junction_core::ResourceIssuer;
 
 use crate::{
-    BoxFuture, Call, CallContext, CallError, HostBound, LinkTarget, Resource, Signature, Vals,
+    BoxFuture, Call, CallContext, CallError, HostBound, LinkTarget, Resource, Response, Signature,
 };
 
 /// An object-safe implementation of one host or component interface.
@@ -18,7 +18,7 @@ pub trait Provider: HostBound {
         &'a self,
         cx: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>>;
+    ) -> BoxFuture<'a, Result<Response, CallError>>;
 
     /// Drops one owned resource after its guest handle is released.
     ///

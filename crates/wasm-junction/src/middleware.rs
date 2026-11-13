@@ -3,8 +3,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use crate::{
-    BoxFuture, Call, CallError, ChannelDirection, HostBound, InvocationId, MaybeSend, Signature,
-    Vals,
+    BoxFuture, Call, CallError, ChannelDirection, HostBound, InvocationId, MaybeSend, Response,
 };
 
 /// A component import and the kind of link that serves it.
@@ -143,7 +142,7 @@ pub trait Middleware: HostBound {
         &self,
         call: Call,
         next: Next,
-    ) -> impl Future<Output = Result<Vals, CallError>> + MaybeSend;
+    ) -> impl Future<Output = Result<Response, CallError>> + MaybeSend;
 
     /// Observes an invocation or component lifecycle event.
     ///
@@ -157,12 +156,12 @@ pub trait Middleware: HostBound {
 }
 
 pub(crate) trait ErasedMiddleware: HostBound {
-    fn call(&self, call: Call, next: Next) -> BoxFuture<'_, Result<Vals, CallError>>;
+    fn call(&self, call: Call, next: Next) -> BoxFuture<'_, Result<Response, CallError>>;
     fn event(&self, event: &Event);
 }
 
 impl<T: Middleware> ErasedMiddleware for T {
-    fn call(&self, call: Call, next: Next) -> BoxFuture<'_, Result<Vals, CallError>> {
+    fn call(&self, call: Call, next: Next) -> BoxFuture<'_, Result<Response, CallError>> {
         Box::pin(Middleware::call(self, call, next))
     }
 
@@ -172,11 +171,7 @@ impl<T: Middleware> ErasedMiddleware for T {
 }
 
 pub(crate) trait CallTarget: HostBound {
-    fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>>;
-
-    fn received_signature(&self) -> Option<Arc<Signature>> {
-        None
-    }
+    fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>>;
 }
 
 /// The remainder of a middleware chain.
@@ -216,7 +211,7 @@ impl Next {
 
     /// Continues the chain with `call`.
     #[must_use]
-    pub fn run(self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+    pub fn run(self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
         if let Some(middleware) = self.middleware.get(self.index).cloned() {
             let next = Self {
                 index: self.index + 1,
@@ -235,9 +230,8 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::{CallErrorKind, Caller, TypeError, TypedCall, Val};
-
-    const NOTES: &str = "example:journal/notes@0.1.0";
+    use crate::test_views::{NOTES, Read};
+    use crate::{CallErrorKind, Caller};
 
     #[test]
     fn next_debug_reports_chain_position() {
@@ -250,46 +244,15 @@ mod tests {
     struct UnreachableTarget;
 
     impl CallTarget for UnreachableTarget {
-        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
             unreachable!()
-        }
-    }
-
-    #[derive(Clone)]
-    struct Read(String);
-
-    impl TypedCall for Read {
-        type Output = ();
-        const INTERFACE: &'static str = NOTES;
-        const FUNCTION: &'static str = "read";
-
-        fn from_vals(values: &[Val]) -> Result<Self, TypeError> {
-            let [Val::String(name)] = values else {
-                return Err(TypeError::new("expected one string"));
-            };
-            Ok(Self(name.clone()))
-        }
-
-        fn into_vals(self) -> Vals {
-            vec![self.0.into()]
-        }
-
-        fn output((): ()) -> Vals {
-            Vec::new()
-        }
-
-        fn decode_output(values: &[Val]) -> Result<(), TypeError> {
-            values
-                .is_empty()
-                .then_some(())
-                .ok_or_else(|| TypeError::new("expected no values"))
         }
     }
 
     struct Record(&'static str, Arc<Mutex<Vec<&'static str>>>);
 
     impl Middleware for Record {
-        async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
             self.1.lock().unwrap().push(self.0);
             let result = next.run(call).await;
             self.1.lock().unwrap().push(self.0);
@@ -300,9 +263,10 @@ mod tests {
     struct Target(Arc<Mutex<Vec<&'static str>>>);
 
     impl CallTarget for Target {
-        fn call(&self, call: Call) -> BoxFuture<'static, Result<Vals, CallError>> {
+        fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
             self.0.lock().unwrap().push("target");
-            Box::pin(async move { Ok(call.into_engine_parts().0) })
+            let signature = call.shared_signature();
+            Box::pin(async move { Ok(Response::new(signature, call.into_engine_parts().0)) })
         }
     }
 
@@ -321,9 +285,16 @@ mod tests {
         )
     }
 
-    fn run(middleware: Vec<Arc<dyn ErasedMiddleware>>, call: Call) -> Result<Vals, CallError> {
-        let trace = Arc::new(Mutex::new(Vec::new()));
-        block_on(Next::new(middleware.into(), Arc::new(Target(trace))).run(call))
+    fn run(middleware: Vec<Arc<dyn ErasedMiddleware>>, call: Call) -> Result<Response, CallError> {
+        run_traced(middleware, call, &Arc::new(Mutex::new(Vec::new())))
+    }
+
+    fn run_traced(
+        middleware: Vec<Arc<dyn ErasedMiddleware>>,
+        call: Call,
+        trace: &Arc<Mutex<Vec<&'static str>>>,
+    ) -> Result<Response, CallError> {
+        block_on(Next::new(middleware.into(), Arc::new(Target(trace.clone()))).run(call))
     }
 
     fn block_on<F: Future>(future: F) -> F::Output {
@@ -357,7 +328,7 @@ mod tests {
     fn middleware_can_short_circuit_rewrite_and_retry() {
         struct Behavior;
         impl Middleware for Behavior {
-            async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+            async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
                 let Some(read) = call.view::<Read>()? else {
                     return Err(CallError::trap("unexpected call"));
                 };
@@ -367,14 +338,16 @@ mod tests {
                 call.set_view(Read(String::from("weekly")))?;
                 let first = next.clone().run(call.clone()).await?;
                 let second = next.run(call).await?;
-                assert_eq!(first, second);
+                assert_eq!(first.get(), second.get());
                 Ok(second)
             }
         }
 
         assert_eq!(
-            run(vec![Arc::new(Behavior)], call("daily")).unwrap(),
-            [Val::from("weekly")]
+            run(vec![Arc::new(Behavior)], call("daily"))
+                .unwrap()
+                .get_as::<String>(),
+            Ok("weekly".to_owned())
         );
         let refusal = run(vec![Arc::new(Behavior)], call("secret")).unwrap_err();
         assert_eq!(refusal.kind(), CallErrorKind::Refused);
@@ -385,15 +358,79 @@ mod tests {
     fn middleware_can_use_values_without_a_typed_view() {
         struct Raw;
         impl Middleware for Raw {
-            async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+            async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
                 call.args_mut().set("name", "raw")?;
                 next.run(call).await
             }
         }
 
         assert_eq!(
-            run(vec![Arc::new(Raw)], call("daily")).unwrap(),
-            [Val::from("raw")]
+            run(vec![Arc::new(Raw)], call("daily"))
+                .unwrap()
+                .get_as::<String>(),
+            Ok("raw".to_owned())
         );
+    }
+
+    struct Summarize;
+
+    impl Middleware for Summarize {
+        async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+            let mut response = next.run(call).await?;
+            if let Some(note) = response.view::<Read>()? {
+                response.set_view::<Read>(format!("summary of {note}"))?;
+            }
+            Ok(response)
+        }
+    }
+
+    struct SeeResult(Arc<Mutex<Vec<String>>>);
+
+    impl Middleware for SeeResult {
+        async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+            let response = next.run(call).await?;
+            self.0.lock().unwrap().push(response.get_as::<String>()?);
+            Ok(response)
+        }
+    }
+
+    #[test]
+    fn a_rewritten_result_reaches_outer_middleware_and_the_caller() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+
+        let response = run(
+            vec![Arc::new(SeeResult(seen.clone())), Arc::new(Summarize)],
+            call("daily"),
+        )
+        .unwrap();
+
+        assert_eq!(*seen.lock().unwrap(), ["summary of daily"]);
+        assert_eq!(
+            response.view::<Read>(),
+            Ok(Some("summary of daily".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_short_circuit_never_reaches_the_target() {
+        struct Cached;
+        impl Middleware for Cached {
+            fn call(
+                &self,
+                call: Call,
+                _next: Next,
+            ) -> impl Future<Output = Result<Response, CallError>> + MaybeSend {
+                std::future::ready(
+                    call.respond::<Read>("cached note".to_owned())
+                        .map_err(CallError::from),
+                )
+            }
+        }
+        let trace = Arc::new(Mutex::new(Vec::new()));
+
+        let response = run_traced(vec![Arc::new(Cached)], call("daily"), &trace).unwrap();
+
+        assert_eq!(response.view::<Read>(), Ok(Some("cached note".to_owned())));
+        assert!(trace.lock().unwrap().is_empty());
     }
 }

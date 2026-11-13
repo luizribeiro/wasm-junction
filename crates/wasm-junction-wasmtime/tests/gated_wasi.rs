@@ -16,7 +16,7 @@ use test_directory::TestDirectory;
 use wasm_junction::wasi::{self, Access};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, Event, InvocationId, Loaded, Middleware, Next,
-    Resource, Val, Vals,
+    Resource, Response, Val, Vals,
 };
 use wasm_junction_conformance::ConsentGate;
 use wasm_junction_wasmtime::__engine::WASI_INTERFACES;
@@ -27,7 +27,7 @@ const EXPORT: &str = "test:wasi/environment@0.1.0";
 struct RecordGates(Arc<Mutex<BTreeSet<(String, String)>>>);
 
 impl Middleware for RecordGates {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         tokio::task::yield_now().await;
         if call.interface().starts_with("wasi:") {
             validate_io_call(&call);
@@ -40,7 +40,7 @@ impl Middleware for RecordGates {
             call.function(),
             "[drop]terminal-input" | "[drop]terminal-output"
         ) {
-            return Ok(Vec::new());
+            return Ok(call.respond_with(None)?);
         }
         if call.function() == "[method]output-stream.write"
             && call.args().get("contents")? == &Val::Bytes(vec![0xfa])
@@ -49,7 +49,7 @@ impl Middleware for RecordGates {
         }
         let invocation = call.invocation_id();
         let function = call.function().to_owned();
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         let terminal = match function.as_str() {
             "get-terminal-stdin" => Some(("wasi:cli/terminal-input@0.2.12", "terminal-input", 10)),
             "get-terminal-stdout" | "get-terminal-stderr" => {
@@ -58,11 +58,11 @@ impl Middleware for RecordGates {
             _ => None,
         };
         if let Some((interface, name, id)) = terminal {
-            values = vec![Val::Option(Some(Box::new(Val::Resource(
+            response.set(Val::Option(Some(Box::new(Val::Resource(
                 Resource::__owned_for_invocation(interface, name, id, invocation),
-            ))))];
+            )))))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
@@ -130,21 +130,21 @@ fn validate_io_call(call: &Call) {
 struct RewriteRandom;
 
 impl Middleware for RewriteRandom {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let rewrites = call.interface() == "wasi:random/random@0.2.12"
             && call.function() == "get-random-bytes";
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         if rewrites {
-            values = vec![Val::Bytes(vec![3, 1, 4, 1])];
+            response.set(Val::Bytes(vec![3, 1, 4, 1]))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
 struct RefuseRandom;
 
 impl Middleware for RefuseRandom {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "get-random-bytes" {
             Err(CallError::refused("random denied by policy"))
         } else {
@@ -156,7 +156,7 @@ impl Middleware for RefuseRandom {
 struct RefuseExit(Arc<Mutex<Option<(String, Vals)>>>);
 
 impl Middleware for RefuseExit {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:cli/exit@0.2.12" {
             *self.0.lock().unwrap() = Some((
                 call.function().to_owned(),
@@ -181,7 +181,7 @@ enum RewriteTerminalInput {
 }
 
 impl Middleware for RewriteTerminalInput {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[drop]terminal-input" {
             let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
             else {
@@ -194,7 +194,7 @@ impl Middleware for RewriteTerminalInput {
                         Some(foreign.clone())
                     } else {
                         *saved = Some(current.clone());
-                        return Ok(Vec::new());
+                        return Ok(call.respond_with(None)?);
                     }
                 }
                 Self::Mistyped => Some(Resource::__owned_for_invocation(
@@ -215,25 +215,25 @@ impl Middleware for RewriteTerminalInput {
         }
         let invocation = call.invocation_id();
         let terminal_stdin = call.function() == "get-terminal-stdin";
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         if terminal_stdin {
-            values = vec![Val::Option(Some(Box::new(Val::Resource(
+            response.set(Val::Option(Some(Box::new(Val::Resource(
                 Resource::__owned_for_invocation(
                     "wasi:cli/terminal-input@0.2.12",
                     "terminal-input",
                     23,
                     invocation,
                 ),
-            ))))];
+            )))))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
 struct RefuseOutputDrop(Arc<Mutex<Vec<&'static str>>>);
 
 impl Middleware for RefuseOutputDrop {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[drop]output-stream" {
             Err(CallError::refused("keep output open"))
         } else {
@@ -259,7 +259,7 @@ impl Middleware for RefuseOutputDrop {
 struct RefuseWrite;
 
 impl Middleware for RefuseWrite {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]output-stream.write" {
             Err(CallError::refused("write denied by policy"))
         } else {
@@ -271,7 +271,7 @@ impl Middleware for RefuseWrite {
 struct RewriteOversizedWrite;
 
 impl Middleware for RewriteOversizedWrite {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]output-stream.blocking-write-and-flush"
             && matches!(call.args().get("contents")?, Val::Bytes(bytes) if bytes.len() == 4097)
         {
@@ -285,7 +285,7 @@ impl Middleware for RewriteOversizedWrite {
 struct RecordWriteBytes(Arc<Mutex<Vec<Vec<u8>>>>);
 
 impl Middleware for RecordWriteBytes {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]output-stream.blocking-write-and-flush" {
             let Val::Bytes(bytes) = call.args().get("contents")? else {
                 panic!("blocking write did not receive bytes");
@@ -303,7 +303,7 @@ enum RewriteOutputStream {
 }
 
 impl Middleware for RewriteOutputStream {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]output-stream.write" {
             let invocation = call.invocation_id();
             let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
@@ -343,7 +343,7 @@ impl Middleware for RewriteOutputStream {
 struct UnscopeInputStream;
 
 impl Middleware for UnscopeInputStream {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]input-stream.read" {
             let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
             else {
@@ -363,7 +363,7 @@ enum RewriteError {
 }
 
 impl Middleware for RewriteError {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]output-stream.write" {
             return Err(CallError::refused("create an error resource"));
         }
@@ -392,17 +392,17 @@ impl Middleware for RewriteError {
 struct RecordResourceScope(Arc<Mutex<Option<(InvocationId, InvocationId)>>>);
 
 impl Middleware for RecordResourceScope {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let invocation = call.invocation_id();
         let records_subscription = call.function() == "subscribe-duration";
-        let values = next.run(call).await?;
+        let response = next.run(call).await?;
         if records_subscription {
-            let Val::Resource(resource) = &values[0] else {
+            let Some(Val::Resource(resource)) = response.get()? else {
                 panic!("subscription did not return a resource");
             };
             *self.0.lock().unwrap() = Some((invocation, resource.invocation_id().unwrap()));
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
@@ -413,7 +413,7 @@ enum RewritePollable {
 }
 
 impl Middleware for RewritePollable {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]pollable.ready" {
             let invocation = call.invocation_id();
             let Some(Val::Resource(current)) = call.args().iter().map(|(_, value)| value).next()
@@ -480,7 +480,7 @@ struct DropObservation {
 struct RecordPollableDrop(Arc<Mutex<Vec<DropObservation>>>);
 
 impl Middleware for RecordPollableDrop {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[drop]pollable" {
             self.0.lock().unwrap().push(DropObservation {
                 invocation: call.invocation_id(),
@@ -522,7 +522,7 @@ struct RecordChannels {
 }
 
 impl Middleware for RecordChannels {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:io/streams@0.2.12" {
             self.calls.lock().unwrap().push(call.invocation_id());
         }

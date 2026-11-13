@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use wasm_junction::{
-    Call, CallError, ChannelDirection, Event, Middleware, Next, ResourceOwnership, Val, Vals,
+    Call, CallError, ChannelDirection, Event, Middleware, Next, ResourceOwnership, Response, Val,
 };
 
 use crate::{SessionId, TranslatorHop};
@@ -48,7 +48,7 @@ impl Trace {
 }
 
 impl Middleware for Trace {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if matches!(call.caller(), wasm_junction::Caller::Component(name) if name.as_ref() == "writer")
             && call.callee() == "translator"
         {
@@ -58,7 +58,10 @@ impl Middleware for Trace {
         self.record(format!("call {label}({})", call_vals(&call)));
         let result = next.run(call).await;
         match &result {
-            Ok(values) => self.record(format!("return {label}({})", vals(values))),
+            Ok(response) => self.record(format!(
+                "return {label}({})",
+                response.get().ok().flatten().map_or_else(String::new, val)
+            )),
             Err(error) => self.record(format!("trap {label}({error})")),
         }
         result

@@ -1,7 +1,7 @@
 use std::future::Future;
 
 use tokio::sync::{mpsc, oneshot};
-use wasm_junction::{Call, CallError, Middleware, Next, Vals};
+use wasm_junction::{Call, CallError, Middleware, Next, Response};
 
 use super::{Event, Policy, Verdict, Why};
 use crate::console::{ConsentRequest, Console};
@@ -36,7 +36,7 @@ impl PolicyMiddleware {
             .map_err(|error| CallError::trap(error.to_string()))
     }
 
-    fn refuse(&self, why: &Why, status: &str) -> Result<Vals, CallError> {
+    fn refuse<R>(&self, why: &Why, status: &str) -> Result<R, CallError> {
         let reason = why.reasons.join("; ");
         self.trace(&format!("  ✗ {} {status} — {reason}", why.effect))?;
         Err(CallError::refused(reason))
@@ -55,10 +55,10 @@ impl PolicyMiddleware {
                     .is_some_and(|path| self.policy.base.join("notes").join(path).is_dir())
     }
 
-    pub(super) async fn enforce<F, T>(&self, call: Call, next: F) -> Result<Vals, CallError>
+    pub(super) async fn enforce<F, T, R>(&self, call: Call, next: F) -> Result<R, CallError>
     where
         F: FnOnce(Call) -> T,
-        T: Future<Output = Result<Vals, CallError>>,
+        T: Future<Output = Result<R, CallError>>,
     {
         let event = match Event::from_call(&call, &self.policy.base) {
             Ok(event) => event,
@@ -113,7 +113,7 @@ impl PolicyMiddleware {
 }
 
 impl Middleware for PolicyMiddleware {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         self.enforce(call, |call| next.run(call)).await
     }
 }

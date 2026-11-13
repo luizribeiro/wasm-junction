@@ -1,12 +1,12 @@
 //! Trace and origin policy local to this example.
 
-use wasm_junction::{Call, CallError, Caller, Middleware, Next, Vals, wasi};
+use wasm_junction::{Call, CallError, Caller, Middleware, Next, Response, wasi};
 
 /// Prints application calls and the outgoing request boundary.
 pub struct Trace;
 
 impl Middleware for Trace {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if matches!(call.caller(), Caller::Host)
             || (call.interface() == "wasi:http/client@0.3.0" && call.function() == "send")
         {
@@ -29,7 +29,7 @@ impl OriginPolicy {
 }
 
 impl Middleware for OriginPolicy {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:http/client@0.3.0" || call.function() != "send" {
             return next.run(call).await;
         }

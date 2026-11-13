@@ -416,7 +416,7 @@ impl Call {
     /// Returns the data attached to this call for mutation.
     ///
     /// ```
-    /// use wasm_junction::{Call, CallError, Middleware, Next, Vals};
+    /// use wasm_junction::{Call, CallError, Middleware, Next, Response};
     ///
     /// #[derive(Clone)]
     /// struct SessionId(u64);
@@ -427,7 +427,7 @@ impl Call {
     ///         &self,
     ///         mut call: Call,
     ///         next: Next,
-    ///     ) -> Result<Vals, CallError> {
+    ///     ) -> Result<Response, CallError> {
     ///         call.extensions_mut().insert(SessionId(42));
     ///         next.run(call).await
     ///     }

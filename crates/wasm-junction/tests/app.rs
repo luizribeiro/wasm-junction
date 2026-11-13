@@ -19,7 +19,7 @@ use wasm_junction::__engine::{
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Caller, Component, Event, InterfaceHandle,
-    LifecycleError, Loaded, Middleware, Next, OutputStream, Resource, Val, Vals,
+    LifecycleError, Loaded, Middleware, Next, OutputStream, Resource, Response, Val, Vals,
 };
 
 const CLOCK: &str = "example:journal/clock@0.1.0";
@@ -186,9 +186,9 @@ impl Provider for OfflineStub {
     fn call<'a>(
         &'a self,
         _context: &'a CallContext,
-        _call: Call,
-    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Ok(vec![Val::from("offline")]) })
+        call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move { Ok(call.respond_with(Some(Val::from("offline")))?) })
     }
 }
 
@@ -196,9 +196,9 @@ impl wasm_junction::__private::Provider for TemporaryCycleHost {
     fn call<'a>(
         &'a self,
         _cx: &'a CallContext,
-        _call: Call,
-    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Ok(Vec::new()) })
+        call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move { Ok(call.respond_with(None)?) })
     }
 }
 
@@ -209,7 +209,7 @@ struct PauseLinkedCall {
 }
 
 impl Middleware for PauseLinkedCall {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == NOTES && self.first.swap(false, Ordering::SeqCst) {
             self.entered
                 .send(())
@@ -352,14 +352,14 @@ impl ImportTarget for UnusedEngineTarget {
 }
 
 impl Middleware for Trace {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         self.0.lock().unwrap().push(call.clone());
         next.run(call).await
     }
 }
 
 impl Middleware for EventTrace {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 
@@ -371,7 +371,7 @@ impl Middleware for EventTrace {
 struct AttachInvocationData;
 
 impl Middleware for AttachInvocationData {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         assert_eq!(
             call.extensions()
                 .get::<ContextMarker>()

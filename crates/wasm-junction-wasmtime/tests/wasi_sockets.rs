@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 
 use wasm_junction::{
     App, Call, CallError, ChannelDirection, Component, Event, InvocationId, Loaded, Middleware,
-    Next, Val, Vals,
+    Next, Response, Val,
 };
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
@@ -124,15 +124,15 @@ struct RecordSocketChannels {
 }
 
 impl Middleware for RecordSocketChannels {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let creates_channels = matches!(
             call.function(),
             "[method]tcp-socket.finish-connect" | "[method]udp-socket.stream"
         );
         let function = call.function().to_owned();
         let invocation = call.invocation_id();
-        let result = next.run(call).await?;
-        if creates_channels && matches!(result.first(), Some(Val::Result(Ok(_)))) {
+        let response = next.run(call).await?;
+        if creates_channels && matches!(response.get()?, Some(Val::Result(Ok(_)))) {
             for direction in [ChannelDirection::HostToGuest, ChannelDirection::GuestToHost] {
                 self.calls
                     .lock()
@@ -140,7 +140,7 @@ impl Middleware for RecordSocketChannels {
                     .push((function.clone(), invocation, direction));
             }
         }
-        Ok(result)
+        Ok(response)
     }
 
     fn event(&self, event: &Event) {

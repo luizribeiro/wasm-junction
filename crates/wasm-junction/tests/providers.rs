@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use support::{NOTES, Read, block_on, read_call};
 use wasm_junction::__private::{Provider, provided};
-use wasm_junction::{BoxFuture, Call, CallContext, CallError, Caller, Resource, TypedCall, Vals};
+use wasm_junction::{BoxFuture, Call, CallContext, CallError, Caller, Resource, Response};
 
 struct NotesProvider {
     notes: HashMap<String, String>,
@@ -18,7 +18,7 @@ impl Provider for NotesProvider {
         &'a self,
         cx: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             if cx.caller() != &Caller::Component(Arc::from("summarizer")) {
                 return Err(CallError::refused("caller may not read notes"));
@@ -30,7 +30,7 @@ impl Provider for NotesProvider {
                 .notes
                 .get(&read.name)
                 .ok_or_else(|| CallError::trap(format!("note `{}` was not found", read.name)))?;
-            Ok(Read::output(text.clone()))
+            Ok(call.respond::<Read>(text.clone())?)
         })
     }
 }
@@ -45,9 +45,9 @@ fn provider() -> NotesProvider {
 fn provider_is_called_with_an_engine_free_context() {
     let provider = provider();
     let context = CallContext::for_test("summarizer");
-    let values = block_on(provider.call(&context, read_call("daily"))).unwrap();
+    let response = block_on(provider.call(&context, read_call("daily"))).unwrap();
 
-    assert_eq!(Read::decode_output(&values).unwrap(), "buy tea");
+    assert_eq!(response.view::<Read>().unwrap().as_deref(), Some("buy tea"));
 }
 
 #[test]

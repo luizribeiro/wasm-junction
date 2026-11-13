@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use wasm_junction::{Call, CallError, Middleware, Next, Val, Vals};
+use wasm_junction::{Call, CallError, Middleware, Next, Response, Val};
 
 const EMAIL: &[u8] = b"ada@example.com";
 const REDACTED_EMAIL: &[u8] = b"[redacted email]";
@@ -11,7 +11,7 @@ const SUPPORT_INTERFACE: &str = "example:streams/support@0.1.0";
 pub(super) struct ProtectTickets;
 
 impl Middleware for ProtectTickets {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         let stores_transcript =
             call.interface() == SUPPORT_INTERFACE && call.function() == "store-transcript";
         if stores_transcript {
@@ -38,13 +38,13 @@ impl Middleware for ProtectTickets {
         }
 
         let filters_tickets = call.interface() == SUPPORT_INTERFACE && call.function() == "tickets";
-        let mut result = next.run(call).await?;
-        if filters_tickets && let Some(Val::Stream(stream)) = result.first_mut() {
-            *stream = stream.take().filter_items(
+        let mut response = next.run(call).await?;
+        if filters_tickets && let Some(Val::Stream(tickets)) = response.get()?.cloned() {
+            response.set(Val::Stream(tickets.filter_items(
                 |item| !matches!(item, Val::String(ticket) if ticket.starts_with("private: ")),
-            );
+            )))?;
         }
-        Ok(result)
+        Ok(response)
     }
 }
 

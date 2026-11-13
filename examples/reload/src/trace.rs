@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use wasm_junction::{Call, CallError, Event, Middleware, Next, Val, Vals};
+use wasm_junction::{Call, CallError, Event, Middleware, Next, Response, Val};
 
 use crate::Output;
 
@@ -16,12 +16,15 @@ impl Trace {
 }
 
 impl Middleware for Trace {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let label = call.to_string();
         self.0(format!("call {label}({})", call_vals(&call)));
         let result = next.run(call).await;
         match &result {
-            Ok(values) => self.0(format!("return {label}({})", vals(values))),
+            Ok(response) => self.0(format!(
+                "return {label}({})",
+                vals(response.get().ok().flatten())
+            )),
             Err(error) => self.0(format!("trap {label}({error})")),
         }
         result

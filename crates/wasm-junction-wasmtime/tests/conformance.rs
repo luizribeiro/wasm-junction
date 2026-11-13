@@ -24,8 +24,8 @@ use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatu
 use wasm_junction::Caller;
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    InterfaceHandle, LifecycleError, Loaded, Middleware, Next, Resource, Signature, TrapCode, Val,
-    ValType, Vals,
+    InterfaceHandle, LifecycleError, Loaded, Middleware, Next, Resource, Response, Signature,
+    TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, LifecycleStressShape, NOTES,
@@ -139,9 +139,9 @@ impl Provider for OpenGateProvider {
     fn call<'a>(
         &'a self,
         _context: &'a CallContext,
-        _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Ok(Vec::new()) })
+        call: Call,
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move { Ok(call.respond_with(None)?) })
     }
 }
 
@@ -150,7 +150,7 @@ impl Provider for UncalledProvider {
         &'a self,
         _context: &'a CallContext,
         _call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async { unreachable!() })
     }
 }
@@ -756,14 +756,12 @@ impl Provider for DuplicateResourceResults {
         &'a self,
         _context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             match call.function() {
-                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
-                    RESOURCE_HOST,
-                    "session",
-                    0,
-                ))]),
+                "[constructor]session" => Ok(call.respond_with(Some(Val::Resource(
+                    Resource::__owned(RESOURCE_HOST, "session", 0),
+                )))?),
                 function => Err(CallError::unavailable(format!(
                     "duplicate resource host has no `{function}` function"
                 ))),
@@ -798,14 +796,12 @@ impl Provider for WrongResourceResult {
         &'a self,
         _context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             match call.function() {
-                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
-                    RESOURCE_HOST,
-                    "file",
-                    0,
-                ))]),
+                "[constructor]session" => Ok(call.respond_with(Some(Val::Resource(
+                    Resource::__owned(RESOURCE_HOST, "file", 0),
+                )))?),
                 function => Err(CallError::unavailable(format!(
                     "wrong resource host has no `{function}` function"
                 ))),
@@ -867,19 +863,21 @@ struct EnvironmentBehavior(Arc<Mutex<Vec<Call>>>);
 
 #[cfg(feature = "wasi")]
 impl Middleware for EnvironmentBehavior {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == WALL_CLOCK && call.function() == "now" {
             self.0.lock().unwrap().push(call.clone());
-            next.run(call).await?;
-            return Ok(vec![Val::Record(vec![
+            let mut response = next.run(call).await?;
+            response.set(Val::Record(vec![
                 ("seconds".to_owned(), Val::U64(1_700_000_000)),
                 ("nanoseconds".to_owned(), Val::U32(123_456_789)),
-            ])]);
+            ]))?;
+            return Ok(response);
         }
         if call.interface() == MONOTONIC_CLOCK && call.function() == "now" {
             self.0.lock().unwrap().push(call.clone());
-            next.run(call).await?;
-            return Ok(vec![Val::U64(987_654_321)]);
+            let mut response = next.run(call).await?;
+            response.set(Val::U64(987_654_321))?;
+            return Ok(response);
         }
         if call.interface() == MONOTONIC_CLOCK && call.function() == "subscribe-duration" {
             self.0.lock().unwrap().push(call.clone());
@@ -896,11 +894,12 @@ impl Middleware for EnvironmentBehavior {
         match number {
             3 => Err(CallError::refused("environment refused")),
             4 => {
-                next.run(call).await?;
-                Ok(vec![Val::List(vec![Val::Tuple(vec![
+                let mut response = next.run(call).await?;
+                response.set(Val::List(vec![Val::Tuple(vec![
                     Val::from("GREETING"),
                     Val::from("fixed"),
-                ])])])
+                ])]))?;
+                Ok(response)
             }
             _ => next.run(call).await,
         }
@@ -1031,7 +1030,7 @@ fn relinking_does_not_change_an_in_flight_invocation() {
     }
 
     impl Middleware for PauseFirstCall {
-        async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
             if self.first.swap(false, Ordering::Relaxed) {
                 self.barrier.wait();
                 self.barrier.wait();
@@ -1084,7 +1083,7 @@ fn unloaded_wasi_caller_rejects_reused_name_settings() {
     }
 
     impl Middleware for PauseFirstCall {
-        async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+        async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
             if self.first.swap(false, Ordering::Relaxed) {
                 self.barrier.wait();
                 self.barrier.wait();
@@ -1355,7 +1354,7 @@ fn malformed_component_has_a_typed_compilation_error() {
 struct AwaitTimer(Arc<AtomicBool>);
 
 impl Middleware for AwaitTimer {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "normalize" {
             timer(Duration::from_millis(10)).await;
             self.0.store(true, Ordering::Release);
@@ -1369,7 +1368,7 @@ struct AwaitTokioTimer(Arc<AtomicUsize>);
 
 #[cfg(feature = "wasi")]
 impl Middleware for AwaitTokioTimer {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if (call.interface() == WALL_CLOCK && call.function() == "now")
             || (call.interface() == WASI_ENVIRONMENT && call.function() == "initial-cwd")
             || (call.interface() == MONOTONIC_CLOCK && call.function() == "subscribe-duration")
@@ -1384,7 +1383,7 @@ impl Middleware for AwaitTokioTimer {
 struct AwaitRoutedCall;
 
 impl Middleware for AwaitRoutedCall {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.callee() == "translator" {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -1395,7 +1394,7 @@ impl Middleware for AwaitRoutedCall {
 struct RecordCalls(Arc<Mutex<Vec<String>>>);
 
 impl Middleware for RecordCalls {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         self.0.lock().unwrap().push(call.interface().to_owned());
         next.run(call).await
     }
@@ -1420,7 +1419,7 @@ impl Provider for CycleBack {
         &'a self,
         context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             let handle = self
                 .0
@@ -1428,7 +1427,7 @@ impl Provider for CycleBack {
                 .unwrap()
                 .clone()
                 .ok_or_else(|| CallError::unavailable("cycle target is not loaded"))?;
-            handle
+            let result = handle
                 .0
                 .within(context)
                 .call(
@@ -1440,7 +1439,8 @@ impl Provider for CycleBack {
                         .cloned()
                         .collect(),
                 )
-                .await
+                .await?;
+            Ok(call.respond_with(result.into_iter().next())?)
         })
     }
 }
@@ -1448,7 +1448,7 @@ impl Provider for CycleBack {
 struct RefuseDecoration(Arc<AtomicUsize>);
 
 impl Middleware for RefuseDecoration {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == DECORATION {
             self.0.fetch_add(1, Ordering::Relaxed);
             Err(CallError::refused("decoration refused"))

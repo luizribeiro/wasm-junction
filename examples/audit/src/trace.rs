@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use wasm_junction::{
-    Call, CallError, ChannelDirection, Event, Middleware, Next, ResourceOwnership, Val, Vals,
+    Call, CallError, ChannelDirection, Event, Middleware, Next, ResourceOwnership, Response, Val,
 };
 
 use crate::Output;
@@ -25,12 +25,15 @@ impl Trace {
 }
 
 impl Middleware for Trace {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let label = call.to_string();
         (self.output)(format!("call {label}({})", call_vals(&call)));
         let result = next.run(call).await;
         match &result {
-            Ok(values) => (self.output)(format!("return {label}({})", vals(values))),
+            Ok(response) => (self.output)(format!(
+                "return {label}({})",
+                vals(response.get().ok().flatten())
+            )),
             Err(error) => (self.output)(format!("trap {label}({error})")),
         }
         result

@@ -10,7 +10,7 @@ use std::time::Duration;
 use wasm_junction::wasi::{self, Access, WasiProvider};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, ChannelDirection, Component, Event, InvocationId,
-    LifecycleError, Loaded, Middleware, Next, Val, Vals,
+    LifecycleError, Loaded, Middleware, Next, Response, Val, Vals,
 };
 use wasm_junction_conformance::ConsentGate;
 
@@ -75,7 +75,7 @@ struct ObservedCall {
 }
 
 impl Middleware for ObserveFilesystem {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:filesystem/types@0.2.12"
             && matches!(
                 call.function(),
@@ -138,7 +138,7 @@ fn observed_app(
 struct RebuildFilesystemCall;
 
 impl Middleware for RebuildFilesystemCall {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:filesystem/types@0.2.12" {
             return next.run(call).await;
         }
@@ -692,7 +692,7 @@ struct RecordChannels {
 }
 
 impl Middleware for RecordChannels {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let direction = match call.function() {
             "[method]descriptor.read-via-stream" => Some(ChannelDirection::HostToGuest),
             "[method]descriptor.write-via-stream" | "[method]descriptor.append-via-stream" => {
@@ -789,7 +789,7 @@ struct RewriteHandle {
 }
 
 impl Middleware for RewriteHandle {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() != self.target {
             return next.run(call).await;
         }

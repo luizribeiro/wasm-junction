@@ -18,7 +18,7 @@ use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, Invoc
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, Event, InterfaceHandle,
-    LifecycleError, LinkTarget, LookupError, Middleware, Next, Val, Vals,
+    LifecycleError, LinkTarget, LookupError, Middleware, Next, Response, Val, Vals,
 };
 
 mod handles {
@@ -118,9 +118,9 @@ impl Provider for CallbackProvider {
     fn call<'a>(
         &'a self,
         _cx: &'a CallContext,
-        _call: Call,
-    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Ok(vec![Val::from("old")]) })
+        call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move { Ok(call.respond_with(Some(Val::from("old")))?) })
     }
 }
 
@@ -134,9 +134,9 @@ impl Provider for PanicProvider {
     fn call<'a>(
         &'a self,
         _cx: &'a CallContext,
-        _call: Call,
-    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Ok(vec![Val::from("old")]) })
+        call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move { Ok(call.respond_with(Some(Val::from("old")))?) })
     }
 }
 
@@ -150,9 +150,9 @@ impl Provider for FixedProvider {
     fn call<'a>(
         &'a self,
         _cx: &'a CallContext,
-        _call: Call,
-    ) -> wasm_junction::BoxFuture<'a, Result<Vals, CallError>> {
-        Box::pin(async { Ok(vec![Val::from(self.0)]) })
+        call: Call,
+    ) -> wasm_junction::BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move { Ok(call.respond_with(Some(Val::from(self.0)))?) })
     }
 }
 
@@ -363,7 +363,7 @@ struct PauseFirstTranslation {
 }
 
 impl Middleware for PauseFirstTranslation {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if matches!(call.caller(), wasm_junction::Caller::Component(name) if name.as_ref() == "writer")
             && self.first.swap(false, Ordering::SeqCst)
         {
@@ -413,7 +413,7 @@ impl<const MARKER: bool> InterfaceHandle for Export<MARKER> {
 }
 
 impl Middleware for EventLog {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 
@@ -423,7 +423,7 @@ impl Middleware for EventLog {
 }
 
 impl Middleware for CallLog {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         self.0.lock().unwrap().push(call.clone());
         next.run(call).await
     }
@@ -457,7 +457,7 @@ impl LifecycleEventGate {
 }
 
 impl Middleware for LifecycleEventGate {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 
@@ -487,7 +487,7 @@ impl Middleware for LifecycleEventGate {
 }
 
 impl Middleware for ReentrantLifecycle {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 
@@ -510,7 +510,7 @@ impl Middleware for ReentrantLifecycle {
 }
 
 impl Middleware for PanicFirstReload {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 

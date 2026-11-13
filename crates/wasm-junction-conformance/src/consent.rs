@@ -2,7 +2,7 @@ use std::future::poll_fn;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
-use wasm_junction::{Call, CallError, Middleware, Next, Vals};
+use wasm_junction::{Call, CallError, Middleware, Next, Response};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum GatePhase {
@@ -104,7 +104,7 @@ impl ConsentGate {
 }
 
 impl Middleware for ConsentGate {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if self.take_if_selected(&call) {
             poll_fn(|context| {
                 let mut state = self.lock();

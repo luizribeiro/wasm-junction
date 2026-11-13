@@ -35,7 +35,7 @@ use wasm_junction::{App, Component};
 #[cfg(feature = "wasi-p3")]
 use wasm_junction::{
     Call, CallError, CallErrorKind, ChannelDirection, Event, InputStream, Middleware, Next,
-    OutputStream, OutputStreamWriter, Resource, StreamHandle, Val, Vals,
+    OutputStream, OutputStreamWriter, Resource, Response, StreamHandle, Val, Vals,
 };
 #[cfg(feature = "wasi-p3")]
 use wasm_junction_conformance::ConsentGate;
@@ -93,7 +93,7 @@ struct WaitBehavior {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for WaitBehavior {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         let wait = call.interface() == "wasi:clocks/monotonic-clock@0.3.0"
             && matches!(call.function(), "wait-for" | "wait-until");
         if wait {
@@ -136,7 +136,7 @@ struct Pass;
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for Pass {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 }
@@ -301,7 +301,7 @@ struct AnnounceListener(Mutex<Option<std::sync::mpsc::Sender<u16>>>);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for AnnounceListener {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let port = (call.interface() == "wasi:sockets/types@0.3.0"
             && call.function() == "[method]tcp-socket.listen")
             .then(|| socket_port(&call))
@@ -363,14 +363,19 @@ fn tcp_accept_stream_echoes_two_complete_requests() {
 }
 
 #[cfg(feature = "wasi-p3")]
-fn accept_stream(values: &mut Vals) -> &mut StreamHandle {
-    let [Val::Result(Ok(Some(value)))] = values.as_mut_slice() else {
+fn accept_stream(response: &Response) -> Result<StreamHandle, CallError> {
+    let Some(Val::Result(Ok(Some(value)))) = response.get()? else {
         panic!("listen returned the wrong shape")
     };
-    let Val::Stream(stream) = value.as_mut() else {
+    let Val::Stream(stream) = value.as_ref() else {
         panic!("listen returned no stream")
     };
-    stream
+    Ok(stream.clone())
+}
+
+#[cfg(feature = "wasi-p3")]
+fn set_accept_stream(response: &mut Response, stream: StreamHandle) -> Result<(), CallError> {
+    Ok(response.set(Val::Result(Ok(Some(Box::new(Val::Stream(stream))))))?)
 }
 
 #[cfg(feature = "wasi-p3")]
@@ -383,7 +388,7 @@ struct FilterAccepted {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for FilterAccepted {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let listen = call.interface() == "wasi:sockets/types@0.3.0"
             && call.function() == "[method]tcp-socket.listen";
         if listen
@@ -392,20 +397,20 @@ impl Middleware for FilterAccepted {
         {
             sender.send(port).unwrap();
         }
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         if listen {
             let accepted = self.accepted.clone();
             let filtered = self.filtered.clone();
-            let stream = accept_stream(&mut values);
-            *stream = stream.take().filter_items(move |item| {
+            let stream = accept_stream(&response)?.filter_items(move |item| {
                 let keep = matches!(accepted.fetch_add(1, Ordering::Relaxed), 0 | 4..);
                 if !keep && let Val::Resource(resource) = item {
                     filtered.lock().unwrap().insert(resource.id());
                 }
                 keep
             });
+            set_accept_stream(&mut response, stream)?;
         }
-        Ok(values)
+        Ok(response)
     }
 
     fn event(&self, event: &Event) {
@@ -521,15 +526,15 @@ struct ForeignAccepted {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for ForeignAccepted {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let listen = call.interface() == "wasi:sockets/types@0.3.0"
             && call.function() == "[method]tcp-socket.listen";
         if listen && let Some(port) = socket_port(&call) {
             self.sender.send(port).unwrap();
         }
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         if listen {
-            let stream = accept_stream(&mut values);
+            let mut stream = accept_stream(&response)?;
             let foreign = self.saved.lock().unwrap().clone();
             if let Some(foreign) = foreign {
                 let mut input = InputStream::<Resource>::from_handle(stream.take())?;
@@ -547,18 +552,19 @@ impl Middleware for ForeignAccepted {
                     items.push(foreign);
                     writer.write(items).await.unwrap();
                 });
-                *stream = output.into();
+                stream = output.into();
             } else {
                 let saved = self.saved.clone();
-                *stream = stream.take().map_items(move |item| {
+                stream = stream.take().map_items(move |item| {
                     if let Val::Resource(current) = &item {
                         *saved.lock().unwrap() = Some(current.clone());
                     }
                     item
                 });
             }
+            set_accept_stream(&mut response, stream)?;
         }
-        Ok(values)
+        Ok(response)
     }
 
     fn event(&self, event: &Event) {
@@ -644,7 +650,7 @@ struct DropListener {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for DropListener {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 
@@ -692,7 +698,7 @@ struct ObserveUdp {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for ObserveUdp {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let observed = (call.interface() == "wasi:sockets/types@0.3.0"
             && matches!(
                 call.function(),
@@ -801,7 +807,7 @@ struct ObserveFilesystemPaths(ObservedFilesystemCalls);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for ObserveFilesystemPaths {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:filesystem/types@0.3.0"
             && matches!(
                 call.function(),
@@ -882,12 +888,12 @@ struct HideEntry;
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for HideEntry {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let hide = call.interface() == "wasi:filesystem/types@0.3.0"
             && call.function() == "[method]descriptor.read-directory";
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         if hide {
-            let [Val::Tuple(pair)] = values.as_mut_slice() else {
+            let Some(Val::Tuple(mut pair)) = response.get()?.cloned() else {
                 return Err(CallError::trap("directory read returned the wrong shape"));
             };
             let Some(Val::Stream(stream)) = pair.first_mut() else {
@@ -901,8 +907,9 @@ impl Middleware for HideEntry {
                     name == "name" && value == &Val::String("hidden.txt".to_owned())
                 })
             });
+            response.set(Val::Tuple(pair))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
@@ -928,7 +935,7 @@ struct RefuseDirectoryOnce(AtomicBool);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RefuseDirectoryOnce {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() == "[method]descriptor.read-directory"
             && !self.0.swap(true, Ordering::Relaxed)
         {
@@ -986,7 +993,7 @@ struct DirectoryEvents(ChannelEvents);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for DirectoryEvents {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         next.run(call).await
     }
 
@@ -1110,7 +1117,7 @@ struct StdioPolicy {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for StdioPolicy {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.function() != "write-via-stream" {
             return next.run(call).await;
         }
@@ -1202,7 +1209,7 @@ struct RefuseStdin {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RefuseStdin {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:cli/stdin@0.3.0" {
             *self.invocation.lock().unwrap() = Some(call.invocation_id());
             Err(CallError::refused("stdin denied"))
@@ -1258,7 +1265,7 @@ struct OutputDropState {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for BlockOutputNext {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         let progressed = self.opened.load(Ordering::Relaxed)
             && call.interface() == "wasi:cli/environment@0.3.0"
             && call.function() == "get-arguments";
@@ -1393,7 +1400,7 @@ struct RefuseExit(Arc<Mutex<Option<(String, Vals)>>>);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RefuseExit {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:cli/exit@0.3.0" {
             *self.0.lock().unwrap() = Some((
                 call.function().to_owned(),
@@ -1433,7 +1440,7 @@ enum RewriteTerminalInput {
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RewriteTerminalInput {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:cli/terminal-input@0.3.0"
             && call.function() == "[drop]terminal-input"
         {
@@ -1448,7 +1455,7 @@ impl Middleware for RewriteTerminalInput {
                         foreign.clone()
                     } else {
                         *saved = Some(current.clone());
-                        return Ok(Vec::new());
+                        return Ok(call.respond_with(None)?);
                     }
                 }
                 Self::Mistyped => wasm_junction::Resource::__owned_for_invocation(
@@ -1468,18 +1475,18 @@ impl Middleware for RewriteTerminalInput {
         let invocation = call.invocation_id();
         let terminal_stdin = call.interface() == "wasi:cli/terminal-stdin@0.3.0"
             && call.function() == "get-terminal-stdin";
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         if terminal_stdin {
-            values = vec![Val::Option(Some(Box::new(Val::Resource(
+            response.set(Val::Option(Some(Box::new(Val::Resource(
                 wasm_junction::Resource::__owned_for_invocation(
                     "wasi:cli/terminal-input@0.3.0",
                     "terminal-input",
                     23,
                     invocation,
                 ),
-            ))))];
+            )))))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
@@ -1534,13 +1541,13 @@ struct RecordTerminalDrops(Arc<Mutex<Vec<String>>>);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RecordTerminalDrops {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if matches!(
             call.function(),
             "[drop]terminal-input" | "[drop]terminal-output"
         ) {
             self.0.lock().unwrap().push(call.function().to_owned());
-            return Ok(Vec::new());
+            return Ok(call.respond_with(None)?);
         }
         let invocation = call.invocation_id();
         let terminal = match call.interface() {
@@ -1552,13 +1559,13 @@ impl Middleware for RecordTerminalDrops {
             }
             _ => None,
         };
-        let mut values = next.run(call).await?;
+        let mut response = next.run(call).await?;
         if let Some((interface, name, id)) = terminal {
-            values = vec![Val::Option(Some(Box::new(Val::Resource(
+            response.set(Val::Option(Some(Box::new(Val::Resource(
                 wasm_junction::Resource::__owned_for_invocation(interface, name, id, invocation),
-            ))))];
+            )))))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 
@@ -1614,7 +1621,7 @@ struct RecordGates(Arc<Mutex<BTreeSet<(String, String)>>>);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RecordGates {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface().starts_with("wasi:") {
             self.0
                 .lock()

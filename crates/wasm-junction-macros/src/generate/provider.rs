@@ -99,7 +99,7 @@ impl Generator<'_> {
                     __wasm_junction_call: ::wasm_junction::Call,
                 ) -> ::wasm_junction::BoxFuture<
                     'a,
-                    ::std::result::Result<::wasm_junction::Vals, ::wasm_junction::CallError>,
+                    ::std::result::Result<::wasm_junction::Response, ::wasm_junction::CallError>,
                 > {
                     ::std::boxed::Box::pin(async move {
                         match __wasm_junction_call.function() {
@@ -169,7 +169,7 @@ impl Generator<'_> {
                     ))?;
                 #(#preparations)*
                 let __wasm_junction_output = #invoke?;
-                Ok(<call::#call as ::wasm_junction::TypedCall>::output(#output))
+                Ok(__wasm_junction_call.respond::<call::#call>(#output)?)
             }
         })
     }

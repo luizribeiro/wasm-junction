@@ -198,7 +198,7 @@ mod tests {
     use wasm_junction_core::{CompiledComponent, Engine, EngineError};
 
     use super::*;
-    use crate::{BoxFuture, Call, CallErrorKind, InputStream, OutputStream, Vals};
+    use crate::{BoxFuture, Call, CallErrorKind, InputStream, OutputStream, Response};
 
     const KEYS: &str = "example:keys/sessions@0.1.0";
     const NOTES: &str = "example:notes/files@0.1.0";
@@ -209,9 +209,9 @@ mod tests {
         fn call<'a>(
             &'a self,
             _cx: &'a CallContext,
-            _call: Call,
-        ) -> BoxFuture<'a, Result<Vals, CallError>> {
-            Box::pin(std::future::ready(Ok(Vec::new())))
+            call: Call,
+        ) -> BoxFuture<'a, Result<Response, CallError>> {
+            Box::pin(async move { Ok(call.respond_with(None)?) })
         }
     }
 

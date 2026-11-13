@@ -13,7 +13,7 @@ use support::{HttpServer, TcpProbeServer};
 use wasm_junction::wasi::http::{Method, OutgoingRequest};
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, ChannelDirection, Component, Event, LifecycleError,
-    Loaded, Middleware, Next, Resource, Val, Vals,
+    Loaded, Middleware, Next, Resource, Response, Val, Vals,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -188,7 +188,7 @@ struct Policy {
 }
 
 impl Middleware for Policy {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
             return next.run(call).await;
         }
@@ -238,7 +238,7 @@ fn request_context_is_visible_and_the_request_reaches_the_wire() {
 struct AddPolicyHeader;
 
 impl Middleware for AddPolicyHeader {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:http/outgoing-handler@0.2.12" && call.function() == "handle" {
             call.fact_mut::<OutgoingRequest>()
                 .unwrap()
@@ -252,7 +252,7 @@ impl Middleware for AddPolicyHeader {
 struct ObservePolicyHeader(Arc<Mutex<bool>>);
 
 impl Middleware for ObservePolicyHeader {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() == "wasi:http/outgoing-handler@0.2.12" && call.function() == "handle" {
             *self.0.lock().unwrap() = call
                 .facts()
@@ -308,7 +308,7 @@ enum InvalidRequestEdit {
 struct RetryInvalidEdit(InvalidRequestEdit);
 
 impl Middleware for RetryInvalidEdit {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
             return next.run(call).await;
         }
@@ -458,7 +458,7 @@ struct ObserveBodies {
 }
 
 impl Middleware for ObserveBodies {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if matches!(
             call.function(),
             "[method]outgoing-body.write" | "[method]incoming-body.stream"
@@ -524,7 +524,7 @@ struct CorruptHandle {
 }
 
 impl Middleware for CorruptHandle {
-    async fn call(&self, mut call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != "wasi:http/outgoing-handler@0.2.12" || call.function() != "handle" {
             return next.run(call).await;
         }
@@ -585,7 +585,7 @@ struct RefuseHttpVersions(Arc<Mutex<std::collections::BTreeSet<String>>>);
 
 #[cfg(feature = "wasi-p3")]
 impl Middleware for RefuseHttpVersions {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if (call.interface() == "wasi:http/outgoing-handler@0.2.12" && call.function() == "handle")
             || (call.interface() == "wasi:http/client@0.3.0" && call.function() == "send")
         {

@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use wasm_junction::{
-    App, AppBuilder, Call, CallContext, CallError, Component, Loaded, Middleware, Next, Val, Vals,
+    App, AppBuilder, Call, CallContext, CallError, Component, Loaded, Middleware, Next, Response,
+    Val,
 };
 use wasm_junction_conformance::{DISPATCH_RUNNER, dispatch_component};
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -29,7 +30,7 @@ impl Counting {
 }
 
 impl Middleware for Counting {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         self.0.fetch_add(1, Ordering::Relaxed);
         next.run(call).await
     }

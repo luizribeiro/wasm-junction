@@ -13,7 +13,7 @@ use wasm_junction::__engine::{
 };
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, LifecycleError, Loaded, Middleware, Next,
-    Provided, Resource, Val, ValType, Vals,
+    Provided, Resource, Response, Val, ValType, Vals,
 };
 
 use crate::host::summary;
@@ -156,7 +156,7 @@ impl ConcurrentCallGate {
 }
 
 impl Middleware for ConcurrentCallGate {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.caller() == &wasm_junction::Caller::Host
             && call.interface() == WRITER
             && call.function() == "write-twice"
@@ -261,15 +261,15 @@ pub struct StreamFixture {
 struct FlushMotd;
 
 impl Middleware for FlushMotd {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let flushes = call.interface() == crate::STREAM_HOST && call.function() == "motd";
-        let mut output = next.run(call).await?;
-        if flushes && let Some(Val::Stream(stream)) = output.first_mut() {
-            *stream = stream
-                .take()
-                .map_chunks_with_flush(|chunk| chunk, || b" Stay curious.".to_vec());
+        let mut response = next.run(call).await?;
+        if flushes && let Some(Val::Stream(stream)) = response.get()?.cloned() {
+            response.set(Val::Stream(
+                stream.map_chunks_with_flush(|chunk| chunk, || b" Stay curious.".to_vec()),
+            ))?;
         }
-        Ok(output)
+        Ok(response)
     }
 }
 

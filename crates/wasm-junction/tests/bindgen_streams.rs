@@ -6,7 +6,7 @@ mod support;
 
 use wasm_junction::{
     App, Call, CallContext, CallError, Component, InputStream, Middleware, Next, OutputStream,
-    StreamHandle, TypedCall, Val, Vals,
+    Response, StreamHandle, TypedCall, Val,
 };
 
 wasm_junction::bindgen!({ path: "tests/fixtures/streams/wit" });
@@ -16,28 +16,29 @@ struct Echo;
 struct TransformStreams;
 
 impl Middleware for TransformStreams {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let transforms = call.interface() == support::STREAM_BINDGEN_HOST;
         let function = call.function().to_owned();
-        let mut values = next.run(call).await?;
-        if transforms && let Some(Val::Stream(stream)) = values.first_mut() {
-            *stream = match function.as_ref() {
-                "top" => stream.take().map_chunks_with_flush(
+        let mut response = next.run(call).await?;
+        if transforms && let Some(Val::Stream(stream)) = response.get()?.cloned() {
+            let transformed = match function.as_ref() {
+                "top" => stream.map_chunks_with_flush(
                     |mut bytes| {
                         bytes.make_ascii_uppercase();
                         bytes
                     },
                     || b"!".to_vec(),
                 ),
-                "records" => stream.take().filter_items(|item| {
+                "records" => stream.filter_items(|item| {
                     !matches!(item, Val::Record(fields) if matches!(
                         fields.first(), Some((_, Val::String(title))) if title == "second"
                     ))
                 }),
-                _ => return Ok(values),
+                _ => return Ok(response),
             };
+            response.set(Val::Stream(transformed))?;
         }
-        Ok(values)
+        Ok(response)
     }
 }
 

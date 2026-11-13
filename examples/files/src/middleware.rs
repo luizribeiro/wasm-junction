@@ -1,6 +1,6 @@
 //! Trace and preopen policy local to the filesystem example.
 
-use wasm_junction::{Call, CallError, Caller, Middleware, Next, Vals, wasi};
+use wasm_junction::{Call, CallError, Caller, Middleware, Next, Response, wasi};
 
 const FILESYSTEM_TYPES: &str = "wasi:filesystem/types@0.2.12";
 const OPEN_AT: &str = "[method]descriptor.open-at";
@@ -9,7 +9,7 @@ const OPEN_AT: &str = "[method]descriptor.open-at";
 pub struct Trace;
 
 impl Middleware for Trace {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if matches!(call.caller(), Caller::Host)
             || call.interface() == "wasi:filesystem/preopens@0.2.12"
             || (call.interface() == FILESYSTEM_TYPES && call.function() == OPEN_AT)
@@ -33,7 +33,7 @@ impl PreopenPolicy {
 }
 
 impl Middleware for PreopenPolicy {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         if call.interface() != FILESYSTEM_TYPES || call.function() != OPEN_AT {
             return next.run(call).await;
         }

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use support::HttpServer;
-use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Val, Vals, wasi};
+use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Response, Val, wasi};
 
 wasm_junction::bindgen!({
     path: "../wasm-junction-test-guests/test-fixtures/call-facts/wit",
@@ -48,7 +48,7 @@ struct Policy {
 }
 
 impl Middleware for Policy {
-    async fn call(&self, call: Call, next: Next) -> Result<Vals, CallError> {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
         let facts = call.extensions().get::<Facts>().cloned();
         if let Some(facts) = &facts {
             facts.0.lock().unwrap().calls.push(CallFact {

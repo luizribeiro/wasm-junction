@@ -5,7 +5,7 @@ use std::task::{Context, Poll, Waker};
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     BoxFuture, Call, CallContext, CallError, InputStream, OutputStream, OutputStreamWriter,
-    Provided, Vals,
+    Provided, Response,
 };
 
 use crate::stream_bindings::host;
@@ -152,14 +152,14 @@ impl Provider for PoisonHost {
         &'a self,
         _context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             match call.function() {
                 "chunks" => {
                     let (writer, stream) = OutputStream::channel();
                     writer.write(b"unread").await?;
                     self.lock().source = Some(writer);
-                    Ok(vec![stream.into()])
+                    Ok(call.respond_with(Some(stream.into()))?)
                 }
                 "poison" => {
                     let value = call.args().get("lines")?.clone();
@@ -168,7 +168,7 @@ impl Provider for PoisonHost {
                 }
                 "advance" => {
                     self.lock().advances += 1;
-                    Ok(Vec::new())
+                    Ok(call.respond_with(None)?)
                 }
                 function => Err(CallError::unavailable(format!(
                     "poison host has no `{function}` function"
@@ -183,7 +183,7 @@ impl Provider for RetainHost {
         &'a self,
         _context: &'a CallContext,
         call: Call,
-    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
         Box::pin(async move {
             if call.function() == "checkpoint" {
                 poll_fn(|context| {
@@ -203,7 +203,7 @@ impl Provider for RetainHost {
                     }
                 })
                 .await;
-                return Ok(Vec::new());
+                return Ok(call.respond_with(None)?);
             }
             let mut input = InputStream::try_from(call.args().get("lines")?.clone())?;
             let first = input
@@ -230,7 +230,7 @@ impl Provider for RetainHost {
                 }
             })
             .await;
-            Ok(Vec::new())
+            Ok(call.respond_with(None)?)
         })
     }
 }
