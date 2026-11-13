@@ -24,6 +24,9 @@ pub enum CallErrorKind {
     Refused,
     /// The requested component, export, or provider is unavailable.
     Unavailable,
+    /// The call was abandoned: its caller, or the caller of an invocation enclosing it, dropped
+    /// the call before it finished, so the rest of it was refused.
+    Cancelled,
 }
 
 /// A structured reason for a trap raised by guest WebAssembly.
@@ -213,6 +216,18 @@ impl CallError {
     #[must_use]
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(CallErrorKind::Unavailable, message)
+    }
+
+    /// Creates the error for a call refused because its invocation was cancelled.
+    ///
+    /// It means the call was abandoned. The application returns it when work continues after the
+    /// caller dropped the call, such as middleware that kept the rest of its chain and runs it
+    /// later, and engines use it when they stop a guest whose call was dropped. Middleware that
+    /// gives up on its own, such as on a timeout, should use another kind, like
+    /// [`CallError::unavailable`], since its caller is still waiting.
+    #[must_use]
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self::new(CallErrorKind::Cancelled, message)
     }
 
     /// Returns the broad category of this error.
@@ -418,10 +433,19 @@ mod tests {
     }
 
     #[test]
+    fn a_cancellation_is_its_own_kind() {
+        let error = CallError::cancelled("the caller dropped the summary");
+
+        assert_eq!(error.kind(), CallErrorKind::Cancelled);
+        assert_eq!(error.to_string(), "the caller dropped the summary");
+    }
+
+    #[test]
     fn non_guest_errors_have_no_trap_diagnostics() {
         for error in [
             CallError::refused("private note"),
             CallError::unavailable("component unloaded"),
+            CallError::cancelled("the caller dropped the summary"),
         ] {
             assert_eq!(error.trap_code(), None);
             assert_eq!(error.backtrace(), None);
