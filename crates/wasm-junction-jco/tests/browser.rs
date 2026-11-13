@@ -1750,3 +1750,217 @@ fn jspi_module() -> Vec<u8> {
     module.section(&code);
     module.finish()
 }
+
+#[derive(Clone)]
+struct HoldImport {
+    function: &'static str,
+    state: Rc<RefCell<HeldImports>>,
+}
+
+#[derive(Default)]
+struct HeldImports {
+    entered: usize,
+    released: bool,
+    waiting: Vec<std::task::Waker>,
+    observer: Option<std::task::Waker>,
+}
+
+impl HoldImport {
+    fn new(function: &'static str) -> Self {
+        Self {
+            function,
+            state: Rc::default(),
+        }
+    }
+
+    fn entered(&self) -> usize {
+        self.state.borrow().entered
+    }
+
+    fn release(&self) {
+        let mut state = self.state.borrow_mut();
+        state.released = true;
+        state.waiting.drain(..).for_each(std::task::Waker::wake);
+    }
+}
+
+impl Middleware for HoldImport {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        if call.function() == self.function {
+            let observer = {
+                let mut state = self.state.borrow_mut();
+                state.entered += 1;
+                state.observer.take()
+            };
+            if let Some(observer) = observer {
+                observer.wake();
+            }
+            poll_fn(|context| {
+                let mut state = self.state.borrow_mut();
+                if state.released {
+                    Poll::Ready(())
+                } else {
+                    state.waiting.push(context.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+        }
+        next.run(call).await
+    }
+}
+
+type PendingCall<'a> = Pin<Box<dyn Future<Output = Result<Vals, CallError>> + 'a>>;
+
+async fn finish_or_hold(calls: &mut Vec<PendingCall<'_>>, hold: &HoldImport) -> Vec<CallError> {
+    let mut finished = Vec::new();
+    poll_fn(|context| {
+        calls.retain_mut(|call| match call.as_mut().poll(context) {
+            Poll::Ready(result) => {
+                finished.push(result.unwrap_err());
+                false
+            }
+            Poll::Pending => true,
+        });
+        let mut state = hold.state.borrow_mut();
+        if state.entered == calls.len() {
+            Poll::Ready(())
+        } else {
+            state.observer = Some(context.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await;
+    finished
+}
+
+async fn join_all<T>(calls: Vec<Pin<Box<dyn Future<Output = T> + '_>>>) -> Vec<T> {
+    let mut calls = calls.into_iter().map(Some).collect::<Vec<_>>();
+    let mut results = calls.iter().map(|_| None).collect::<Vec<_>>();
+    poll_fn(|context| {
+        for (slot, result) in calls.iter_mut().zip(&mut results) {
+            if let Some(Poll::Ready(output)) = slot.as_mut().map(|call| call.as_mut().poll(context))
+            {
+                *result = Some(output);
+                *slot = None;
+            }
+        }
+        if calls.iter().all(Option::is_none) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    results.into_iter().map(Option::unwrap).collect()
+}
+
+fn calls_in_flight(limit: usize) -> JcoEngine {
+    JcoEngine::new().max_calls_in_flight(std::num::NonZeroUsize::new(limit).unwrap())
+}
+
+async fn held_summarizer(limit: usize, host: FixtureHost) -> (HoldImport, Loaded) {
+    let hold = HoldImport::new("read");
+    let app = App::builder()
+        .engine(calls_in_flight(limit))
+        .middleware(hold.clone())
+        .build()
+        .unwrap();
+    let summarizer = app
+        .load("summarizer", Component::from_bytes(component()).unwrap())
+        .link(host.provided())
+        .await
+        .unwrap();
+    (hold, summarizer)
+}
+
+fn summarize(summarizer: &Loaded) -> PendingCall<'_> {
+    Box::pin(summarizer.call(SUMMARIZER, "summarize", vec![Val::from("daily")]))
+}
+
+#[wasm_bindgen_test]
+async fn calls_over_the_limit_are_refused_before_reaching_the_guest() {
+    let host = FixtureHost::default();
+    let (hold, summarizer) = held_summarizer(3, host.clone()).await;
+    let mut calls = (0..5).map(|_| summarize(&summarizer)).collect();
+
+    let refused = finish_or_hold(&mut calls, &hold).await;
+    assert_eq!(hold.entered(), 3);
+    assert_eq!(refused.len(), 2);
+    for error in refused {
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "browser engine at its limit of 3 calls in flight; refused a call to \
+                 `{SUMMARIZER}.summarize` of component `summarizer`; retry once calls finish or \
+                 raise the limit with `JcoEngine::max_calls_in_flight`"
+            )
+        );
+    }
+
+    hold.release();
+    for call in calls {
+        assert_eq!(call.await.unwrap(), [sample_summary()]);
+    }
+    assert_eq!(host.reads(), 3);
+    let again = join_all((0..3).map(|_| summarize(&summarizer)).collect()).await;
+    assert!(again.iter().all(Result::is_ok), "{again:?}");
+    assert_eq!(host.reads(), 6);
+}
+
+#[wasm_bindgen_test]
+async fn failed_calls_free_their_slot() {
+    let (hold, summarizer) = held_summarizer(1, FixtureHost::default()).await;
+    hold.release();
+
+    let trap = summarizer
+        .call(SUMMARIZER, "crash", Vec::new())
+        .await
+        .unwrap_err();
+    assert_eq!(trap.kind(), CallErrorKind::Trap);
+    let refused = summarizer
+        .call(SUMMARIZER, "summarize", vec![Val::from("provider-refusal")])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), CallErrorKind::Refused);
+    assert_eq!(summarize(&summarizer).await.unwrap(), [sample_summary()]);
+}
+
+#[wasm_bindgen_test]
+async fn calls_between_components_share_their_callers_slot() {
+    let hold = HoldImport::new("decorate");
+    let app = App::builder()
+        .engine(calls_in_flight(3))
+        .middleware(hold.clone())
+        .build()
+        .unwrap();
+    let translator = app
+        .load(
+            "translator",
+            Component::from_bytes(translator_component()).unwrap(),
+        )
+        .link(RoutedHost::default().provided())
+        .await
+        .unwrap();
+    let writer = app
+        .load("writer", Component::from_bytes(writer_component()).unwrap())
+        .link_component(&translator)
+        .await
+        .unwrap();
+    let mut calls: Vec<PendingCall<'_>> = (0..3)
+        .map(|_| {
+            Box::pin(writer.call(WRITER, "write", vec![Val::from("draft")])) as PendingCall<'_>
+        })
+        .collect();
+
+    assert!(finish_or_hold(&mut calls, &hold).await.is_empty());
+    hold.release();
+    for result in join_all(calls).await {
+        let values = result.unwrap();
+        let [Val::String(text)] = values.as_slice() else {
+            panic!("expected one string");
+        };
+        assert!(text.starts_with("host: draft"), "{text}");
+    }
+}

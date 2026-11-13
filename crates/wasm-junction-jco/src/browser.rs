@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
 use std::future::{Future, poll_fn};
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
@@ -56,9 +57,38 @@ extern "C" {
 ///
 /// It executes jco-generated JavaScript with JSPI and dispatches only the links explicitly
 /// attached to each component load. Built-in WASI links are unsupported.
-#[derive(Clone, Default)]
+///
+/// Every exported call creates a fresh WebAssembly instance, and browsers cap how much
+/// WebAssembly memory a page can hold at once. The engine therefore refuses a call that would
+/// exceed [`Self::max_calls_in_flight`] rather than let the browser fail it at an unpredictable
+/// point. Clones share one count of calls in flight; use one engine per page.
+#[derive(Clone)]
 pub struct JcoEngine {
-    instantiations: Rc<Cell<u64>>,
+    state: Rc<EngineState>,
+}
+
+struct EngineState {
+    instantiations: Cell<u64>,
+    calls_in_flight: Cell<usize>,
+    max_calls_in_flight: NonZeroUsize,
+}
+
+impl EngineState {
+    fn new(max_calls_in_flight: NonZeroUsize) -> Rc<Self> {
+        Rc::new(Self {
+            instantiations: Cell::new(0),
+            calls_in_flight: Cell::new(0),
+            max_calls_in_flight,
+        })
+    }
+}
+
+impl Default for JcoEngine {
+    fn default() -> Self {
+        Self {
+            state: EngineState::new(crate::DEFAULT_MAX_CALLS_IN_FLIGHT),
+        }
+    }
 }
 
 impl fmt::Debug for JcoEngine {
@@ -66,6 +96,8 @@ impl fmt::Debug for JcoEngine {
         formatter
             .debug_struct("JcoEngine")
             .field("instantiations", &self.instantiations())
+            .field("calls_in_flight", &self.state.calls_in_flight.get())
+            .field("max_calls_in_flight", &self.state.max_calls_in_flight)
             .finish_non_exhaustive()
     }
 }
@@ -77,9 +109,17 @@ impl JcoEngine {
         Self::default()
     }
 
+    #[doc = max_calls_in_flight_doc!()]
+    #[must_use]
+    pub fn max_calls_in_flight(self, limit: NonZeroUsize) -> Self {
+        Self {
+            state: EngineState::new(limit),
+        }
+    }
+
     #[must_use]
     pub(crate) fn instantiations(&self) -> u64 {
-        self.instantiations.get()
+        self.state.instantiations.get()
     }
 }
 
@@ -89,10 +129,10 @@ impl Engine for JcoEngine {
         bytes: Arc<[u8]>,
     ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
         let plan = transpile_component(&bytes);
-        let instantiations = self.instantiations.clone();
+        let state = self.state.clone();
         Box::pin(async move {
             let plan = plan?;
-            compile(plan, instantiations).await
+            compile(plan, state).await
         })
     }
 }
@@ -106,7 +146,7 @@ impl Engine for JcoEngine {
 )]
 async fn compile(
     plan: TranspiledComponent,
-    instantiations: Rc<Cell<u64>>,
+    engine: Rc<EngineState>,
 ) -> Result<Arc<dyn CompiledComponent>, EngineError> {
     let names = Array::new();
     let modules = Array::new();
@@ -121,14 +161,67 @@ async fn compile(
     Ok(Arc::new(BrowserCompiled {
         runtime,
         signatures: plan.signatures,
-        instantiations,
+        engine,
     }))
 }
 
 struct BrowserCompiled {
     runtime: JsValue,
     signatures: Signatures,
-    instantiations: Rc<Cell<u64>>,
+    engine: Rc<EngineState>,
+}
+
+struct CallSlot(Rc<EngineState>);
+
+impl CallSlot {
+    fn acquire(engine: &Rc<EngineState>, call: &CallLabel<'_>) -> Result<Self, CallError> {
+        let in_flight = engine.calls_in_flight.get();
+        let limit = engine.max_calls_in_flight;
+        if in_flight >= limit.get() {
+            return Err(CallError::unavailable(format!(
+                "browser engine at its limit of {limit} calls in flight; refused {call}; retry \
+                 once calls finish or raise the limit with `JcoEngine::max_calls_in_flight`"
+            )));
+        }
+        engine.calls_in_flight.set(in_flight + 1);
+        Ok(Self(engine.clone()))
+    }
+
+    fn unless_nested(
+        engine: &Rc<EngineState>,
+        context: &InvocationContext,
+        call: &CallLabel<'_>,
+    ) -> Result<Option<Self>, CallError> {
+        if context.is_nested() {
+            Ok(None)
+        } else {
+            Self::acquire(engine, call).map(Some)
+        }
+    }
+}
+
+impl Drop for CallSlot {
+    fn drop(&mut self) {
+        let in_flight = &self.0.calls_in_flight;
+        debug_assert!(in_flight.get() > 0, "a call slot was released twice");
+        in_flight.set(in_flight.get().saturating_sub(1));
+    }
+}
+
+struct CallLabel<'a> {
+    component: &'a str,
+    interface: &'a str,
+    function: &'a str,
+}
+
+impl fmt::Display for CallLabel<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "a call to `{}.{}` of component `{}`",
+            self.interface, self.function, self.component
+        )
+    }
 }
 
 impl CompiledComponent for BrowserCompiled {
@@ -177,9 +270,19 @@ impl CompiledComponent for BrowserCompiled {
                 "missing component export `{interface}.{function}`"
             )))));
         };
+        let label = CallLabel {
+            component: &component,
+            interface: &interface,
+            function: &function,
+        };
+        let slot = match CallSlot::unless_nested(&self.engine, &context, &label) {
+            Ok(slot) => slot,
+            Err(error) => return Box::pin(std::future::ready(Err(error))),
+        };
         let resources = ResourceTracker::with_imports(imports.clone(), context.invocation_id());
         let args = lower_args_tracked(args, &signature, &resources);
         Box::pin(async move {
+            let _slot = slot;
             let args = args?;
             let import_error = Rc::new(RefCell::new(None));
             let guest_streams: Rc<RefCell<HashMap<u64, ActiveGuestStream>>> = Rc::default();
@@ -252,8 +355,9 @@ impl CompiledComponent for BrowserCompiled {
                 })
             })
                 as Box<dyn Fn(u64) -> js_sys::Promise>);
-            self.instantiations
-                .set(self.instantiations.get().saturating_add(1));
+            self.engine
+                .instantiations
+                .set(self.engine.instantiations.get().saturating_add(1));
             let result = invoke(
                 &self.runtime,
                 &interface,
@@ -754,7 +858,17 @@ mod tests {
     #[test]
     fn debug_reports_instantiations() {
         let engine = JcoEngine::new();
-        assert!(format!("{engine:?}").contains("instantiations: 0"));
+        let debug = format!("{engine:?}");
+        assert!(debug.contains("instantiations: 0"));
+        assert!(debug.contains("calls_in_flight: 0"));
+    }
+
+    #[wasm_bindgen_test]
+    fn a_limit_set_on_a_clone_leaves_the_original_alone() {
+        let engine = JcoEngine::new();
+        let limited = engine.clone().max_calls_in_flight(NonZeroUsize::MIN);
+        assert!(format!("{engine:?}").contains("max_calls_in_flight: 32"));
+        assert!(format!("{limited:?}").contains("max_calls_in_flight: 1"));
     }
 
     #[derive(Default)]

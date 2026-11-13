@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use wasm_junction_core::{
@@ -19,6 +20,15 @@ impl JcoEngine {
     #[must_use]
     pub const fn new() -> Self {
         Self
+    }
+
+    #[doc = max_calls_in_flight_doc!()]
+    ///
+    /// On targets other than WebAssembly this placeholder never runs calls, so the limit has no
+    /// effect.
+    #[must_use]
+    pub const fn max_calls_in_flight(self, _limit: NonZeroUsize) -> Self {
+        self
     }
 }
 

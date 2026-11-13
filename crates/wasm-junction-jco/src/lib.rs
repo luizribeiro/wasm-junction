@@ -7,8 +7,46 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(target_family = "wasm")]
+use std::num::NonZeroUsize;
+
 use js_component_bindgen::{AsyncMode, InstantiationMode, TranspileOpts, transpile};
 use wasm_junction_core::EngineError;
+
+#[cfg(target_family = "wasm")]
+const DEFAULT_MAX_CALLS_IN_FLIGHT: NonZeroUsize = NonZeroUsize::MIN.saturating_add(31);
+
+macro_rules! max_calls_in_flight_doc {
+    () => {
+        r"Sets how many calls this engine runs at once; the default is 32.
+
+Each call creates a WebAssembly instance, and a browser page can reserve only so many WebAssembly
+memories at once. A call that would exceed the limit fails immediately with
+[`CallErrorKind::Unavailable`](wasm_junction_core::CallErrorKind::Unavailable), naming the
+component, the function and the limit. It has already passed through middleware, but it never
+reaches the guest or its imports, and it never waits: waiting is the application's choice, at its
+own entry points. Retry once calls finish, or raise the limit when the components are small.
+
+The default sits well below the lowest per-page cap measured across browsers (see the crate
+README for the numbers and the command that measures them).
+
+The limit belongs to the engine value it is set on. Set it before handing the engine to an
+application, and use one engine per page, since the browser's cap is per page: setting it on a
+clone gives that clone a limit and a count of its own.
+
+Calls made inside a call, such as a guest calling another component, run under its slot.
+
+A slot is released exactly once, when its call ends: with a result or with an error.
+
+```
+use std::num::NonZeroUsize;
+
+use wasm_junction_jco::JcoEngine;
+
+let engine = JcoEngine::new().max_calls_in_flight(NonZeroUsize::new(16).unwrap());
+```"
+    };
+}
 
 const STREAM_LOWERER: &str = "function _lowerFlatStream(meta) {";
 const STREAM_SYMBOLS: &str = "const symbolAsyncIterator = Symbol.asyncIterator;";
