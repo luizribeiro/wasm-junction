@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use wasm_junction_core::{ImportDispatcher, InvocationContext, Resource, Val, Vals};
+use wasm_junction_core::{HeldResources, ImportDispatcher, InvocationContext, Resource, Val, Vals};
 use wasmtime::AsContextMut;
 use wasmtime::bail;
 use wasmtime::component::types::ComponentItem;
@@ -159,6 +159,9 @@ fn define_concurrent(
                         .map(WasmtimeVal::Stream),
                 })
             })
+            .map_err(|unlowered| {
+                accessor.with(|mut store| unlowered.keep_in(&mut store.get().held_resources))
+            })
         })
     })
 }
@@ -214,6 +217,7 @@ fn define_plain(
                     }
                 })
             })
+            .map_err(|unlowered| unlowered.keep_in(&mut store.data_mut().held_resources))
         })
     })
 }
@@ -245,21 +249,85 @@ async fn call(
         .map_err(wasmtime::Error::new)
 }
 
+/// Lowers an import's results into the guest's result slots.
+///
+/// When a value fails to lower, the owned handles in the result go back with the error, so the
+/// caller can keep them with the guest's and the call's cleanup drops each once.
 fn set_results(
     results: &mut [WasmtimeVal],
     values: Vals,
     result_types: &[Type],
     convert: &mut impl FnMut(Val, Option<&Type>) -> Result<WasmtimeVal, wasmtime::Error>,
-) -> Result<(), wasmtime::Error> {
+) -> Result<(), Unlowered> {
+    let owned = Val::__owned_resources(&values);
+    let unlowered = |error| Unlowered {
+        error,
+        owned: owned.clone(),
+    };
     if results.len() != values.len() {
-        bail!(
+        return Err(unlowered(wasmtime::Error::msg(format!(
             "dispatcher returned {} values for {} result slots",
             values.len(),
             results.len()
-        );
+        ))));
     }
     for (index, (result, value)) in results.iter_mut().zip(values).enumerate() {
-        *result = convert(value, result_types.get(index))?;
+        *result = convert(value, result_types.get(index)).map_err(unlowered)?;
     }
     Ok(())
+}
+
+/// A result that failed to lower, with the owned handles it carried.
+struct Unlowered {
+    error: wasmtime::Error,
+    owned: Vec<Resource>,
+}
+
+impl Unlowered {
+    /// Keeps the result's owned handles with the ones the guest holds, so the call's cleanup
+    /// drops each once, whether or not it was lowered before the failure.
+    fn keep_in(self, held: &mut HeldResources) -> wasmtime::Error {
+        for resource in self.owned {
+            held.insert_owned(resource);
+        }
+        self.error
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    const FILES: &str = "example:files/host@1.0.0";
+
+    #[test]
+    fn a_result_that_fails_to_lower_midway_keeps_every_owned_handle_once() {
+        let lowered = Resource::__owned(FILES, "file", 1);
+        let unlowered = Resource::__owned(FILES, "file", 2);
+        let held = RefCell::new(HeldResources::default());
+        let mut results = vec![WasmtimeVal::Bool(false); 2];
+
+        let error = set_results(
+            &mut results,
+            vec![
+                Val::Resource(lowered.clone()),
+                Val::Resource(unlowered.clone()),
+            ],
+            &[],
+            &mut |value, _| match value {
+                Val::Resource(file) if file.id() == 1 => {
+                    held.borrow_mut().retain_lowered(file).unwrap();
+                    Ok(WasmtimeVal::U32(1))
+                }
+                _ => Err(wasmtime::Error::msg("type mismatch: expected file")),
+            },
+        )
+        .map_err(|unlowered| unlowered.keep_in(&mut held.borrow_mut()))
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "type mismatch: expected file");
+        assert_eq!(held.borrow_mut().drain(), [lowered, unlowered]);
+    }
 }
