@@ -199,6 +199,16 @@ impl InvocationContext {
     pub const fn call_depth(&self) -> usize {
         self.call_depth
     }
+
+    /// Returns whether this invocation runs inside another one: a component calling another
+    /// through a link, or a host provider continuing the call that reached it.
+    ///
+    /// Engines use this to treat such calls as part of the operation that started them.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn is_nested(&self) -> bool {
+        self.call_depth > 0
+    }
 }
 
 #[cfg(test)]
@@ -289,5 +299,19 @@ mod tests {
         let _ = clone.get_mut::<CloneProbe>();
 
         assert_eq!(clones.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn only_descended_contexts_are_nested() {
+        let fresh =
+            InvocationContext::with(Marker(1)).with_invocation_id(InvocationId::__from_counter(3));
+        assert!(!fresh.is_nested());
+        assert!(fresh.descend().is_nested());
+        assert!(
+            fresh
+                .descend()
+                .with_invocation_id(InvocationId::__from_counter(4))
+                .is_nested()
+        );
     }
 }
