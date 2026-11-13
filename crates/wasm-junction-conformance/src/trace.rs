@@ -488,14 +488,12 @@ mod tests {
     fn channel_trace_correlates_opaque_ids_with_stable_labels() {
         let trace = Trace::default();
         let invocation = wasm_junction::InvocationId::__from_counter(1);
-        trace.event(&Event::__channel(
-            true,
+        trace.event(&Event::__channel_open(
             invocation,
             91,
             ChannelDirection::HostToGuest,
         ));
-        trace.event(&Event::__channel(
-            false,
+        trace.event(&Event::__channel_close(
             invocation,
             91,
             ChannelDirection::HostToGuest,

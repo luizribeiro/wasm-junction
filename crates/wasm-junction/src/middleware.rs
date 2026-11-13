@@ -175,27 +175,33 @@ pub enum Event {
 }
 
 impl Event {
-    /// Builds a channel event, for tests of middleware that renders events.
+    /// Builds a channel-open event, for tests of middleware that renders events.
     #[doc(hidden)]
     #[must_use]
-    pub const fn __channel(
-        open: bool,
+    pub const fn __channel_open(
         invocation: InvocationId,
         stream: u64,
         direction: ChannelDirection,
     ) -> Self {
-        if open {
-            Self::ChannelOpen {
-                invocation,
-                stream,
-                direction,
-            }
-        } else {
-            Self::ChannelClose {
-                invocation,
-                stream,
-                direction,
-            }
+        Self::ChannelOpen {
+            invocation,
+            stream,
+            direction,
+        }
+    }
+
+    /// Builds a channel-close event, for tests of middleware that renders events.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn __channel_close(
+        invocation: InvocationId,
+        stream: u64,
+        direction: ChannelDirection,
+    ) -> Self {
+        Self::ChannelClose {
+            invocation,
+            stream,
+            direction,
         }
     }
 
