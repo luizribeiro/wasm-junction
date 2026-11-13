@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::call::{check_view_function, names_function};
-use crate::{Signature, TypeError, TypedCall, Vals};
+use crate::{Signature, TypeError, TypedCall, Val, Vals};
 
 /// The result of one call, checked against the signature its target received.
 ///
@@ -73,18 +73,74 @@ impl Response {
         *self = Self::typed::<F>(self.signature.clone(), output)?;
         Ok(())
     }
+
+    /// Returns the result value, or `None` for a function that declares no result.
+    ///
+    /// Use this with [`Response::set`] in middleware that can't know the interface, such as a
+    /// tracer; with a binding, [`Response::view`] is simpler.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypeError`] when the values don't match the signature's result type.
+    pub fn get(&self) -> Result<Option<&Val>, TypeError> {
+        self.signature.check_result(&self.values)?;
+        Ok(self.values.first())
+    }
+
+    /// Converts the result value to its Rust representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypeError`] when the function declares no result, or when type checking or
+    /// conversion fails.
+    pub fn get_as<T>(&self) -> Result<T, TypeError>
+    where
+        for<'value> T: TryFrom<&'value Val, Error = TypeError>,
+    {
+        let value = self.get()?.ok_or_else(|| {
+            TypeError::new(format!(
+                "{}.{}: function has no result",
+                self.signature.interface(),
+                self.signature.function()
+            ))
+        })?;
+        T::try_from(value)
+    }
+
+    /// Replaces the result value after checking it against the signature's result type.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypeError`] without changing the response when the function declares no result
+    /// or `value` has the wrong WIT type.
+    pub fn set(&mut self, value: impl Into<Val>) -> Result<(), TypeError> {
+        let values = vec![value.into()];
+        self.signature.check_result(&values)?;
+        self.values = values;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
     use super::Response;
     use crate::test_views::{MisencodedSize, NOTES, Read};
-    use crate::{Signature, Val, ValType};
+    use crate::{InputStream, OutputStream, Signature, Val, ValType};
 
     fn signature(function: &str, result: ValType) -> Arc<Signature> {
         Arc::new(Signature::new(NOTES, function, false, [], Some(result)))
+    }
+
+    fn cleared() -> Response {
+        Response::new(
+            Arc::new(Signature::new(NOTES, "clear", false, [], None)),
+            Vec::new(),
+        )
     }
 
     fn summary() -> Response {
@@ -140,5 +196,70 @@ mod tests {
         );
         assert_eq!(other.view::<Read>(), Ok(Some("buy tea".to_owned())));
         assert_eq!(size.view::<MisencodedSize>(), Ok(Some(3)));
+    }
+
+    #[test]
+    fn get_reads_the_result_by_its_declared_type() {
+        let mistyped = Response::new(signature("read", ValType::String), vec![Val::U32(7)]);
+
+        assert_eq!(summary().get(), Ok(Some(&Val::from("buy tea"))));
+        assert_eq!(summary().get_as::<String>(), Ok("buy tea".to_owned()));
+        assert_eq!(cleared().get(), Ok(None));
+        assert!(mistyped.get().is_err());
+        assert!(summary().get_as::<u32>().is_err());
+        let error = cleared().get_as::<String>().unwrap_err();
+        assert!(error.to_string().contains("has no result"), "{error}");
+    }
+
+    #[test]
+    fn set_replaces_the_result_only_with_a_value_of_its_type() {
+        let mut response = summary();
+        let mut cleared = cleared();
+
+        response.set("[redacted]").unwrap();
+        let wrong_type = response.set(Val::U32(7)).unwrap_err();
+        let no_result = cleared.set("unexpected").unwrap_err();
+
+        assert!(
+            wrong_type.to_string().contains("expected string"),
+            "{wrong_type}"
+        );
+        assert!(
+            no_result.to_string().contains("expected no result"),
+            "{no_result}"
+        );
+        assert_eq!(response.get_as::<String>(), Ok("[redacted]".to_owned()));
+        assert_eq!(cleared.get(), Ok(None));
+    }
+
+    fn ready<F: Future>(future: F) -> F::Output {
+        match std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("a finished stream was still pending"),
+        }
+    }
+
+    #[test]
+    fn a_refused_set_leaves_a_streamed_result_readable() {
+        let tags = ValType::Stream(Some(Box::new(ValType::String)));
+        let mut response = Response::new(
+            signature("tags", tags),
+            vec![Val::from(OutputStream::from_items([
+                "rust".to_owned(),
+                "wasm".to_owned(),
+            ]))],
+        );
+        let Some(Val::Stream(stream)) = response.get().unwrap().cloned() else {
+            panic!("tags returned no stream");
+        };
+
+        let refused = response.set(Val::List(vec![Val::Stream(stream.filter_items(|_| false))]));
+
+        assert!(refused.is_err());
+        let Some(Val::Stream(mut original)) = response.get().unwrap().cloned() else {
+            panic!("the refused set replaced the stream");
+        };
+        let items = InputStream::<String>::from_handle(original.take()).unwrap();
+        assert_eq!(ready(items.read_all()).unwrap(), ["rust", "wasm"]);
     }
 }
