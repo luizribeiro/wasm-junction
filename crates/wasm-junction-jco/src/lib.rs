@@ -27,6 +27,18 @@ component, the function and the limit. It has already passed through middleware,
 reaches the guest or its imports, and it never waits: waiting is the application's choice, at its
 own entry points. Retry once calls finish, or raise the limit when the components are small.
 
+There is one exception to never waiting: a call that already holds its slot and finds the browser
+out of WebAssembly memory retries, at most ten times with pauses of at most about 0.3 s in total,
+within 500 ms, because the memory of finished calls stays reserved until garbage collection frees
+it. It waits only for the browser, never for another call, so it cannot deadlock. A stack overflow
+in a start function is also reported by browsers as a `RangeError`, so it goes through the same
+retries before failing as `Unavailable`. The default relies on these retries, and on operations
+using few instances.
+
+On Chromium, sustained bursts of calls can get this transient out-of-memory `Unavailable` even
+under the limit, because the browser frees the memory of finished calls late. Retry such a call, or
+lower your own fan-out.
+
 The default sits well below the lowest per-page cap measured across browsers (see the crate
 README for the numbers and the command that measures them).
 

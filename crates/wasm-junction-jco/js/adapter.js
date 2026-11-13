@@ -178,27 +178,44 @@ function outOfMemoryMessage(error) {
   return undefined;
 }
 
-/**
- * @param {WebAssembly.Module} module
- * @param {WebAssembly.Imports} imports
- * @returns {Promise<WebAssembly.Instance>}
- */
-async function instantiateCore(module, imports) {
-  try {
-    return await WebAssembly.instantiate(module, imports);
-  } catch (error) {
-    const message = outOfMemoryMessage(error);
-    if (message === undefined) throw error;
-    throw new InstantiationOutOfMemory(message);
-  }
-}
+const MEMORY_RETRIES = 10;
+const MEMORY_RETRY_MILLISECONDS = 500;
 
 /**
+ * Browsers count the memory of finished calls against their cap until garbage collection frees
+ * it, which in Chromium took up to about 300 ms after a failed reservation. A call that runs out
+ * of memory therefore retries with growing pauses, at most ten times and within 500 ms of its
+ * first failure, before failing.
+ *
  * @param {ComponentRuntime} runtime
  * @param {WebAssembly.Imports} imports
  * @returns {Promise<ComponentInstance>}
  */
 function instantiate(runtime, imports) {
+  let deadline = Infinity;
+  let retries = 0;
+  /**
+   * @param {WebAssembly.Module} module
+   * @param {WebAssembly.Imports} coreImports
+   * @returns {Promise<WebAssembly.Instance>}
+   */
+  async function instantiateCore(module, coreImports) {
+    for (;;) {
+      try {
+        return await WebAssembly.instantiate(module, coreImports);
+      } catch (error) {
+        const message = outOfMemoryMessage(error);
+        if (message === undefined) throw error;
+        deadline = Math.min(deadline, performance.now() + MEMORY_RETRY_MILLISECONDS);
+        if (retries === MEMORY_RETRIES || performance.now() >= deadline) {
+          throw new InstantiationOutOfMemory(message);
+        }
+        retries += 1;
+        const delay = retries === 1 ? 0 : 2 ** (retries - 2);
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  }
   return runtime.namespace.instantiate(
     name => {
       const module = runtime.modules.get(name);

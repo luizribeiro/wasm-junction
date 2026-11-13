@@ -212,13 +212,21 @@ export async function jspiSmoke(bytes) {
 
 const instantiateCore = WebAssembly.instantiate;
 
+let instantiationAttempts = 0;
+
 export function failInstantiations(count, error) {
   let remaining = count;
+  instantiationAttempts = 0;
   WebAssembly.instantiate = (...args) => {
+    instantiationAttempts += 1;
     if (remaining === 0) return instantiateCore(...args);
     remaining -= 1;
     return Promise.reject(error);
   };
+}
+
+export function attemptedInstantiations() {
+  return instantiationAttempts;
 }
 
 export function restoreInstantiations() {
@@ -237,6 +245,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = failInstantiations)]
     fn fail_instantiations(count: u32, error: JsValue);
+
+    #[wasm_bindgen(js_name = attemptedInstantiations)]
+    fn attempted_instantiations() -> u32;
 
     #[wasm_bindgen(js_name = restoreInstantiations)]
     fn restore_instantiations();
@@ -2178,4 +2189,29 @@ async fn other_instantiation_failures_stay_traps() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Trap);
+}
+
+#[wasm_bindgen_test]
+async fn instantiation_retries_while_memory_is_reclaimed() {
+    let values = summarize_while_instantiations_fail(3, JsValue::from_str("out of memory"))
+        .await
+        .unwrap();
+    assert_eq!(values, [sample_summary()]);
+}
+
+#[wasm_bindgen_test]
+async fn instantiation_retries_are_bounded() {
+    let started = js_sys::Date::now();
+    let error = summarize_while_instantiations_fail(u32::MAX, JsValue::from_str("out of memory"))
+        .await
+        .unwrap_err();
+    let elapsed = js_sys::Date::now() - started;
+
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert!(
+        attempted_instantiations() <= 11,
+        "{}",
+        attempted_instantiations()
+    );
+    assert!(elapsed < 1000.0, "{elapsed} ms");
 }
