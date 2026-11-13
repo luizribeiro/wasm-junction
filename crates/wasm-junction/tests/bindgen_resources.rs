@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use wasm_junction::__engine::{ImportDispatcher, InvocationContext, import_dispatcher};
+use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
-    App, Call, CallContext, CallError, CallErrorKind, Component, InputStream, Loaded, Middleware,
-    Next, OutputStream, Provided, Resource, TypedCall, Val, Vals,
+    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, InputStream, Loaded,
+    Middleware, Next, OutputStream, Provided, Resource, TypedCall, Val, Vals,
 };
 
 wasm_junction::bindgen!({ path: "tests/fixtures/resources/wit" });
@@ -565,6 +566,76 @@ fn resource_handle_bound_to_issuing_provider_after_relink() {
         .unwrap(),
         [Val::from("profile:Grace")]
     );
+}
+
+/// A provider written without bindings, which hands out session ids and names streamed ones.
+struct HandWrittenSessions;
+
+impl Provider for HandWrittenSessions {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Vals, CallError>> {
+        Box::pin(async move {
+            match call.function() {
+                "[constructor]session" => Ok(vec![Val::Resource(Resource::__owned(
+                    resources::INTERFACE,
+                    "session",
+                    7,
+                ))]),
+                "consume-stream" => {
+                    let Val::Stream(mut stream) = call.args().get("values")?.clone() else {
+                        return Err(CallError::trap("values is not a stream"));
+                    };
+                    let sessions = InputStream::<Resource>::from_handle(stream.take())?
+                        .read_all()
+                        .await?;
+                    Ok(vec![Val::List(
+                        sessions
+                            .iter()
+                            .map(|session| Val::from(format!("session#{}", session.id())))
+                            .collect(),
+                    )])
+                }
+                function => Err(CallError::refused(format!("unexpected `{function}`"))),
+            }
+        })
+    }
+}
+
+#[test]
+fn a_hand_written_provider_reads_only_its_own_streamed_handles() {
+    let host = Arc::new(ResourceHost::default());
+    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let plugin = load_plugin(
+        &app,
+        "plugin",
+        provided(resources::INTERFACE, HandWrittenSessions),
+    );
+    let other = load_plugin(&app, "other", resources::provider(host.clone()));
+    let own = open_session(&plugin, "Ada");
+    let foreign = open_session(&other, "Grace");
+
+    let names = call_plugin(
+        &plugin,
+        "consume-stream",
+        vec![OutputStream::from_items([own]).into()],
+    )
+    .unwrap();
+    let error = call_plugin(
+        &plugin,
+        "consume-stream",
+        vec![OutputStream::from_items([foreign]).into()],
+    )
+    .unwrap_err();
+
+    assert_eq!(names, [Val::List(vec![Val::from("session#7")])]);
+    assert!(
+        error.to_string().contains("not issued by the provider"),
+        "{error}"
+    );
+    assert_eq!(*host.dropped.lock().unwrap(), ["Grace"]);
 }
 
 struct RelinkedPlugin {
