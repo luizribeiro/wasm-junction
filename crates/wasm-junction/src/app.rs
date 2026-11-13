@@ -956,6 +956,16 @@ impl App {
         }
     }
 
+    /// Delivers `event` to every middleware even when a hook panics, keeping the first panic.
+    fn emit_catching(&self, event: &Event, first_panic: &mut Option<Box<dyn Any + Send>>) {
+        for middleware in self.0.middleware.iter() {
+            record_panic(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| middleware.event(event))),
+                first_panic,
+            );
+        }
+    }
+
     fn next_lifecycle_event(&self) -> u64 {
         self.0
             .lifecycle_events
@@ -1002,14 +1012,7 @@ impl App {
                 ticket: pending.ticket,
             };
             drop_retired(&mut pending.retired, &mut first_panic);
-            for middleware in self.0.middleware.iter() {
-                record_panic(
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        middleware.event(&pending.event);
-                    })),
-                    &mut first_panic,
-                );
-            }
+            self.emit_catching(&pending.event, &mut first_panic);
             drop(delivery);
         }
         if let Some(panic) = first_panic {
