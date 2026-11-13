@@ -251,6 +251,74 @@ fn opens_a_session(call: &Call) -> bool {
     call.interface() == SESSION_KEYS && call.function() == "[constructor]session"
 }
 
+/// Once armed, holds the next session the provider opens instead of passing it to the guest, as
+/// middleware that inspects a result before a slow audit write would.
+#[derive(Clone, Default)]
+struct HoldOpenedSession {
+    armed: Arc<AtomicBool>,
+    holding: Arc<AtomicBool>,
+}
+
+impl Middleware for HoldOpenedSession {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        let holds = opens_a_session(&call) && self.armed.swap(false, Ordering::Relaxed);
+        let response = next.run(call).await?;
+        if holds {
+            self.holding.store(true, Ordering::Relaxed);
+            std::future::pending::<()>().await;
+        }
+        Ok(response)
+    }
+}
+
+/// Drops calls while a session is on its way between the guest and the provider: passed by the
+/// guest to an import that waits for consent, and opened by the provider but held by middleware
+/// before it reaches the guest.
+///
+/// Each session must be dropped once, at the provider that opened it.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails or a session is not dropped exactly once.
+pub async fn run_dropped_sessions_in_flight(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let gate = ConsentGate::new(SESSION_KEYS, "close");
+    let hold = HoldOpenedSession::default();
+    let trace = Trace::default();
+    let app = App::builder()
+        .engine(engine)
+        .middleware(trace.clone())
+        .middleware(gate.clone())
+        .middleware(hold.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let keys = SessionKeys::new("key-1");
+    let signer = load_session_signer(&app, "signer", &keys).await?;
+
+    gate.park_next().map_err(FixtureError::source)?;
+    {
+        let call = signer.call(SESSION_CLIENT, "close-across-gate", Vec::new());
+        let mut call = std::pin::pin!(call);
+        drive_until(call.as_mut(), "consent to close", || gate.is_parked()).await?;
+    }
+    gate.release();
+    expect_sessions(&keys, [1, 0, 1])?;
+    expect_resource_drops(&trace, 1)?;
+
+    hold.armed.store(true, Ordering::Relaxed);
+    {
+        let call = signer.call(SESSION_CLIENT, "keep-across-gate", Vec::new());
+        let mut call = std::pin::pin!(call);
+        drive_until(call.as_mut(), "the held session", || {
+            hold.holding.load(Ordering::Relaxed)
+        })
+        .await?;
+    }
+    expect_sessions(&keys, [2, 0, 2])?;
+    expect_resource_drops(&trace, 2)
+}
+
 /// Refuses every session the provider opens, after the provider opened it.
 struct RefuseOpenedSession;
 

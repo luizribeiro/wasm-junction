@@ -31,7 +31,7 @@ mod issuers;
 mod lifecycle;
 mod nested;
 
-use issuers::{Delivery, IssuerCheck, owned_resources, record_issuer};
+use issuers::{Delivery, InFlight, IssuerCheck, record_issuer};
 
 use nested::{find_leaf, try_for_each_leaf_mut};
 
@@ -652,28 +652,19 @@ impl App {
         args: Vals,
     ) -> Result<Vals, CallError> {
         let context = self.ensure_invocation_id(context)?;
-        let owned = owned_resources(&args);
-        let delivery = Delivery::default();
+        let cx = CallContext::new(Caller::Component(caller.component.clone()), context.clone());
+        let in_flight = InFlight::new(self, cx, &args);
         let result = self
             .route_import(
                 caller,
-                context.clone(),
+                context,
                 interface,
                 function,
                 args,
-                &delivery,
+                in_flight.delivery(),
             )
             .await;
-        result.map_err(|error| {
-            let mut stranded = if delivery.happened() {
-                Vec::new()
-            } else {
-                owned
-            };
-            stranded.extend(delivery.take_returned());
-            let cx = CallContext::new(Caller::Component(caller.component.clone()), context);
-            self.release_resources(&cx, stranded, error)
-        })
+        in_flight.settle(result)
     }
 
     #[cfg_attr(
@@ -853,21 +844,38 @@ impl App {
         provider.drop_resource(cx, resource)
     }
 
-    /// Drops owned handles that never reached a provider, at their issuers.
+    /// Drops owned handles that never reached a provider, at their issuers, and adds any drop
+    /// that fails to `error`.
     fn release_resources(
         &self,
         cx: &CallContext,
         resources: Vec<Resource>,
-        mut error: CallError,
+        error: CallError,
     ) -> CallError {
-        for resource in resources {
-            if let Some(provider) = HostProvider::issuer_of(&resource)
-                && let Err(cleanup) = self.drop_at(cx, &provider, resource)
-            {
-                error = error.with_cleanup_error(cleanup);
-            }
-        }
+        let mut panics = CleanupPanics::default();
+        let error = self
+            .drop_stranded(cx, resources, &mut panics)
+            .into_iter()
+            .fold(error, CallError::with_cleanup_error);
+        panics.finish();
         error
+    }
+
+    /// Drops owned handles that never reached a provider, at their issuers, and returns the drops
+    /// that failed. A drop that panics leaves the others to run.
+    fn drop_stranded(
+        &self,
+        cx: &CallContext,
+        resources: Vec<Resource>,
+        panics: &mut CleanupPanics,
+    ) -> Vec<CallError> {
+        resources
+            .into_iter()
+            .filter_map(|resource| {
+                let provider = HostProvider::issuer_of(&resource)?;
+                panics.run(|| self.drop_at(cx, &provider, resource))?.err()
+            })
+            .collect()
     }
 
     fn emit_engine_event(&self, event: EngineEvent) {
@@ -4846,5 +4854,92 @@ mod tests {
 
         assert_eq!(error.kind(), crate::CallErrorKind::Refused);
         assert!(store.dropped().is_empty());
+    }
+
+    /// Waits for consent before the rest of the chain, and never gets it.
+    struct AwaitConsent;
+
+    impl Middleware for AwaitConsent {
+        async fn call(&self, _call: Call, _next: crate::Next) -> Result<Response, CallError> {
+            std::future::pending().await
+        }
+    }
+
+    /// Holds every result for a slow audit write that never finishes.
+    struct HoldResult;
+
+    impl Middleware for HoldResult {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            next.run(call).await?;
+            std::future::pending().await
+        }
+    }
+
+    /// Calls the rest of the chain twice and answers with the second result, as a retry would.
+    struct CallTwice;
+
+    impl Middleware for CallTwice {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            next.clone().run(call.clone()).await?;
+            next.run(call).await
+        }
+    }
+
+    fn dropped_while_pending(imports: &GenerationImports, function: &str, args: Vals) {
+        let mut import = call_sessions(imports, function, args);
+        assert!(poll_once(&mut import).is_pending());
+        drop(import);
+    }
+
+    #[test]
+    fn a_dropped_import_drops_a_session_that_never_reached_the_provider_once() {
+        let store = SessionStore::default();
+        let (imports, issuer) = session_guest(AwaitConsent, &store);
+
+        dropped_while_pending(&imports, "close", vec![issued_session(4, &issuer)]);
+
+        assert_eq!(store.dropped(), [4]);
+    }
+
+    #[test]
+    fn a_dropped_import_drops_a_session_the_provider_returned_once() {
+        let store = SessionStore::default();
+        let (imports, _) = session_guest(HoldResult, &store);
+
+        dropped_while_pending(&imports, "open", Vec::new());
+
+        assert_eq!(store.dropped(), [0]);
+    }
+
+    #[test]
+    fn a_session_from_a_discarded_response_is_dropped_once() {
+        let store = SessionStore::default();
+        let (imports, _) = session_guest(CallTwice, &store);
+
+        let values = run_to_end(call_sessions(&imports, "open", Vec::new())).unwrap();
+
+        assert!(matches!(&values[..], [Val::Resource(session)] if session.id() == 1));
+        assert_eq!(store.dropped(), [0]);
+    }
+
+    #[test]
+    fn a_panicking_drop_leaves_the_other_dropped_sessions_to_drop() {
+        let store = SessionStore {
+            panics_on_first_drop: true,
+            ..SessionStore::default()
+        };
+        let (imports, issuer) = session_guest(AwaitConsent, &store);
+
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dropped_while_pending(
+                &imports,
+                "close-both",
+                vec![issued_session(4, &issuer), issued_session(5, &issuer)],
+            );
+        }))
+        .unwrap_err();
+
+        assert_eq!(panic_message(&*panic), Some("session store poisoned"));
+        assert_eq!(store.dropped(), [4, 5]);
     }
 }

@@ -2,12 +2,12 @@ use std::cell::RefCell;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-use wasm_junction_core::{InvocationContext, ResourceIssuer, StreamHandle};
+use wasm_junction_core::{CleanupPanics, InvocationContext, ResourceIssuer, StreamHandle};
 
 use super::nested::{find_leaf, try_for_each_leaf_mut};
 use super::{App, lock_or_recover};
 use crate::provider::HostProvider;
-use crate::{CallContext, CallError, Caller, Resource, ResourceOwnership, Val, ValType};
+use crate::{CallContext, CallError, Caller, Resource, ResourceOwnership, Val, ValType, Vals};
 
 /// What became of an imported call's owned handles on their way to a host provider and back.
 #[derive(Clone, Default)]
@@ -40,6 +40,96 @@ impl Delivery {
     pub(super) fn take_returned(&self) -> Vec<Resource> {
         std::mem::take(&mut lock_or_recover(&self.0).returned)
     }
+}
+
+/// The owned handles of one imported call, until it settles.
+///
+/// A handle the guest passed belongs to the provider once the call reaches it, and the framework
+/// never drops it after that, even if the provider's future is dropped. Until then, and for every
+/// handle the provider returns, the call is responsible:
+///
+/// - if the call fails, or is dropped before it settles, the guest's handles that never reached
+///   the provider and every handle the provider returned are dropped at their issuers;
+/// - if the call returns, the handles the provider returned that are missing from the final
+///   result, because middleware retried the call or replaced its response, are dropped at their
+///   issuers.
+///
+/// Each handle is dropped once. A drop that panics leaves the others to run.
+pub(super) struct InFlight<'a> {
+    app: &'a App,
+    cx: CallContext,
+    arguments: Vec<Resource>,
+    delivery: Delivery,
+    settled: bool,
+}
+
+impl<'a> InFlight<'a> {
+    pub(super) fn new(app: &'a App, cx: CallContext, args: &[Val]) -> Self {
+        Self {
+            app,
+            cx,
+            arguments: owned_resources(args),
+            delivery: Delivery::default(),
+            settled: false,
+        }
+    }
+
+    pub(super) const fn delivery(&self) -> &Delivery {
+        &self.delivery
+    }
+
+    /// Passes a returned result on, or releases the stranded handles of a failed one.
+    pub(super) fn settle(mut self, result: Result<Vals, CallError>) -> Result<Vals, CallError> {
+        self.settled = true;
+        match result {
+            Ok(values) => {
+                let delivered = owned_resources(&values);
+                let discarded = self
+                    .delivery
+                    .take_returned()
+                    .into_iter()
+                    .filter(|returned| !delivered.iter().any(|value| same_handle(value, returned)))
+                    .collect();
+                self.drop_unreported(discarded);
+                Ok(values)
+            }
+            Err(error) => {
+                let stranded = self.stranded();
+                Err(self.app.release_resources(&self.cx, stranded, error))
+            }
+        }
+    }
+
+    fn stranded(&mut self) -> Vec<Resource> {
+        let mut stranded = if self.delivery.happened() {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.arguments)
+        };
+        stranded.extend(self.delivery.take_returned());
+        stranded
+    }
+
+    /// Drops handles when there is no error left to report a failed drop in; middleware still
+    /// sees each drop attempted.
+    fn drop_unreported(&self, resources: Vec<Resource>) {
+        let mut panics = CleanupPanics::default();
+        drop(self.app.drop_stranded(&self.cx, resources, &mut panics));
+        panics.finish();
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            let stranded = self.stranded();
+            self.drop_unreported(stranded);
+        }
+    }
+}
+
+fn same_handle(left: &Resource, right: &Resource) -> bool {
+    left == right && left.__issuer() == right.__issuer()
 }
 
 /// Returns the owned handles in `values`, which must be dropped if they never reach a provider.

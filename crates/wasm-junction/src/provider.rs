@@ -28,6 +28,17 @@ pub trait Provider: HostBound {
     /// The context identifies the component that released the handle and carries its invocation
     /// data.
     ///
+    /// # Cancellation
+    ///
+    /// When a call is dropped, this runs synchronously from a `Drop`, on the thread that drops the
+    /// call, for each handle the guest still owned and each handle on its way between the guest
+    /// and this provider. Don't block in it, and don't panic: a panic leaves the other drops to
+    /// run, then carries on unless that thread is already unwinding.
+    ///
+    /// A handle passed to [`Provider::call`] is the provider's from then on. If the future of
+    /// that call is dropped, the framework does not drop the handle; release it in the provider,
+    /// for example from that future's own `Drop`.
+    ///
     /// # Errors
     ///
     /// Returns a [`CallError`] when the resource type or id is unknown.
