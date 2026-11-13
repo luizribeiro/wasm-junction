@@ -2983,6 +2983,10 @@ mod tests {
             Vec::new()
         }
 
+        fn export_signature(&self, interface: &str, function: &str) -> Option<Arc<Signature>> {
+            self.import_signature(interface, function)
+        }
+
         fn call(
             &self,
             _imports: Arc<dyn ImportDispatcher>,
@@ -3978,6 +3982,57 @@ mod tests {
                 Arc::from(NOTES),
                 Arc::from("read"),
                 vec!["daily".into()],
+            )
+        });
+    }
+
+    #[test]
+    fn a_component_import_has_its_own_token_under_its_guest() {
+        const TRANSLATOR: &str = "example:translation/translator@1.0.0";
+        let translate = Arc::new(Signature::new(
+            TRANSLATOR,
+            "translate",
+            false,
+            [(Arc::from("text"), crate::ValType::String)],
+            Some(crate::ValType::String),
+        ));
+        let kept = KeptChain::default();
+        let app = app_with(KeepForLater(kept.clone()), &Events::default());
+        let translator = LoadedComponent {
+            name: Arc::from("translator"),
+            identity: Arc::new(()),
+            generation: Arc::new(Generation {
+                validation_identity: Arc::new(()),
+                imports: Vec::new(),
+                exports: vec![Arc::from(TRANSLATOR)],
+                compiled: Arc::new(SignatureComponent(translate.clone())),
+            }),
+            links: LinkTable::default(),
+        };
+        let mut links = LinkTable::default();
+        links.entries.insert(
+            TRANSLATOR.to_owned(),
+            LinkedProvider::Component(ComponentLink {
+                name: translator.name.clone(),
+                identity: translator.identity.clone(),
+                validated_generation: translator.generation.validation_identity.clone(),
+            }),
+        );
+        lock_or_recover(&app.0.components).insert("translator".into(), translator);
+        let imports = guest_importing(
+            &app,
+            TRANSLATOR,
+            links,
+            Arc::new(SignatureComponent(translate)),
+        );
+
+        assert_import_has_its_own_token(&imports, &kept, |imports, guest| {
+            imports.call(
+                guest,
+                Arc::from("guest"),
+                Arc::from(TRANSLATOR),
+                Arc::from("translate"),
+                vec!["bonjour".into()],
             )
         });
     }
