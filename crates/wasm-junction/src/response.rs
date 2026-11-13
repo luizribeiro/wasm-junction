@@ -25,14 +25,17 @@ impl Response {
         Self { signature, values }
     }
 
+    pub(crate) fn checked(signature: Arc<Signature>, values: Vals) -> Result<Self, TypeError> {
+        signature.check_result(&values)?;
+        Ok(Self::new(signature, values))
+    }
+
     pub(crate) fn typed<F: TypedCall>(
         signature: Arc<Signature>,
         output: F::Output,
     ) -> Result<Self, TypeError> {
         check_view_function::<F>(&signature)?;
-        let values = F::output(output);
-        signature.check_result(&values)?;
-        Ok(Self::new(signature, values))
+        Self::checked(signature, F::output(output))
     }
 
     /// Returns the signature of the function this response answers.
@@ -114,9 +117,7 @@ impl Response {
     /// Returns [`TypeError`] without changing the response when the function declares no result
     /// or `value` has the wrong WIT type.
     pub fn set(&mut self, value: impl Into<Val>) -> Result<(), TypeError> {
-        let values = vec![value.into()];
-        self.signature.check_result(&values)?;
-        self.values = values;
+        *self = Self::checked(self.signature.clone(), vec![value.into()])?;
         Ok(())
     }
 }

@@ -467,12 +467,28 @@ impl Call {
     /// Answers this call with a typed result for `T`, so a middleware can return it without
     /// running the rest of the chain.
     ///
+    /// Without a binding, use [`Call::respond_with`].
+    ///
     /// # Errors
     ///
     /// Returns [`TypeError`] when `T` names another function or `output` doesn't match the
     /// signature.
     pub fn respond<T: TypedCall>(&self, output: T::Output) -> Result<Response, TypeError> {
         Response::typed::<T>(self.signature.clone(), output)
+    }
+
+    /// Answers this call with a result value, or `None` for a function without a result.
+    ///
+    /// `respond_with(None)` answers a function that declares no result.
+    ///
+    /// Use this to short-circuit calls in middleware that can't know the interface; with a
+    /// binding, [`Call::respond`] is simpler.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypeError`] when `result` doesn't match the signature's result type.
+    pub fn respond_with(&self, result: Option<Val>) -> Result<Response, TypeError> {
+        Response::checked(self.signature.clone(), result.into_iter().collect())
     }
 }
 
@@ -656,6 +672,28 @@ mod tests {
         let error = size.respond::<test_views::MisencodedSize>(4).unwrap_err();
 
         assert!(error.to_string().contains("expected u32"), "{error}");
+    }
+
+    #[test]
+    fn respond_with_checks_the_value_against_the_result_type() {
+        let read = Call::new(
+            Caller::Host,
+            "notebook",
+            Arc::new(Signature::new(
+                "example:notes/notes@1.0.0",
+                "read",
+                false,
+                [(Arc::from("name"), ValType::String)],
+                Some(ValType::String),
+            )),
+            vec![Val::from("daily")],
+        );
+
+        let response = read.respond_with(Some(Val::from("buy tea"))).unwrap();
+
+        assert_eq!(response.get(), Ok(Some(&Val::from("buy tea"))));
+        assert!(read.respond_with(Some(Val::U32(7))).is_err());
+        assert!(read.respond_with(None).is_err());
     }
 
     #[test]
