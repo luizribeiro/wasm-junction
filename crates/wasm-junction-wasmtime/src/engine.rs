@@ -785,6 +785,48 @@ mod tests {
         }
     }
 
+    /// Stands in for a host import parked inside a store, and records when it is dropped.
+    struct ParkedImport(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for ParkedImport {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    impl wasmtime::component::AccessorTask<u32> for ParkedImport {
+        async fn run(self, _accessor: &wasmtime::component::Accessor<u32>) -> wasmtime::Result<()> {
+            std::future::pending().await
+        }
+    }
+
+    #[test]
+    fn a_dropped_run_concurrent_leaves_host_data_usable_and_parked_tasks_in_the_store() {
+        let mut config = Config::new();
+        config.concurrency_support(true);
+        let mut store = Store::new(&RuntimeEngine::new(&config).unwrap(), 0_u32);
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let parked = ParkedImport(dropped.clone());
+        {
+            let mut run = std::pin::pin!(store.run_concurrent(async move |accessor| {
+                accessor.spawn(parked).unwrap();
+                std::future::pending::<()>().await;
+            }));
+            let waker = Waker::noop();
+            assert!(
+                run.as_mut()
+                    .poll(&mut Context::from_waker(waker))
+                    .is_pending()
+            );
+        }
+
+        *store.data_mut() += 1;
+        assert_eq!(*store.data(), 1);
+        assert!(!dropped.load(Ordering::Relaxed));
+        drop(store);
+        assert!(dropped.load(Ordering::Relaxed));
+    }
+
     #[test]
     fn compiles_component_once_without_instantiating_it() {
         let engine = WasmtimeEngine::new().unwrap();
