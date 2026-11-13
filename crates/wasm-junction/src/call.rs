@@ -3,8 +3,8 @@ use std::fmt::{self, Display};
 use std::sync::Arc;
 
 use crate::{
-    CallError, EditableFact, Extensions, Facts, InvocationId, Signature, TypeError, Val, ValType,
-    Vals,
+    CallError, EditableFact, Extensions, Facts, InvocationId, Response, Signature, TypeError, Val,
+    ValType, Vals,
 };
 use wasm_junction_core::EngineFacts;
 
@@ -463,6 +463,17 @@ impl Call {
         self.args = declared;
         Ok(())
     }
+
+    /// Answers this call with a typed result for `T`, so a middleware can return it without
+    /// running the rest of the chain.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TypeError`] when `T` names another function or `output` doesn't match the
+    /// signature.
+    pub fn respond<T: TypedCall>(&self, output: T::Output) -> Result<Response, TypeError> {
+        Response::typed::<T>(self.signature.clone(), output)
+    }
 }
 
 impl Display for Call {
@@ -534,6 +545,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::{Call, Caller, TypedCall};
+    use crate::test_views;
     use crate::{Signature, TypeError, Val, ValType, Vals};
     use wasm_junction_core::EngineFacts;
     use wasm_junction_core::wasi::http::{Method, OutgoingRequest};
@@ -606,6 +618,44 @@ mod tests {
 
         assert_eq!(clone.facts().get::<OutgoingRequest>(), Some(&expected));
         assert_eq!(call.facts().get::<OutgoingRequest>(), Some(&expected));
+    }
+
+    #[test]
+    fn respond_answers_only_the_called_function() {
+        let call = |function| {
+            Call::new(
+                Caller::Host,
+                "service",
+                signature(function),
+                vec![Val::from("value")],
+            )
+        };
+
+        let response = call(TextView::FUNCTION).respond::<TextView>(()).unwrap();
+        let error = call("other").respond::<TextView>(()).unwrap_err();
+
+        assert_eq!(response.view::<TextView>(), Ok(Some(())));
+        assert!(error.to_string().contains("does not match"), "{error}");
+    }
+
+    #[test]
+    fn respond_refuses_a_value_of_the_wrong_type() {
+        let size = Call::new(
+            Caller::Host,
+            "notebook",
+            Arc::new(Signature::new(
+                test_views::NOTES,
+                "size",
+                false,
+                [],
+                Some(ValType::U32),
+            )),
+            Vec::new(),
+        );
+
+        let error = size.respond::<test_views::MisencodedSize>(4).unwrap_err();
+
+        assert!(error.to_string().contains("expected u32"), "{error}");
     }
 
     #[test]
