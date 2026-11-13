@@ -771,7 +771,7 @@ impl App {
         );
         let (liveness, invocation) = match invocation {
             Some((invocation, liveness)) => (liveness, Some(invocation)),
-            None => (context.liveness().clone(), None),
+            None => (context.liveness().child(), None),
         };
         self.dispatch(target, call, liveness, invocation).await
     }
@@ -806,7 +806,7 @@ impl App {
             )
             .with_engine_facts(facts),
         );
-        let liveness = context.liveness().clone();
+        let liveness = context.liveness().child();
         self.dispatch(
             Arc::new(EngineTarget { target, context }),
             call,
@@ -3772,6 +3772,117 @@ mod tests {
             .middleware(middleware)
             .build()
             .unwrap()
+    }
+
+    type PendingImport<'a> = BoxFuture<'a, Result<Vals, CallError>>;
+
+    fn guest_importing(
+        app: &App,
+        interface: &str,
+        links: LinkTable,
+        compiled: Arc<dyn CompiledComponent>,
+    ) -> GenerationImports {
+        lock_or_recover(&app.0.components).insert(
+            "guest".into(),
+            LoadedComponent {
+                name: Arc::from("guest"),
+                identity: Arc::new(()),
+                generation: Arc::new(Generation {
+                    validation_identity: Arc::new(()),
+                    imports: vec![Arc::from(interface)],
+                    exports: Vec::new(),
+                    compiled,
+                }),
+                links,
+            },
+        );
+        GenerationImports::new(app, &lock_or_recover(&app.0.components)["guest"])
+    }
+
+    /// Checks that dropping an import leaves the guest that made it alive, and that cancelling
+    /// the guest cancels the import, through the chain `KeepForLater` kept from each import.
+    fn assert_import_has_its_own_token(
+        imports: &GenerationImports,
+        kept: &KeptChain,
+        start: impl for<'a> Fn(&'a GenerationImports, InvocationContext) -> PendingImport<'a>,
+    ) {
+        let refused_after = |cancel: &dyn Fn(PendingImport<'_>, &InvocationContext)| {
+            let guest =
+                InvocationContext::default().with_invocation_id(InvocationId::__from_counter(1));
+            let mut import = start(imports, guest.clone());
+            assert!(poll_once(&mut import).is_pending());
+            cancel(import, &guest);
+            let (next, call) = kept.lock().unwrap().take().unwrap();
+            assert_eq!(
+                run_to_end(next.run(call)).unwrap_err().kind(),
+                crate::CallErrorKind::Cancelled
+            );
+            guest
+        };
+
+        let guest = refused_after(&|import, _| drop(import));
+        assert!(!guest.liveness().is_cancelled());
+        refused_after(&|_import, guest| guest.liveness().cancel());
+    }
+
+    #[test]
+    fn a_host_import_has_its_own_token_under_its_guest() {
+        const NOTES: &str = "example:notes/notes@1.0.0";
+        let read = Arc::new(Signature::new(
+            NOTES,
+            "read",
+            false,
+            [(Arc::from("name"), crate::ValType::String)],
+            Some(crate::ValType::String),
+        ));
+        let kept = KeptChain::default();
+        let app = app_with(KeepForLater(kept.clone()), &Events::default());
+        let imports = guest_importing(
+            &app,
+            NOTES,
+            signature_links(NOTES, read.clone()),
+            Arc::new(SignatureComponent(read)),
+        );
+
+        assert_import_has_its_own_token(&imports, &kept, |imports, guest| {
+            imports.call(
+                guest,
+                Arc::from("guest"),
+                Arc::from(NOTES),
+                Arc::from("read"),
+                vec!["daily".into()],
+            )
+        });
+    }
+
+    #[test]
+    #[cfg(feature = "wasi")]
+    fn an_engine_import_has_its_own_token_under_its_guest() {
+        const SETTINGS: &str = "system:settings/config@1.0.0";
+        let kept = KeptChain::default();
+        let app = app_with(KeepForLater(kept.clone()), &Events::default());
+        let links = LinkTable {
+            entries: HashMap::from([(
+                SETTINGS.to_owned(),
+                LinkedProvider::Engine {
+                    provider: "settings",
+                },
+            )]),
+            wasi: None,
+        };
+        let imports = guest_importing(&app, SETTINGS, links, Arc::new(StreamGeneration));
+
+        assert_import_has_its_own_token(&imports, &kept, |imports, guest| {
+            imports.call_engine(EngineCall::new(
+                guest,
+                Arc::from("guest"),
+                Arc::from(SETTINGS),
+                Arc::from("read"),
+                vec!["theme".into()],
+                crate::__engine::EngineFacts::none(),
+                Arc::new(EchoTarget),
+            ))
+        });
     }
 
     #[test]
