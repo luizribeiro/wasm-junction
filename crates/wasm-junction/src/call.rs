@@ -347,6 +347,10 @@ impl Call {
     /// The caller, callee, and arguments are preserved. Replace the arguments separately when the
     /// target function has a different parameter shape.
     ///
+    /// The result is checked against the rerouted function, but the caller still expects the
+    /// original function's result. Reroute only to a function with the same result type: a guest
+    /// handed a result of another type traps, on every engine.
+    ///
     /// # Errors
     ///
     /// Returns [`TypeError`] without changing the route when the current declared arguments do not
