@@ -3518,6 +3518,32 @@ mod tests {
         }
     }
 
+    /// A summarizer that asks `translator`, which never answers, for a translation.
+    struct CallTranslator {
+        app: App,
+        translator: Hang,
+        liveness: Liveness,
+    }
+
+    impl CallTarget for CallTranslator {
+        fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            let translate = Call::new(
+                Caller::Component(Arc::from("summarizer")),
+                "translator",
+                routing_signature("translate", crate::ValType::String),
+                Vec::new(),
+            );
+            let nested = self.app.dispatch(
+                Arc::new(self.translator.clone()),
+                translate,
+                self.liveness.clone(),
+                Some(InvocationId::__from_counter(2)),
+            );
+            let signature = call.shared_signature();
+            Box::pin(async move { Ok(Response::new(signature, nested.await?)) })
+        }
+    }
+
     fn summarize_call() -> Call {
         Call::new(
             Caller::Host,
@@ -3553,6 +3579,44 @@ mod tests {
         assert_eq!(
             invocation_ends(&events),
             [(invocation, InvocationOutcome::Cancelled)]
+        );
+    }
+
+    #[test]
+    fn a_dropped_nested_call_ends_before_the_call_that_made_it() {
+        let events = Events::default();
+        let app = recording_app(&events);
+        let translator = Hang::new(&events);
+        let summary = Liveness::default();
+        let translation = summary.child();
+        let mut call = app.dispatch(
+            Arc::new(CallTranslator {
+                app: app.clone(),
+                translator: translator.clone(),
+                liveness: translation.clone(),
+            }),
+            summarize_call(),
+            summary,
+            Some(InvocationId::__from_counter(1)),
+        );
+
+        assert!(poll_once(&mut call).is_pending());
+        drop(call);
+
+        assert!(translation.is_cancelled());
+        assert_eq!(translator.cleaned_up_after(), Some(0));
+        assert_eq!(
+            invocation_ends(&events),
+            [
+                (
+                    InvocationId::__from_counter(2),
+                    InvocationOutcome::Cancelled
+                ),
+                (
+                    InvocationId::__from_counter(1),
+                    InvocationOutcome::Cancelled
+                )
+            ]
         );
     }
 
