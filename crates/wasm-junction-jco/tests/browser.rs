@@ -229,6 +229,16 @@ export function attemptedInstantiations() {
   return instantiationAttempts;
 }
 
+export function countLiveMemories(limit) {
+  const memories = [];
+  try {
+    while (memories.length < limit) memories.push(new WebAssembly.Memory({ initial: 1 }));
+  } catch {
+    // The browser refused one more memory; the count so far is the measurement.
+  }
+  return memories.length;
+}
+
 export function restoreInstantiations() {
   WebAssembly.instantiate = instantiateCore;
 }
@@ -251,6 +261,9 @@ extern "C" {
 
     #[wasm_bindgen(js_name = restoreInstantiations)]
     fn restore_instantiations();
+
+    #[wasm_bindgen(js_name = countLiveMemories)]
+    fn count_live_memories(limit: u32) -> u32;
 }
 
 struct FailingInstantiations;
@@ -2262,4 +2275,12 @@ async fn held_writer(engine: JcoEngine) -> (HoldImport, Loaded, Loaded) {
 
 fn write(writer: &Loaded) -> PendingCall<'_> {
     Box::pin(writer.call(WRITER, "write", vec![Val::from("draft")]))
+}
+
+#[wasm_bindgen_test]
+#[ignore = "measures the browser; run it explicitly with --include-ignored"]
+fn live_webassembly_memory_cap() {
+    let memories = count_live_memories(4096);
+    wasm_bindgen_test::console_log!("live WebAssembly memories a page holds: {memories}");
+    assert!(memories > DEFAULT_MAX_CALLS_IN_FLIGHT.try_into().unwrap());
 }
