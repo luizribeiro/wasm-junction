@@ -50,7 +50,9 @@ pub use cancel::{
 };
 pub use consent::ConsentGate;
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
-pub use parked::run_dropped_nested_call;
+pub use parked::{
+    run_dropped_nested_call, run_many_parked_async_calls, run_many_parked_sync_calls,
+};
 pub use relink::{KeyStore, OpenGate, SessionKeys};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;

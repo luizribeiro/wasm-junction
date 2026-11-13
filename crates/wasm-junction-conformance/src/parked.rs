@@ -1,14 +1,18 @@
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
 use wasm_junction::__engine::Engine;
 use wasm_junction::{
-    App, Call, CallError, Component, Event, Loaded, Middleware, Next, Response, Val,
+    App, Call, CallError, Component, Event, Loaded, Middleware, Next, Response, Val, Vals,
 };
 
 use crate::cancel::drive_until;
-use crate::{DECORATION, FixtureError, RoutedHost, WRITER, translator_component, writer_component};
+use crate::{
+    DECORATION, FixtureError, RoutedHost, TRANSLATOR, WRITER, translator_component,
+    writer_component,
+};
 
 /// The text whose decoration waits for the test to release it.
 const HELD: &str = "held for review";
@@ -181,4 +185,107 @@ pub async fn run_dropped_nested_call(engine: impl Engine + 'static) -> Result<()
         ));
     }
     Ok(())
+}
+
+type PendingCall<'a> = Pin<Box<dyn Future<Output = Result<Vals, CallError>> + 'a>>;
+
+/// Polls every call until `parked` decorations wait, failing if any call completes.
+async fn park_all(
+    calls: &mut [PendingCall<'_>],
+    held: &HeldDecorations,
+    parked: usize,
+) -> Result<(), FixtureError> {
+    poll_fn(|context| {
+        for call in calls.iter_mut() {
+            if let Poll::Ready(result) = call.as_mut().poll(context) {
+                return Poll::Ready(Err(FixtureError::new(format!(
+                    "a held call completed: {result:?}"
+                ))));
+            }
+        }
+        if held.parked() == parked {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+async fn run_many_parked_calls(
+    engine: impl Engine + 'static,
+    function: &str,
+) -> Result<(), FixtureError> {
+    const PARKED: usize = 8;
+    const COMPLETED: usize = 4;
+    let held = HeldDecorations::default();
+    let host = RoutedHost::default();
+    let (_writer, translator) = routed_app(engine, &held, &host).await?;
+    let mut parked = (0..PARKED)
+        .map(|_| -> PendingCall<'_> {
+            Box::pin(translator.call(TRANSLATOR, function, vec![Val::from(HELD)]))
+        })
+        .collect::<Vec<_>>();
+    park_all(&mut parked, &held, PARKED).await?;
+
+    for _ in 0..COMPLETED {
+        translator
+            .call(TRANSLATOR, function, vec![Val::from("ready to ship")])
+            .await
+            .map_err(FixtureError::source)?;
+    }
+    if held.parked() != PARKED {
+        return Err(FixtureError::new(format!(
+            "{} decorations stayed parked while others completed",
+            held.parked()
+        )));
+    }
+    drop(parked);
+    held.release();
+
+    let journal = held.journal();
+    let count = |entry: &str| journal.iter().filter(|line| *line == entry).count();
+    let counts = [
+        count("end translator Returned"),
+        count("end translator Cancelled"),
+        count("decoration dropped"),
+        host.callers().len(),
+    ];
+    if counts == [COMPLETED, PARKED, PARKED, COMPLETED] {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "returned, cancelled, dropped decorations and provider calls: {counts:?}"
+        )))
+    }
+}
+
+/// Parks many translations at their decoration through a synchronous export and import,
+/// completes others meanwhile, then drops the parked ones.
+///
+/// The completed translations must not be held up by the parked ones, every dropped one must
+/// end cancelled with its decoration dropped, and none of them may reach the provider.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, a completed call waits for a parked one, or a dropped
+/// call does not end cancelled with its decoration dropped before reaching the provider.
+pub async fn run_many_parked_sync_calls(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    run_many_parked_calls(engine, "translate").await
+}
+
+/// Parks many translations at their decoration through an asynchronous export and import,
+/// completes others meanwhile, then drops the parked ones.
+///
+/// The completed translations must not be held up by the parked ones, every dropped one must
+/// end cancelled with its decoration dropped, and none of them may reach the provider.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, a completed call waits for a parked one, or a dropped
+/// call does not end cancelled with its decoration dropped before reaching the provider.
+pub async fn run_many_parked_async_calls(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    run_many_parked_calls(engine, "translate-async").await
 }
