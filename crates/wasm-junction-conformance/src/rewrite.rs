@@ -1,10 +1,12 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use wasm_junction::__engine::Engine;
-use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Response};
+use wasm_junction::{
+    App, Call, CallError, Component, Middleware, Next, Response, Signature, Val, ValType, Vals,
+};
 
 use crate::host::note;
-use crate::{FixtureError, FixtureHost, component, notes, summarizer, types};
+use crate::{FixtureError, FixtureHost, NOTES, SUMMARIZER, component, notes, summarizer, types};
 
 const REWRITTEN_TITLE: &str = "Weekly";
 
@@ -97,4 +99,54 @@ pub async fn run_rewritten_result(engine: impl Engine + 'static) -> Result<(), F
         )));
     }
     Ok(())
+}
+
+/// Reroutes the guest's note reads to a word count and answers it, as a caching middleware
+/// that mixed up two functions would.
+struct AnswerWordCount;
+
+impl Middleware for AnswerWordCount {
+    async fn call(&self, mut call: Call, next: Next) -> Result<Response, CallError> {
+        if call.interface() != NOTES || call.function() != "read" {
+            return next.run(call).await;
+        }
+        call.reroute(Arc::new(Signature::new(
+            NOTES,
+            "word-count",
+            true,
+            [(Arc::from("name"), ValType::String)],
+            Some(ValType::U32),
+        )))?;
+        Ok(call.respond_with(Some(Val::U32(42)))?)
+    }
+}
+
+/// Answers the guest's note read with the result of a rerouted function whose result type
+/// differs from the one the guest called.
+///
+/// The answer passes the result check, which follows the rerouted function, so the engine is
+/// left to deliver a `u32` where the guest expects a note. Returns what the guest's caller sees.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails.
+pub async fn run_rerouted_result_type(
+    engine: impl Engine + 'static,
+) -> Result<Result<Vals, CallError>, FixtureError> {
+    let app = App::builder()
+        .engine(engine)
+        .middleware(AnswerWordCount)
+        .build()
+        .map_err(FixtureError::source)?;
+    let summarizer = app
+        .load(
+            "summarizer",
+            Component::from_bytes(component()).map_err(FixtureError::source)?,
+        )
+        .link(FixtureHost::default().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    Ok(summarizer
+        .call(SUMMARIZER, "summarize", vec![Val::from("daily")])
+        .await)
 }

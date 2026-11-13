@@ -49,7 +49,7 @@ pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use relink::{KeyStore, OpenGate, SessionKeys};
 pub use reload::{ReloadGreeter, ReloadHost};
 pub use resources::ResourceHost;
-pub use rewrite::run_rewritten_result;
+pub use rewrite::{run_rerouted_result_type, run_rewritten_result};
 pub use runner::run_lifecycle_stress;
 pub use runner::{
     Fixture, FixtureError, LifecycleStressShape, ResourceFixture, RoutedFixture, StreamFixture,

@@ -42,11 +42,12 @@ use wasm_junction_conformance::{
     run_forced_break_and_heal, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
     run_name_reuse_during_call, run_pinned_caller_imports, run_pinned_import_signature, run_relink,
     run_relink_refusal, run_relink_signature_validation, run_reload, run_reload_between_imports,
-    run_reload_function_shape_change, run_resource_refusal, run_resources, run_rewritten_result,
-    run_routed, run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
-    run_session_refusals_drop_at_issuer, run_session_signing, run_streams, run_typed_handles,
-    sample_note, sample_summary, stream_component, translator_component, trap_component,
-    value_stream_component, writer_component,
+    run_reload_function_shape_change, run_rerouted_result_type, run_resource_refusal,
+    run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
+    run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
+    run_session_signing, run_streams, run_typed_handles, sample_note, sample_summary,
+    stream_component, translator_component, trap_component, value_stream_component,
+    writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -848,6 +849,22 @@ async fn resource_handle_bound_to_issuing_provider_after_relink() {
 #[wasm_bindgen_test]
 async fn a_call_dropped_while_its_import_waits_ends_cancelled_and_never_reads() {
     run_dropped_call(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_rerouted_result_of_another_type_traps_when_lowered_into_the_guest() {
+    let error = run_rerouted_result_type(JcoEngine::new())
+        .await
+        .unwrap()
+        .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Trap, "{error}");
+    assert!(
+        error
+            .message()
+            .contains("invalid WIT `result` value U32(42)"),
+        "{error:?}"
+    );
 }
 
 #[wasm_bindgen_test]
