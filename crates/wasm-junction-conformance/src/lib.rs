@@ -45,7 +45,7 @@ mod relink_bindings {
 }
 
 pub use cancel::{
-    run_dropped_call, run_dropped_session_holder, run_dropped_sessions_in_flight,
+    ReadJournal, run_dropped_call, run_dropped_session_holder, run_dropped_sessions_in_flight,
     run_dropped_stream_transfer, run_guest_abandoned_import, run_session_refused_after_opening,
 };
 pub use consent::ConsentGate;

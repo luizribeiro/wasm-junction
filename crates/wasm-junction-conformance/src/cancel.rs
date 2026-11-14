@@ -371,8 +371,8 @@ pub async fn run_session_refused_after_opening(
 }
 
 /// Journals each note read: when it starts, and whether it returned or was dropped first.
-#[derive(Clone, Default)]
-struct ReadJournal(Arc<Mutex<Vec<String>>>);
+#[derive(Clone, Debug, Default)]
+pub struct ReadJournal(Arc<Mutex<Vec<String>>>);
 
 impl ReadJournal {
     fn push(&self, entry: String) {
@@ -382,7 +382,9 @@ impl ReadJournal {
             .push(entry);
     }
 
-    fn entries(&self) -> Vec<String> {
+    /// Returns the journal, such as `read daily started` then `read daily returned`.
+    #[must_use]
+    pub fn entries(&self) -> Vec<String> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
