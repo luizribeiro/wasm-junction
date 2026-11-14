@@ -21,8 +21,8 @@ use wasm_junction_jco::JcoEngine;
 
 use support::{
     CycleA, CycleBack, DEFAULT_MAX_CALLS_IN_FLIGHT, HoldImport, PendingCall, UnfinishedChunks,
-    attempted_instantiations, calls_in_flight, echo, fail_instantiations, finish_or_hold,
-    held_summarizer, ran_out_of_memory, restore_instantiations, summarize,
+    attempted_instantiations, calls_in_flight, echo, fail_instantiations, failed_attempts_span,
+    finish_or_hold, held_summarizer, ran_out_of_memory, restore_instantiations, summarize,
 };
 
 wasm_bindgen_test_configure!(run_in_dedicated_worker);
@@ -328,13 +328,16 @@ async fn instantiation_retries_while_memory_is_reclaimed() {
     assert_eq!(values, [sample_summary()]);
 }
 
+/// The adapter stops retrying once 500 ms have passed since the first failed attempt, but the
+/// pause before its last retry, at most 256 ms, may start just before that deadline.
+const RETRY_WINDOW_MILLISECONDS: f64 = 500.0 + 256.0;
+
 #[wasm_bindgen_test]
 async fn instantiation_retries_are_bounded() {
-    let started = js_sys::Date::now();
     let error = summarize_while_instantiations_fail(u32::MAX, JsValue::from_str("out of memory"))
         .await
         .unwrap_err();
-    let elapsed = js_sys::Date::now() - started;
+    let retrying = failed_attempts_span();
 
     assert_eq!(error.kind(), CallErrorKind::Unavailable);
     assert!(
@@ -342,7 +345,7 @@ async fn instantiation_retries_are_bounded() {
         "{}",
         attempted_instantiations()
     );
-    assert!(elapsed < 1000.0, "{elapsed} ms");
+    assert!(retrying <= RETRY_WINDOW_MILLISECONDS, "{retrying} ms");
 }
 
 #[wasm_bindgen_test]

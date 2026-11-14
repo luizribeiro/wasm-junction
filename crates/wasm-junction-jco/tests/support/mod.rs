@@ -80,20 +80,27 @@ export async function jspiSmoke(bytes) {
 const instantiateCore = WebAssembly.instantiate;
 
 let instantiationAttempts = 0;
+let failedAttempts = [];
 
 export function failInstantiations(count, error) {
   let remaining = count;
   instantiationAttempts = 0;
+  failedAttempts = [];
   WebAssembly.instantiate = (...args) => {
     instantiationAttempts += 1;
     if (remaining === 0) return instantiateCore(...args);
     remaining -= 1;
+    failedAttempts.push(performance.now());
     return Promise.reject(error);
   };
 }
 
 export function attemptedInstantiations() {
   return instantiationAttempts;
+}
+
+export function failedAttemptsSpan() {
+  return failedAttempts.length === 0 ? 0 : failedAttempts.at(-1) - failedAttempts[0];
 }
 
 export function countLiveMemories(limit) {
@@ -125,6 +132,10 @@ extern "C" {
 
     #[wasm_bindgen(js_name = attemptedInstantiations)]
     pub(crate) fn attempted_instantiations() -> u32;
+
+    /// Milliseconds from the first failed instantiation attempt to the last.
+    #[wasm_bindgen(js_name = failedAttemptsSpan)]
+    pub(crate) fn failed_attempts_span() -> f64;
 
     #[wasm_bindgen(js_name = restoreInstantiations)]
     pub(crate) fn restore_instantiations();
