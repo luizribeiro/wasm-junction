@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::Poll;
 
 use js_sys::Uint8Array;
@@ -24,24 +24,22 @@ use wasm_junction::__engine::{
     Engine, ImportDispatcher, InvocationContext, WASI_HTTP_PROVIDER_NAME, WASI_PROVIDER_NAME,
     import_dispatcher,
 };
-use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatures};
+use wasm_junction::__private::{Provider, provided, provided_with_signatures};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, InputStream,
-    InterfaceHandle, LifecycleError, Loaded, Middleware, Next, OutputStream, OutputStreamWriter,
-    Resource, Response, Signature, TrapCode, Val, ValType, Vals,
+    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, LifecycleError, Loaded,
+    Middleware, Next, Resource, Response, Signature, TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
     ABANDONER, CYCLE_A, CYCLE_B, ConsentGate, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost,
-    LifecycleStressShape, NOTES, PoisonHost, RESOURCE_CLIENT, ReadJournal, ReloadGreeter,
-    ReloadHost, ResourceHost, RoutedFixture, RoutedHost, STREAM_HOST, STREAM_PROBE, SUMMARIZER,
-    StreamHost, TRANSLATOR, TRAP_PROBE, Trace, WRITER, abandoner_component, component,
-    cycle_a_component, cycle_b_component, dispatch_component, reload_v1_component,
-    reload_v2_component, reload_v3_component, resource_component, run_chain_relink_then_unload,
-    run_component_link_signature_mismatch, run_consumer_reload_signature_mismatch, run_cycle,
-    run_default, run_dropped_call, run_dropped_call_into_a_reloaded_component,
-    run_dropped_nested_call, run_dropped_reload, run_dropped_session_holder,
-    run_dropped_sessions_in_flight, run_dropped_stream_transfer, run_failed_relinks,
-    run_failed_reloads, run_forced_break_and_heal,
+    NOTES, PoisonHost, RESOURCE_CLIENT, ReadJournal, ReloadGreeter, ReloadHost, ResourceHost,
+    RoutedFixture, RoutedHost, STREAM_HOST, STREAM_PROBE, SUMMARIZER, TRANSLATOR, TRAP_PROBE,
+    Trace, WRITER, abandoner_component, component, cycle_a_component, cycle_b_component,
+    dispatch_component, reload_v1_component, reload_v2_component, reload_v3_component,
+    resource_component, run_chain_relink_then_unload, run_component_link_signature_mismatch,
+    run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_call,
+    run_dropped_call_into_a_reloaded_component, run_dropped_nested_call, run_dropped_reload,
+    run_dropped_session_holder, run_dropped_sessions_in_flight, run_dropped_stream_transfer,
+    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
     run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
     run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_many_parked_async_calls,
     run_many_parked_async_calls_then_unload, run_many_parked_sync_calls,
@@ -61,7 +59,11 @@ use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
 use wit_parser::{ManglingAndAbi, Resolve};
 
-use support::{TrackingEngine, ran_out_of_memory};
+use support::{
+    CycleA, CycleBack, DEFAULT_MAX_CALLS_IN_FLIGHT, TrackingEngine, UnfinishedChunks,
+    calls_in_flight, count_live_memories, delay, echo, finish_or_hold, held_summarizer, jspi_smoke,
+    summarize,
+};
 
 wasm_junction::bindgen!({ path: "../wasm-junction-conformance/dispatch-wit" });
 
@@ -174,91 +176,6 @@ async fn load_rejects_a_mismatched_provider_signature() {
             ..
         } if interface == INTERFACE && function == "read" && parameter == "name"
     ));
-}
-
-#[wasm_bindgen(inline_js = r#"
-export async function jspiSmoke(bytes) {
-  if (typeof WebAssembly.Suspending !== 'function' ||
-      typeof WebAssembly.promising !== 'function') {
-    throw new Error('WebAssembly JSPI is unavailable');
-  }
-  const module = await WebAssembly.compile(bytes);
-  const delayed = () => new Promise(resolve => setTimeout(() => resolve(41), 10));
-  const instance = new WebAssembly.Instance(module, {
-    host: { delayed: new WebAssembly.Suspending(delayed) },
-  });
-  return WebAssembly.promising(instance.exports.run)();
-}
-
-const instantiateCore = WebAssembly.instantiate;
-
-let instantiationAttempts = 0;
-
-export function failInstantiations(count, error) {
-  let remaining = count;
-  instantiationAttempts = 0;
-  WebAssembly.instantiate = (...args) => {
-    instantiationAttempts += 1;
-    if (remaining === 0) return instantiateCore(...args);
-    remaining -= 1;
-    return Promise.reject(error);
-  };
-}
-
-export function attemptedInstantiations() {
-  return instantiationAttempts;
-}
-
-export function countLiveMemories(limit) {
-  const memories = [];
-  try {
-    while (memories.length < limit) memories.push(new WebAssembly.Memory({ initial: 1 }));
-  } catch {
-    // The browser refused one more memory; the count so far is the measurement.
-  }
-  return memories.length;
-}
-
-export function restoreInstantiations() {
-  WebAssembly.instantiate = instantiateCore;
-}
-
-export function delay(milliseconds) {
-  return new Promise(resolve => setTimeout(resolve, milliseconds));
-}
-"#)]
-extern "C" {
-    #[wasm_bindgen(catch, js_name = jspiSmoke)]
-    async fn jspi_smoke(bytes: Uint8Array) -> Result<JsValue, JsValue>;
-
-    fn delay(milliseconds: u32) -> js_sys::Promise;
-
-    #[wasm_bindgen(js_name = failInstantiations)]
-    fn fail_instantiations(count: u32, error: JsValue);
-
-    #[wasm_bindgen(js_name = attemptedInstantiations)]
-    fn attempted_instantiations() -> u32;
-
-    #[wasm_bindgen(js_name = restoreInstantiations)]
-    fn restore_instantiations();
-
-    #[wasm_bindgen(js_name = countLiveMemories)]
-    fn count_live_memories(limit: u32) -> u32;
-}
-
-struct FailingInstantiations;
-
-impl FailingInstantiations {
-    fn start(count: u32, error: JsValue) -> Self {
-        fail_instantiations(count, error);
-        Self
-    }
-}
-
-impl Drop for FailingInstantiations {
-    fn drop(&mut self) {
-        restore_instantiations();
-    }
 }
 
 #[wasm_bindgen(module = "/js/benchmark.js")]
@@ -815,17 +732,6 @@ async fn forced_break_then_heal_and_dangling_dependents() {
 }
 
 #[wasm_bindgen_test]
-async fn callers_at_the_default_limit_complete_under_lifecycle_changes() {
-    let out_of_memory = wasm_junction_conformance::run_lifecycle_stress(
-        JcoEngine::new(),
-        LifecycleStressShape::new(DEFAULT_MAX_CALLS_IN_FLIGHT, 4, 2).tolerating(ran_out_of_memory),
-    )
-    .await
-    .unwrap();
-    wasm_bindgen_test::console_log!("stress 32 × 4: {out_of_memory} calls ran out of memory");
-}
-
-#[wasm_bindgen_test]
 async fn failed_reload_leaves_old_version_and_emits_nothing() {
     let mut module = Module::new();
     let mut types = TypeSection::new();
@@ -1298,57 +1204,6 @@ impl Middleware for RecordCalls {
     }
 }
 
-#[derive(Clone)]
-struct CycleA(Handle);
-
-impl InterfaceHandle for CycleA {
-    const INTERFACE: &'static str = CYCLE_A;
-
-    fn from_loaded(handle: Handle) -> Self {
-        Self(handle)
-    }
-}
-
-#[derive(Clone, Default)]
-struct CycleBack {
-    target: Rc<RefCell<Option<CycleA>>>,
-    starts_fresh_calls: bool,
-}
-
-impl Provider for CycleBack {
-    fn call<'a>(
-        &'a self,
-        context: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Response, CallError>> {
-        Box::pin(async move {
-            let handle = self
-                .target
-                .borrow()
-                .clone()
-                .ok_or_else(|| CallError::unavailable("cycle target is not loaded"))?
-                .0;
-            let handle = if self.starts_fresh_calls {
-                handle
-            } else {
-                handle.within(context)
-            };
-            let result = handle
-                .call(
-                    CYCLE_A,
-                    "recurse",
-                    call.args()
-                        .iter()
-                        .map(|(_, value)| value)
-                        .cloned()
-                        .collect(),
-                )
-                .await?;
-            Ok(call.respond_with(result.into_iter().next())?)
-        })
-    }
-}
-
 struct RefuseDecoration(Rc<Cell<usize>>);
 
 impl Middleware for RefuseDecoration {
@@ -1546,188 +1401,6 @@ fn jspi_module() -> Vec<u8> {
     module.finish()
 }
 
-#[derive(Clone)]
-struct HoldImport {
-    function: &'static str,
-    state: Rc<RefCell<HeldImports>>,
-}
-
-#[derive(Default)]
-struct HeldImports {
-    entered: usize,
-    forwarded: usize,
-    released: bool,
-    waiting: Vec<std::task::Waker>,
-    observer: Option<std::task::Waker>,
-}
-
-impl HoldImport {
-    fn new(function: &'static str) -> Self {
-        Self {
-            function,
-            state: Rc::default(),
-        }
-    }
-
-    fn entered(&self) -> usize {
-        self.state.borrow().entered
-    }
-
-    fn forwarded(&self) -> usize {
-        self.state.borrow().forwarded
-    }
-
-    fn release(&self) {
-        let mut state = self.state.borrow_mut();
-        state.released = true;
-        state.waiting.drain(..).for_each(std::task::Waker::wake);
-    }
-}
-
-impl Middleware for HoldImport {
-    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
-        if call.function() == self.function {
-            let observer = {
-                let mut state = self.state.borrow_mut();
-                state.entered += 1;
-                state.observer.take()
-            };
-            if let Some(observer) = observer {
-                observer.wake();
-            }
-            poll_fn(|context| {
-                let mut state = self.state.borrow_mut();
-                if state.released {
-                    Poll::Ready(())
-                } else {
-                    state.waiting.push(context.waker().clone());
-                    Poll::Pending
-                }
-            })
-            .await;
-            self.state.borrow_mut().forwarded += 1;
-        }
-        next.run(call).await
-    }
-}
-
-type PendingCall<'a> = Pin<Box<dyn Future<Output = Result<Vals, CallError>> + 'a>>;
-
-async fn finish_or_hold(calls: &mut Vec<PendingCall<'_>>, hold: &HoldImport) -> Vec<CallError> {
-    let mut finished = Vec::new();
-    poll_fn(|context| {
-        calls.retain_mut(|call| match call.as_mut().poll(context) {
-            Poll::Ready(result) => {
-                finished.push(result.unwrap_err());
-                false
-            }
-            Poll::Pending => true,
-        });
-        let mut state = hold.state.borrow_mut();
-        if state.entered == calls.len() {
-            Poll::Ready(())
-        } else {
-            state.observer = Some(context.waker().clone());
-            Poll::Pending
-        }
-    })
-    .await;
-    finished
-}
-
-async fn join_all<T>(calls: Vec<Pin<Box<dyn Future<Output = T> + '_>>>) -> Vec<T> {
-    let mut calls = calls.into_iter().map(Some).collect::<Vec<_>>();
-    let mut results = calls.iter().map(|_| None).collect::<Vec<_>>();
-    poll_fn(|context| {
-        for (slot, result) in calls.iter_mut().zip(&mut results) {
-            if let Some(Poll::Ready(output)) = slot.as_mut().map(|call| call.as_mut().poll(context))
-            {
-                *result = Some(output);
-                *slot = None;
-            }
-        }
-        if calls.iter().all(Option::is_none) {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    })
-    .await;
-    results.into_iter().map(Option::unwrap).collect()
-}
-
-fn calls_in_flight(limit: usize) -> JcoEngine {
-    JcoEngine::new().max_calls_in_flight(std::num::NonZeroUsize::new(limit).unwrap())
-}
-
-async fn held_summarizer(engine: JcoEngine, host: FixtureHost) -> (HoldImport, Loaded) {
-    let hold = HoldImport::new("read");
-    let app = App::builder()
-        .engine(engine)
-        .middleware(hold.clone())
-        .build()
-        .unwrap();
-    let summarizer = app
-        .load("summarizer", Component::from_bytes(component()).unwrap())
-        .link(host.provided())
-        .await
-        .unwrap();
-    (hold, summarizer)
-}
-
-fn summarize(summarizer: &Loaded) -> PendingCall<'_> {
-    Box::pin(summarizer.call(SUMMARIZER, "summarize", vec![Val::from("daily")]))
-}
-
-#[wasm_bindgen_test]
-async fn calls_over_the_limit_are_refused_before_reaching_the_guest() {
-    let host = FixtureHost::default();
-    let (hold, summarizer) = held_summarizer(calls_in_flight(3), host.clone()).await;
-    let mut calls = (0..5).map(|_| summarize(&summarizer)).collect();
-
-    let refused = finish_or_hold(&mut calls, &hold).await;
-    assert_eq!(hold.entered(), 3);
-    assert_eq!(refused.len(), 2);
-    for error in refused {
-        assert_eq!(error.kind(), CallErrorKind::Unavailable);
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "browser engine at its limit of 3 calls in flight; refused a call to \
-                 `{SUMMARIZER}.summarize` of component `summarizer`; retry once calls finish or \
-                 raise the limit with `JcoEngine::max_calls_in_flight`"
-            )
-        );
-    }
-
-    hold.release();
-    for call in calls {
-        assert_eq!(call.await.unwrap(), [sample_summary()]);
-    }
-    assert_eq!(host.reads(), 3);
-    let again = join_all((0..3).map(|_| summarize(&summarizer)).collect()).await;
-    assert!(again.iter().all(Result::is_ok), "{again:?}");
-    assert_eq!(host.reads(), 6);
-}
-
-#[wasm_bindgen_test]
-async fn failed_calls_free_their_slot() {
-    let (hold, summarizer) = held_summarizer(calls_in_flight(1), FixtureHost::default()).await;
-    hold.release();
-
-    let trap = summarizer
-        .call(SUMMARIZER, "crash", Vec::new())
-        .await
-        .unwrap_err();
-    assert_eq!(trap.kind(), CallErrorKind::Trap);
-    let refused = summarizer
-        .call(SUMMARIZER, "summarize", vec![Val::from("provider-refusal")])
-        .await
-        .unwrap_err();
-    assert_eq!(refused.kind(), CallErrorKind::Refused);
-    assert_eq!(summarize(&summarizer).await.unwrap(), [sample_summary()]);
-}
-
 #[wasm_bindgen_test]
 async fn a_dropped_call_keeps_its_slot_until_its_guest_stops() {
     let (hold, summarizer) = held_summarizer(calls_in_flight(1), FixtureHost::default()).await;
@@ -1815,55 +1488,6 @@ async fn a_call_dropped_while_its_guest_reads_a_host_stream_stops_the_read() {
     );
 }
 
-#[derive(Default)]
-struct UnfinishedState {
-    writer: Option<OutputStreamWriter>,
-    audits: usize,
-    advances: usize,
-    aborts_on_advance: bool,
-}
-
-/// Serves `chunks` as a stream that sends one chunk and never finishes, accepts every `poison`,
-/// and counts `advance`; when armed, `advance` aborts the stream instead, as a failed source
-/// would.
-#[derive(Clone, Default)]
-struct UnfinishedChunks(Arc<Mutex<UnfinishedState>>);
-
-impl Provider for UnfinishedChunks {
-    fn call<'a>(
-        &'a self,
-        _cx: &'a CallContext,
-        call: Call,
-    ) -> BoxFuture<'a, Result<Response, CallError>> {
-        Box::pin(async move {
-            match call.function() {
-                "chunks" => {
-                    let (writer, stream) = OutputStream::channel();
-                    writer.write(b"first".to_vec()).await?;
-                    self.0.lock().unwrap().writer = Some(writer);
-                    Ok(call.respond_with(Some(stream.into()))?)
-                }
-                "poison" => {
-                    self.0.lock().unwrap().audits += 1;
-                    Ok(call.respond_with(None)?)
-                }
-                "advance" => {
-                    let mut state = self.0.lock().unwrap();
-                    if state.aborts_on_advance {
-                        if let Some(writer) = state.writer.take() {
-                            writer.abort();
-                        }
-                    } else {
-                        state.advances += 1;
-                    }
-                    Ok(call.respond_with(None)?)
-                }
-                function => Err(CallError::unavailable(format!("no `{function}`"))),
-            }
-        })
-    }
-}
-
 #[wasm_bindgen_test]
 async fn a_guest_reading_to_the_end_after_its_call_dropped_reaches_no_provider() {
     let host = UnfinishedChunks::default();
@@ -1907,283 +1531,6 @@ async fn a_guest_reading_to_the_end_after_its_call_dropped_reaches_no_provider()
         JsFuture::from(delay(10)).await.unwrap();
     }
     assert_eq!(host.0.lock().unwrap().advances, 0);
-}
-
-#[wasm_bindgen_test]
-async fn a_host_stream_whose_provider_fails_fails_its_call() {
-    let host = UnfinishedChunks::default();
-    host.0.lock().unwrap().aborts_on_advance = true;
-    let app = App::builder().engine(calls_in_flight(1)).build().unwrap();
-    let streams = app
-        .load(
-            "streams",
-            Component::from_bytes(stream_component()).unwrap(),
-        )
-        .link(provided(STREAM_HOST, host.clone()))
-        .await
-        .unwrap();
-
-    let error = streams
-        .call(STREAM_PROBE, "incremental", Vec::new())
-        .await
-        .unwrap_err();
-
-    assert_eq!(error.kind(), CallErrorKind::Trap);
-    assert!(error.to_string().contains("aborted"), "{error}");
-    let echoed = streams
-        .call(
-            STREAM_PROBE,
-            "echo-bytes",
-            vec![Val::Bytes(b"note".to_vec())],
-        )
-        .await
-        .unwrap();
-    assert_eq!(echoed, [Val::Bytes(b"note".to_vec())]);
-}
-
-#[wasm_bindgen_test]
-async fn parked_dropped_calls_fill_the_limit() {
-    let (hold, summarizer) = held_summarizer(calls_in_flight(3), FixtureHost::default()).await;
-    let mut parked = (0..3).map(|_| summarize(&summarizer)).collect();
-    assert!(finish_or_hold(&mut parked, &hold).await.is_empty());
-    drop(parked);
-
-    let error = echo(&summarizer).await.unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Unavailable);
-    assert!(
-        error.to_string().contains("limit of 3 calls in flight"),
-        "{error}"
-    );
-}
-
-fn echo(summarizer: &Loaded) -> PendingCall<'_> {
-    Box::pin(summarizer.call(SUMMARIZER, "echo", vec![sample_note()]))
-}
-
-#[wasm_bindgen_test]
-async fn a_returned_host_stream_does_not_hold_its_slot() {
-    let app = App::builder().engine(calls_in_flight(1)).build().unwrap();
-    let streams = app
-        .load(
-            "streams",
-            Component::from_bytes(stream_component()).unwrap(),
-        )
-        .link(StreamHost::default().provided())
-        .await
-        .unwrap();
-    let mut returned = streams
-        .call(STREAM_PROBE, "return-host", Vec::new())
-        .await
-        .unwrap();
-    let stream = InputStream::try_from(returned.remove(0)).unwrap();
-
-    let echoed = streams
-        .call(
-            STREAM_PROBE,
-            "echo-bytes",
-            vec![Val::Bytes(b"note".to_vec())],
-        )
-        .await
-        .unwrap();
-    assert_eq!(echoed, [Val::Bytes(b"note".to_vec())]);
-    assert_eq!(stream.read_all().await.unwrap(), b"Have a good day.");
-}
-
-#[wasm_bindgen_test]
-async fn calls_between_components_share_their_callers_slot() {
-    let (hold, writer, _translator) = held_writer(calls_in_flight(3)).await;
-    let mut calls = (0..3).map(|_| write(&writer)).collect();
-
-    assert!(finish_or_hold(&mut calls, &hold).await.is_empty());
-    hold.release();
-    for result in join_all(calls).await {
-        let values = result.unwrap();
-        let [Val::String(text)] = values.as_slice() else {
-            panic!("expected one string");
-        };
-        assert!(text.starts_with("host: draft"), "{text}");
-    }
-}
-
-async fn cycle_app(limit: usize, starts_fresh_calls: bool, max_call_depth: usize) -> Loaded {
-    let cycle_back = CycleBack {
-        starts_fresh_calls,
-        ..CycleBack::default()
-    };
-    let app = App::builder()
-        .engine(calls_in_flight(limit))
-        .max_call_depth(max_call_depth)
-        .build()
-        .unwrap();
-    let b = app
-        .load("b", Component::from_bytes(cycle_b_component()).unwrap())
-        .link(provided(CYCLE_A, cycle_back.clone()))
-        .await
-        .unwrap();
-    let a = app
-        .load("a", Component::from_bytes(cycle_a_component()).unwrap())
-        .link_component(&b)
-        .await
-        .unwrap();
-    *cycle_back.target.borrow_mut() = Some(a.get::<CycleA>().unwrap());
-    a
-}
-
-async fn recurse(a: &Loaded, max: u32) -> Result<Vals, CallError> {
-    a.call(CYCLE_A, "recurse", vec![Val::U32(0), Val::U32(max)])
-        .await
-}
-
-async fn cycle(limit: usize, starts_fresh_calls: bool) -> Result<Vals, CallError> {
-    recurse(&cycle_app(limit, starts_fresh_calls, 64).await, 2).await
-}
-
-#[wasm_bindgen_test]
-async fn a_host_continuing_a_call_shares_its_slot() {
-    assert_eq!(cycle(1, false).await.unwrap(), [Val::from("a1>b>a1")]);
-}
-
-#[wasm_bindgen_test]
-async fn a_host_starting_a_fresh_call_takes_a_new_slot() {
-    let error = cycle(1, true).await.unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Unavailable);
-    assert!(
-        error.to_string().contains("limit of 1 calls in flight"),
-        "{error}"
-    );
-    assert_eq!(cycle(2, true).await.unwrap(), [Val::from("a1>b>a1")]);
-}
-
-#[wasm_bindgen_test]
-async fn a_nested_call_refused_by_the_depth_limit_frees_the_outer_slot() {
-    let a = cycle_app(1, false, 1).await;
-    let error = recurse(&a, 5).await.unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Refused);
-    assert_eq!(error.to_string(), "maximum call depth of 1 exceeded");
-    assert_eq!(recurse(&a, 0).await.unwrap(), [Val::from("a1")]);
-}
-
-async fn summarize_while_instantiations_fail(
-    count: u32,
-    error: JsValue,
-) -> Result<Vals, CallError> {
-    let (hold, summarizer) = held_summarizer(calls_in_flight(1), FixtureHost::default()).await;
-    hold.release();
-    let _failing = FailingInstantiations::start(count, error);
-    summarize(&summarizer).await
-}
-
-#[wasm_bindgen_test]
-async fn instantiation_out_of_memory_is_unavailable() {
-    let chromium = js_sys::RangeError::new(
-        "WebAssembly.instantiate(): Out of memory: Cannot allocate Wasm memory for new instance",
-    );
-    for (error, reported) in [
-        (JsValue::from(chromium), "Cannot allocate Wasm memory"),
-        (
-            js_sys::RangeError::new("could not reserve memory").into(),
-            "could not reserve memory",
-        ),
-        (JsValue::from_str("out of memory"), "(out of memory)"),
-    ] {
-        let error = summarize_while_instantiations_fail(u32::MAX, error)
-            .await
-            .unwrap_err();
-        assert_eq!(error.kind(), CallErrorKind::Unavailable);
-        let message = error.to_string();
-        assert!(
-            message.starts_with(&format!(
-                "browser engine ran out of WebAssembly memory for a call to \
-                 `{SUMMARIZER}.summarize` of component `summarizer`"
-            )),
-            "{message}"
-        );
-        assert!(message.contains(reported), "{message}");
-    }
-}
-
-#[wasm_bindgen_test]
-async fn other_instantiation_failures_stay_traps() {
-    let error = summarize_while_instantiations_fail(1, js_sys::Error::new("link failed").into())
-        .await
-        .unwrap_err();
-    assert_eq!(error.kind(), CallErrorKind::Trap);
-}
-
-#[wasm_bindgen_test]
-async fn instantiation_retries_while_memory_is_reclaimed() {
-    let values = summarize_while_instantiations_fail(3, JsValue::from_str("out of memory"))
-        .await
-        .unwrap();
-    assert_eq!(values, [sample_summary()]);
-}
-
-#[wasm_bindgen_test]
-async fn instantiation_retries_are_bounded() {
-    let started = js_sys::Date::now();
-    let error = summarize_while_instantiations_fail(u32::MAX, JsValue::from_str("out of memory"))
-        .await
-        .unwrap_err();
-    let elapsed = js_sys::Date::now() - started;
-
-    assert_eq!(error.kind(), CallErrorKind::Unavailable);
-    assert!(
-        attempted_instantiations() <= 11,
-        "{}",
-        attempted_instantiations()
-    );
-    assert!(elapsed < 1000.0, "{elapsed} ms");
-}
-
-const DEFAULT_MAX_CALLS_IN_FLIGHT: usize = 32;
-
-#[wasm_bindgen_test]
-async fn callers_past_the_default_limit_see_only_refusals() {
-    let callers = DEFAULT_MAX_CALLS_IN_FLIGHT + 8;
-    let (hold, writer, _translator) = held_writer(JcoEngine::new()).await;
-    let mut calls = (0..callers).map(|_| write(&writer)).collect();
-
-    let refused = finish_or_hold(&mut calls, &hold).await;
-    assert_eq!(hold.entered(), DEFAULT_MAX_CALLS_IN_FLIGHT);
-    assert_eq!(refused.len(), callers - DEFAULT_MAX_CALLS_IN_FLIGHT);
-    for error in &refused {
-        assert_eq!(error.kind(), CallErrorKind::Unavailable, "{error}");
-        assert!(
-            error.to_string().contains(&format!(
-                "limit of {DEFAULT_MAX_CALLS_IN_FLIGHT} calls in flight"
-            )),
-            "{error}"
-        );
-    }
-    hold.release();
-    assert!(join_all(calls).await.iter().all(Result::is_ok));
-}
-
-async fn held_writer(engine: JcoEngine) -> (HoldImport, Loaded, Loaded) {
-    let hold = HoldImport::new("decorate");
-    let app = App::builder()
-        .engine(engine)
-        .middleware(hold.clone())
-        .build()
-        .unwrap();
-    let translator = app
-        .load(
-            "translator",
-            Component::from_bytes(translator_component()).unwrap(),
-        )
-        .link(RoutedHost::default().provided())
-        .await
-        .unwrap();
-    let writer = app
-        .load("writer", Component::from_bytes(writer_component()).unwrap())
-        .link_component(&translator)
-        .await
-        .unwrap();
-    (hold, writer, translator)
-}
-
-fn write(writer: &Loaded) -> PendingCall<'_> {
-    Box::pin(writer.call(WRITER, "write", vec![Val::from("draft")]))
 }
 
 #[wasm_bindgen_test]
