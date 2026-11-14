@@ -1344,12 +1344,17 @@ mod tests {
             resources: ResourceTracker::default(),
         };
         let stream = Object::new();
-        let pending = || Promise::new(&mut |_resolve, _reject| {});
-        let read = Closure::wrap(
-            Box::new(move |_options: JsValue| pending()) as Box<dyn FnMut(JsValue) -> Promise>
-        );
+        let read =
+            Closure::wrap(
+                Box::new(|_options: JsValue| Promise::new(&mut |_resolve, _reject| {}))
+                    as Box<dyn FnMut(JsValue) -> Promise>,
+            );
         Reflect::set(&stream, &"read".into(), read.as_ref()).unwrap();
-        let close = Closure::wrap(Box::new(pending) as Box<dyn FnMut() -> Promise>);
+        let closes = Rc::new(RefCell::new(Vec::<js_sys::Function>::new()));
+        let pending_closes = closes.clone();
+        let close = Closure::wrap(Box::new(move || {
+            Promise::new(&mut |resolve, _reject| pending_closes.borrow_mut().push(resolve))
+        }) as Box<dyn FnMut() -> Promise>);
         Reflect::set(&stream, &"return".into(), close.as_ref()).unwrap();
         let handle = Bridge::open_guest_stream(
             stream.into(),
@@ -1358,6 +1363,15 @@ mod tests {
             bridge.call.clone(),
         );
         bridge.resources.register_guest(handle);
+        let pump = bridge
+            .call
+            .guest_streams
+            .borrow()
+            .values()
+            .next()
+            .unwrap()
+            .pump
+            .clone();
 
         {
             let mut cleanup = std::pin::pin!(bridge.cleanup());
@@ -1371,6 +1385,25 @@ mod tests {
         }
 
         assert_eq!(bridge.call.closing.borrow().len(), 1);
+
+        drop(StopIfDropped(Some(bridge.clone())));
+        for _ in 0..10 {
+            for resolve in closes.take() {
+                resolve.call0(&JsValue::UNDEFINED).unwrap();
+            }
+            if Rc::strong_count(&pump.0) == 1 {
+                break;
+            }
+            JsFuture::from(Promise::resolve(&JsValue::UNDEFINED))
+                .await
+                .unwrap();
+        }
+        assert!(pump.0.borrow().finished);
+        assert_eq!(
+            Rc::strong_count(&pump.0),
+            1,
+            "the stream still closing was never finished"
+        );
     }
 
     #[wasm_bindgen_test]
