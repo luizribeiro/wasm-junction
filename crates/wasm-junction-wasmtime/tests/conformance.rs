@@ -38,7 +38,8 @@ use wasm_junction_conformance::{
     run_dropped_sessions_in_flight, run_dropped_stream_transfer, run_failed_relinks,
     run_failed_reloads, run_forced_break_and_heal, run_guest_abandoned_import,
     run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
-    run_many_parked_async_calls, run_many_parked_sync_calls, run_name_reuse_during_call,
+    run_many_parked_async_calls, run_many_parked_async_calls_then_unload,
+    run_many_parked_sync_calls, run_many_parked_sync_calls_then_unload, run_name_reuse_during_call,
     run_parked_hop_to_unloaded_component, run_parked_host_call_to_unloaded_component,
     run_pinned_caller_imports, run_pinned_import_signature, run_relink, run_relink_refusal,
     run_relink_signature_validation, run_reload, run_reload_all_atomicity,
@@ -388,6 +389,22 @@ fn parked_hop_target_force_unloaded_before_instantiation() {
 #[test]
 fn host_call_parked_in_middleware_then_force_unload() {
     block_on(run_parked_host_call_to_unloaded_component(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn many_parked_sync_calls_then_force_unload() {
+    block_on(run_many_parked_sync_calls_then_unload(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn many_parked_async_calls_then_force_unload() {
+    block_on(run_many_parked_async_calls_then_unload(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

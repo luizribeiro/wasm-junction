@@ -5,8 +5,8 @@ use wasm_junction::__engine::Engine;
 use wasm_junction::{CallError, Caller, Loaded, Val, Vals};
 
 use crate::instantiations::CountedEngine;
-use crate::parked::{HeldCalls, PendingCall, expect_journal, park_all, routed_app};
-use crate::runner::expect_unavailable;
+use crate::parked::{HELD, HeldCalls, PendingCall, expect_journal, park_all, routed_app};
+use crate::runner::{expect_unavailable, expect_values};
 use crate::{FixtureError, RoutedHost, TRANSLATOR, WRITER};
 
 const DRAFT: &str = "draft";
@@ -187,4 +187,87 @@ async fn unload_while_parked(
         ));
     }
     expect_journal(&held, journal)
+}
+
+/// Parks translations inside a translator at their decoration and writers' hops before it,
+/// force-unloads the translator, then releases both.
+///
+/// The translations already inside must finish on the unloaded version, while the hops that
+/// had not reached it and later writer calls fail Unavailable. Nothing deadlocks, and the
+/// unloaded version is freed once its last translation ends.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, a translation inside fails, a hop or later call
+/// reaches the translator, or the unloaded version stays alive.
+pub async fn run_many_parked_sync_calls_then_unload(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    unload_with_many_parked(engine, "translate", "write").await
+}
+
+/// Runs [`run_many_parked_sync_calls_then_unload`] through asynchronous exports and imports.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] under the same conditions.
+pub async fn run_many_parked_async_calls_then_unload(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    unload_with_many_parked(engine, "translate-async", "write-async").await
+}
+
+async fn unload_with_many_parked(
+    engine: impl Engine + 'static,
+    translate: &str,
+    write: &str,
+) -> Result<(), FixtureError> {
+    const INSIDE: usize = 12;
+    const HOPS: usize = 12;
+    const LATER: usize = 5;
+    let decorations = HeldCalls::decorations();
+    let hops = Route::Writer.held();
+    let parking = Parking::new(engine, &[&decorations, &hops]).await?;
+    let mut inside = (0..INSIDE)
+        .map(|_| -> PendingCall<'_> {
+            Box::pin(
+                parking
+                    .translator
+                    .call(TRANSLATOR, translate, vec![Val::from(HELD)]),
+            )
+        })
+        .collect::<Vec<_>>();
+    park_all(&mut inside, || decorations.parked() == INSIDE).await?;
+    let mut hopping = (0..HOPS)
+        .map(|_| -> PendingCall<'_> {
+            Box::pin(parking.writer.call(WRITER, write, vec![Val::from(DRAFT)]))
+        })
+        .collect::<Vec<_>>();
+    park_all(&mut hopping, || hops.parked() == HOPS).await?;
+    parking
+        .translator
+        .unload()
+        .force()
+        .await
+        .map_err(FixtureError::source)?;
+    decorations.release();
+    hops.release();
+
+    for result in finish_all(inside).await {
+        expect_values(result, &format!("host: {HELD} #1"))?;
+    }
+    for result in finish_all(hopping).await {
+        expect_unavailable(result, &["component `translator` was unloaded"])?;
+    }
+    for _ in 0..LATER {
+        expect_unavailable(
+            parking
+                .writer
+                .call(WRITER, write, vec![Val::from(DRAFT)])
+                .await,
+            &["component `translator` was unloaded"],
+        )?;
+    }
+    parking.expect_instantiations(LOADED_TRANSLATOR, INSIDE)?;
+    parking.expect_freed(LOADED_TRANSLATOR)
 }

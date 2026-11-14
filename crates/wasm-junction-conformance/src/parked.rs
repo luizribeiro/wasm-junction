@@ -58,7 +58,7 @@ impl HeldCalls {
     }
 
     /// Holds every decoration of [`HELD`] text.
-    fn decorations() -> Self {
+    pub(crate) fn decorations() -> Self {
         Self::new("decoration", |call| {
             call.interface() == DECORATION
                 && call
