@@ -447,7 +447,7 @@ fn call_error(error: &wasmtime::Error, component: &str) -> CallError {
     });
     let Some(trap) = error.downcast_ref::<wasmtime::Trap>() else {
         let message = wasm_backtrace.map_or_else(
-            || error.to_string(),
+            || format!("{error:#}"),
             |location| failure_without_location(error, location),
         );
         return CallError::guest_trap(message, None, backtrace);
@@ -918,6 +918,21 @@ mod tests {
              found u32"
         );
         assert!(error.backtrace().is_some());
+    }
+
+    #[test]
+    fn a_host_error_without_a_location_keeps_its_context() {
+        let error = wasmtime::Error::msg("type mismatch: expected result, found u32")
+            .context("lowering the result of `example:notes/notes.read`");
+
+        let error = call_error(&error, "summarizer");
+
+        assert_eq!(
+            error.message(),
+            "lowering the result of `example:notes/notes.read`: type mismatch: expected result, \
+             found u32"
+        );
+        assert!(error.backtrace().is_none());
     }
 
     #[test]
