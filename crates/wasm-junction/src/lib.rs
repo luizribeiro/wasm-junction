@@ -245,6 +245,26 @@
 //! Without an engine for the target, [`AppBuilder::build`] fails with
 //! [`BuildError::MissingEngine`].
 //!
+//! # Errors
+//!
+//! A failed call returns a [`CallError`]. Its [`kind`](CallError::kind) says what happened:
+//!
+//! | [`CallErrorKind`]                 | Meaning                                              |
+//! | --------------------------------- | ---------------------------------------------------- |
+//! | [`Trap`][kind-trap]               | The guest trapped, or the call failed while running. |
+//! | [`Refused`][kind-refused]         | Middleware or a provider refused the call.           |
+//! | [`Unavailable`][kind-unavailable] | Its target is gone, or the engine is at its limit.   |
+//! | [`Cancelled`][kind-cancelled]     | The caller dropped the call, or a call enclosing it. |
+//!
+//! Loading and lifecycle steps fail with [`LifecycleError`], [`Loaded::get`] with
+//! [`LookupError`], reading a component with [`ComponentError`], and building an app with
+//! [`BuildError`].
+//!
+//! [kind-trap]: CallErrorKind::Trap
+//! [kind-refused]: CallErrorKind::Refused
+//! [kind-unavailable]: CallErrorKind::Unavailable
+//! [kind-cancelled]: CallErrorKind::Cancelled
+//!
 #![cfg_attr(feature = "wasi", doc = "[`wasi::provider()`]: crate::wasi::provider")]
 #![cfg_attr(
     not(feature = "wasi"),
