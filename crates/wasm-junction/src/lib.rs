@@ -305,6 +305,7 @@
 #![warn(missing_docs)]
 
 mod app;
+mod app_engine;
 mod call;
 mod component;
 mod context;
@@ -450,6 +451,7 @@ pub use app::{
     App, AppBuilder, BuildError, InterfaceHandle, LifecycleError, Load, Loaded, LookupError,
     Reload, Unload,
 };
+pub use app_engine::AppEngine;
 pub use call::{ArgError, ArgErrorKind, Args, ArgsMut, Call, Caller, TypedCall};
 pub use component::{Component, ComponentError};
 pub use context::CallContext;

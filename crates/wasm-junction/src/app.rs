@@ -22,9 +22,9 @@ use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
 use crate::provider::{HostProvider, ProvidedKind, Provider};
 use crate::{
-    BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event, EventLink,
-    HostBound, InvocationId, InvocationOutcome, LinkTarget, Middleware, Provided, Resource,
-    Response, Signature, Val, Vals, interfaces_compatible,
+    AppEngine, BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event,
+    EventLink, HostBound, InvocationId, InvocationOutcome, LinkTarget, Middleware, Provided,
+    Resource, Response, Signature, Val, Vals, interfaces_compatible,
 };
 
 mod issuers;
@@ -2461,13 +2461,29 @@ impl fmt::Debug for AppBuilder {
 }
 
 impl AppBuilder {
-    /// Selects the engine used to compile subsequently loaded components.
+    /// Runs the application's components on `engine` instead of the target's default.
     ///
-    /// This method is not part of the public API and may change in any release.
-    #[doc(hidden)]
+    /// Only needed to change an engine's settings: without it, [`build`](Self::build) uses
+    /// Wasmtime natively and jco in the browser, each with its defaults. If you call it more than
+    /// once, the last engine wins.
+    ///
+    /// ```
+    /// use wasm_junction::App;
+    ///
+    /// # #[cfg(all(feature = "wasmtime", not(target_family = "wasm")))]
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use wasm_junction::wasmtime::WasmtimeEngine;
+    ///
+    /// let app = App::builder().engine(WasmtimeEngine::new()?).build()?;
+    /// # let _ = app;
+    /// # Ok(())
+    /// # }
+    /// # #[cfg(not(all(feature = "wasmtime", not(target_family = "wasm"))))]
+    /// # fn main() {}
+    /// ```
     #[must_use]
-    pub fn engine(mut self, engine: impl Engine + 'static) -> Self {
-        self.engine = Some(Arc::new(engine));
+    pub fn engine(mut self, engine: impl AppEngine) -> Self {
+        self.engine = Some(engine.into_engine());
         self
     }
 
