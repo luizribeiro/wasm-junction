@@ -18,7 +18,7 @@ test = false
 workspace = true
 
 [dependencies]
-wasm-junction = { path = "../../crates/wasm-junction", version = "=0.0.0" }
+wasm-junction = { path = "../../crates/wasm-junction", version = "=0.1.0" }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

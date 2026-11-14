@@ -25,7 +25,7 @@ edition = "2024"
 rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/luizribeiro/wasm-junction"
-version = "0.0.0"
+version = "0.1.0"
 publish = false
 
 [workspace.lints.rust]
