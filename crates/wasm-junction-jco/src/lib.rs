@@ -1,4 +1,14 @@
-//! Browser component engine backed by jco-generated JavaScript.
+//! The browser engine of [wasm-junction], which runs components with
+//! [jco](https://github.com/bytecodealliance/jco)-generated JavaScript.
+//!
+//! Most applications depend on [wasm-junction] instead, which uses this engine on
+//! `wasm32-unknown-unknown` without any setup. Depend on this crate directly to name
+//! [`JcoEngine`], for example to change its limit on calls in flight with
+//! [`JcoEngine::max_calls_in_flight`]. The [README] lists the browsers it supports and what it
+//! needs from a page.
+//!
+//! [wasm-junction]: https://docs.rs/wasm-junction
+//! [README]: https://github.com/luizribeiro/wasm-junction/tree/main/crates/wasm-junction-jco
 //!
 //! Each guest import dispatches through the link table supplied for that loaded component, so no
 //! matching export or host provider is wired implicitly. Built-in WASI provider links are
