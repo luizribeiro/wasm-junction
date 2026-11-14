@@ -8,7 +8,7 @@
 //! engine-level tests. The [README] lists the browsers it supports and what it needs from a page.
 //!
 //! [wasm-junction]: https://docs.rs/wasm-junction
-//! [README]: https://github.com/luizribeiro/wasm-junction/tree/main/crates/wasm-junction-jco
+//! [README]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/crates/wasm-junction-jco
 //!
 //! Each guest import dispatches through the link table supplied for that loaded component, so no
 //! matching export or host provider is wired implicitly. Built-in WASI provider links are

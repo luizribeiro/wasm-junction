@@ -2,7 +2,7 @@
 //!
 //! Use the macro through `wasm_junction::bindgen!` and depend on [wasm-junction], not on this
 //! crate: the generated code refers to `wasm_junction` paths. The macro's documentation and
-//! examples are on [its re-export](https://docs.rs/wasm-junction/latest/wasm_junction/macro.bindgen.html).
+//! examples are on [its re-export](https://docs.rs/wasm-junction/0.1.0/wasm_junction/macro.bindgen.html).
 //!
 //! [wasm-junction]: https://docs.rs/wasm-junction
 

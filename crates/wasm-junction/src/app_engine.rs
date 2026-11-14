@@ -18,7 +18,7 @@ use crate::__engine::Engine;
 )]
 #[cfg_attr(
     not(all(feature = "wasmtime", not(target_family = "wasm"))),
-    doc = "[`WasmtimeEngine`]: https://docs.rs/wasm-junction/latest/wasm_junction/wasmtime/struct.WasmtimeEngine.html"
+    doc = "[`WasmtimeEngine`]: https://docs.rs/wasm-junction/0.1.0/wasm_junction/wasmtime/struct.WasmtimeEngine.html"
 )]
 #[cfg_attr(
     all(feature = "jco", target_family = "wasm", target_os = "unknown"),
@@ -26,7 +26,7 @@ use crate::__engine::Engine;
 )]
 #[cfg_attr(
     not(all(feature = "jco", target_family = "wasm", target_os = "unknown")),
-    doc = "[`JcoEngine`]: https://docs.rs/wasm-junction/latest/wasm32-unknown-unknown/wasm_junction/jco/struct.JcoEngine.html"
+    doc = "[`JcoEngine`]: https://docs.rs/wasm-junction/0.1.0/wasm32-unknown-unknown/wasm_junction/jco/struct.JcoEngine.html"
 )]
 pub trait AppEngine: sealed::Sealed {}
 
