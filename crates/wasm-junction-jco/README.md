@@ -41,7 +41,8 @@ of WebAssembly memory. The memory of finished calls stays reserved until garbage
 it, so a call that runs out of memory while instantiating retries, at most ten times with pauses of
 at most about 0.3 s in total, within 500 ms; that is the only time a call waits. A stack overflow
 in a start function is also reported as a `RangeError` and goes through the same retries. A
-dropped call keeps its slot until its guest finishes.
+dropped call keeps its slot until its guest stops, which happens promptly: dropping the call
+rejects the imports its guest waits on.
 
 On Chromium, sustained bursts of calls can get this transient out-of-memory `Unavailable` even under
 the limit, because the browser frees the memory of finished calls late. Retry such a call, or lower

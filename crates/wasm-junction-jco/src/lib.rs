@@ -56,10 +56,11 @@ application, and use one engine per page, since the browser's cap is per page: s
 clone gives that clone a limit and a count of its own.
 
 A slot is released exactly once, when the guest's side of its call settles: with a result or with
-an error. Dropping a call future does not stop the guest at once: its later imports fail, and the
-slot returns once the guest finishes. A dropped call whose import never settles keeps its slot. A
-stream the call returns does not keep the slot: guest streams end with their call, and a host
-stream passed back through the guest holds no instance.
+an error. Dropping a call future drops its pending imports and rejects the promises its guest waits
+on, so the guest stops at those imports and the slot returns once the browser has resumed it with
+the rejection, shortly after the drop. Until then a dropped call keeps its slot. A stream the call
+returns does not keep the slot: guest streams end with their call, and a host stream passed back
+through the guest holds no instance.
 
 ```
 use std::num::NonZeroUsize;

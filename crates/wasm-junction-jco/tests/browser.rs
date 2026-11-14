@@ -2124,7 +2124,7 @@ async fn failed_calls_free_their_slot() {
 }
 
 #[wasm_bindgen_test]
-async fn a_dropped_call_keeps_its_slot_until_its_guest_finishes() {
+async fn a_dropped_call_keeps_its_slot_until_its_guest_stops() {
     let (hold, summarizer) = held_summarizer(calls_in_flight(1), FixtureHost::default()).await;
     let mut parked = vec![summarize(&summarizer)];
     assert!(finish_or_hold(&mut parked, &hold).await.is_empty());
@@ -2132,7 +2132,6 @@ async fn a_dropped_call_keeps_its_slot_until_its_guest_finishes() {
 
     let refused = echo(&summarizer).await.unwrap_err();
     assert_eq!(refused.kind(), CallErrorKind::Unavailable);
-    hold.release();
     let mut attempts = 0;
     while let Err(error) = echo(&summarizer).await {
         assert_eq!(error.kind(), CallErrorKind::Unavailable);
