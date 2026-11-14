@@ -161,20 +161,25 @@ pub(crate) async fn drive_until<F: Future<Output = Result<Vals, CallError>>>(
 /// waits for consent before writing the rest.
 /// Once the call is dropped, the host's reader must see the stream aborted rather than ended,
 /// so it cannot take the truncated audit for a complete one, and the trailer that middleware
-/// appends at a clean end must not be written.
+/// appends at a clean end must not be written. Middleware must see the stream's channel close
+/// before the call ends cancelled.
 ///
 /// # Errors
 ///
-/// Returns [`FixtureError`] if setup fails, the stream ends cleanly or yields more data, or the
-/// trailer is written.
+/// Returns [`FixtureError`] if setup fails, the stream ends cleanly or yields more data, the
+/// trailer is written, or the call ends before its stream closes or any way but cancelled.
 pub async fn run_dropped_stream_transfer(
     engine: impl Engine + 'static,
 ) -> Result<(), FixtureError> {
     let trailer = AuditTrailer::default();
     let gate = ConsentGate::new(STREAM_HOST, "checkpoint");
     let host = RetainHost::default();
+    let trace = Trace::default();
+    let outcomes = Outcomes::default();
     let app = App::builder()
         .engine(engine)
+        .middleware(trace.clone())
+        .middleware(outcomes.clone())
         .middleware(trailer.clone())
         .middleware(gate.clone())
         .build()
@@ -214,7 +219,43 @@ pub async fn run_dropped_stream_transfer(
             "the trailer was appended to a truncated audit",
         ));
     }
-    Ok(())
+    expect_closed_before_end(&trace.entries(), "invocation end streams")?;
+    if outcomes.recorded() == [InvocationOutcome::Cancelled] {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "the dropped call ended {:?}",
+            outcomes.recorded()
+        )))
+    }
+}
+
+/// Checks that `trace` closes every channel it opened before its `end` entry.
+fn expect_closed_before_end(trace: &[String], end: &str) -> Result<(), FixtureError> {
+    let position = |prefix: &str| {
+        trace
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.starts_with(prefix))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>()
+    };
+    let (opened, closed, ended) = (
+        position("channel open"),
+        position("channel close"),
+        position(end),
+    );
+    let ordered = !opened.is_empty()
+        && opened.len() == closed.len()
+        && ended.len() == 1
+        && closed.iter().all(|close| *close < ended[0]);
+    if ordered {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "channels did not all close before the call ended: {trace:#?}"
+        )))
+    }
 }
 
 /// Drops a call while its guest holds a session and waits for consent.
