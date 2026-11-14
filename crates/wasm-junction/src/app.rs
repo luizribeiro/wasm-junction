@@ -1964,8 +1964,14 @@ impl Loaded {
 
     /// Starts a hot replacement while preserving links for compatible imports.
     ///
-    /// Add links to the returned [`Reload`] when the replacement introduces imports. Calls that
-    /// already started finish on the old generation; later calls use the replacement.
+    /// Add links to the returned [`Reload`] when the replacement introduces imports. A call is
+    /// pinned to a generation when it reaches this component, so calls already running inside it
+    /// finish on the old generation, while calls still in middleware, such as one parked for
+    /// consent, run the replacement with its WASI settings, or fail
+    /// [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable) when a forced replacement
+    /// no longer exports what they call. A call takes the replacement's WASI settings only because
+    /// its version changed while it waited; a [`relink`](Self::relink) alone never changes the
+    /// WASI settings of a call already under way.
     pub fn reload(&self, component: Component) -> Reload {
         Reload {
             app: self.app.clone(),
@@ -1981,7 +1987,9 @@ impl Loaded {
     /// Starts explicitly unloading this component.
     ///
     /// Await the returned [`Unload`] to remove it. Dropping either this handle or the builder does
-    /// not unload anything.
+    /// not unload anything. Calls already running inside the component finish on its code; calls
+    /// still in middleware fail [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable)
+    /// when they reach it, without instantiating it.
     pub fn unload(&self) -> Unload {
         Unload {
             app: self.app.clone(),
@@ -1998,6 +2006,9 @@ impl Loaded {
     /// call can observe it. WASI settings are instead captured when a call into the component
     /// starts, so relinking a [`crate::wasi::WasiProvider`] affects the next call into the
     /// component. Middleware continues to observe every call through either replacement.
+    /// Relinking cancels nothing: an import already in middleware keeps the link it resolved, so
+    /// to revoke access at once, keep the revocation in middleware state that a parked call checks
+    /// again when it is released.
     /// Resource handles stay with the provider that issued them: methods on an older handle fail
     /// [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable), and its drop still
     /// reaches that provider, even after a reload or unload.
@@ -2034,8 +2045,10 @@ impl Loaded {
     /// Replaces compatible links with links to `component`.
     ///
     /// The replacement applies to the next imported call. Each imported call resolves its link
-    /// when it is made, so a later import within an already running guest call can observe it.
-    /// Middleware continues to observe every call through the replacement.
+    /// when it is made, so a later import within an already running guest call can observe it,
+    /// while an import already in middleware keeps the link it resolved. That import still runs
+    /// whichever generation `component` has when it reaches it. Middleware continues to observe
+    /// every call through the replacement.
     ///
     /// ```
     /// # use wasm_junction::{LifecycleError, Loaded};
