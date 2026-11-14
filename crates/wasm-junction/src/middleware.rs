@@ -242,7 +242,8 @@ impl Event {
 ///   before that stays done.
 /// - Once a call reaches its provider, the resource handles it carries are the provider's, even if
 ///   the call is dropped there. Handles still on their way, in your middleware or in the result,
-///   are dropped at their issuers for you.
+///   are dropped at their issuers for you, as are the caller's handles when you answer without
+///   calling `next`.
 /// - Wait by awaiting, never by blocking the thread.
 /// - A timeout of your own around `next` drops the rest of the chain when it fires, which can
 ///   drop a provider in the middle of I/O. A side effect already started, such as an HTTP request

@@ -49,9 +49,9 @@ impl Delivery {
 ///
 /// - if the call fails, or is dropped before it settles, the guest's handles that never reached
 ///   the provider and every handle the provider returned are dropped at their issuers;
-/// - if the call returns, the handles the provider returned that are missing from the final
-///   result, because middleware retried the call or replaced its response, are dropped at their
-///   issuers.
+/// - if the call returns, the handles missing from the final result are dropped at their
+///   issuers: those the provider returned, when middleware retried the call or replaced its
+///   response, and the guest's handles, when middleware answered without reaching the provider.
 ///
 /// Each handle is dropped once. A drop that panics leaves the others to run.
 pub(super) struct InFlight<'a> {
@@ -84,10 +84,9 @@ impl<'a> InFlight<'a> {
             Ok(values) => {
                 let delivered = Val::__owned_resources(&values);
                 let discarded = self
-                    .delivery
-                    .take_returned()
+                    .stranded()
                     .into_iter()
-                    .filter(|returned| !delivered.iter().any(|value| same_handle(value, returned)))
+                    .filter(|stranded| !delivered.iter().any(|value| same_handle(value, stranded)))
                     .collect();
                 self.drop_unreported(discarded);
                 Ok(values)

@@ -4922,6 +4922,38 @@ mod tests {
         assert_eq!(store.dropped(), [0]);
     }
 
+    /// Answers every call from a cache, without reaching the provider.
+    struct AnswerFromCache;
+
+    impl Middleware for AnswerFromCache {
+        fn call(
+            &self,
+            call: Call,
+            _next: crate::Next,
+        ) -> impl Future<Output = Result<Response, CallError>> {
+            std::future::ready(
+                call.respond_with(Some(Val::from("closed")))
+                    .map_err(CallError::from),
+            )
+        }
+    }
+
+    #[test]
+    fn a_session_answered_without_its_provider_is_dropped_once() {
+        let store = SessionStore::default();
+        let (imports, issuer) = session_guest(AnswerFromCache, &store);
+
+        let values = run_to_end(call_sessions(
+            &imports,
+            "close",
+            vec![issued_session(4, &issuer)],
+        ))
+        .unwrap();
+
+        assert_eq!(values, [Val::from("closed")]);
+        assert_eq!(store.dropped(), [4]);
+    }
+
     #[test]
     fn a_panicking_drop_leaves_the_other_dropped_sessions_to_drop() {
         let store = SessionStore {
