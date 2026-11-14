@@ -1,0 +1,9 @@
+# wasm-junction-core
+
+The engine contract and the engine-neutral value model of
+[wasm-junction](https://crates.io/crates/wasm-junction). Most applications depend on
+`wasm-junction` instead; depend on this crate to implement an engine.
+
+- [Documentation](https://docs.rs/wasm-junction-core)
+- [Project README](https://github.com/luizribeiro/wasm-junction#readme)
+- [Examples](https://github.com/luizribeiro/wasm-junction/tree/main/examples)

@@ -1,0 +1,8 @@
+# wasm-junction
+
+Build Rust applications out of WebAssembly components, with middleware on every call. The same
+code runs natively with Wasmtime and in the browser with jco.
+
+- [Documentation](https://docs.rs/wasm-junction): the guide, starting with a quick start.
+- [Project README](https://github.com/luizribeiro/wasm-junction#readme)
+- [Examples](https://github.com/luizribeiro/wasm-junction/tree/main/examples)

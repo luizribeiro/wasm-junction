@@ -1,5 +1,8 @@
 # wasm-junction-jco
 
+The browser engine of [wasm-junction](https://crates.io/crates/wasm-junction). Most applications
+depend on `wasm-junction`, which uses this engine on `wasm32-unknown-unknown` without any setup.
+
 This crate runs WebAssembly components in browsers. It transpiles component bytes with jco at
 load time, connects each explicitly linked import to wasm-junction's dispatcher, and creates a
 fresh instance for each exported call. Missing and conflicting links are rejected before
@@ -14,13 +17,13 @@ thread and can pause it for a few milliseconds during a load or reload.
 Dropping a call stops it at once. The imports its guest waits on are dropped, their middleware at
 whatever `.await` it reached, and the promises the guest waits on reject, so the guest stops there.
 A host stream the guest was reading ends instead, because jco does not hand a failed read to the
-guest; anything the guest tries after that is refused.
-Its streams are aborted rather than ended, and the resource handles its guest owned are dropped at
-the providers that issued them. A failed import rejects the same way, so a guest never carries on
-with a made-up result. One difference from Wasmtime remains: jco tells the host nothing when a
-guest cancels one of its own pending imports, so that import keeps running, middleware included,
-until its call ends, and can still reach its provider in that time: for example when a consent
-prompt is answered after the guest gave up on the import, but before its call returned.
+guest; anything the guest tries after that is refused. Its streams are aborted rather than ended,
+and the resource handles its guest owned are dropped at the providers that issued them. A failed
+import rejects the same way, so a guest never carries on with a made-up result. One difference from
+Wasmtime remains: jco tells the host nothing when a guest cancels one of its own pending imports,
+so that import keeps running, middleware included, until its call ends, and can still reach its
+provider in that time: for example when a consent prompt is answered after the guest gave up on the
+import, but before its call returned.
 
 Each call creates a WebAssembly instance, and a browser page can hold only so many WebAssembly
 memories at once. The engine therefore runs at most 32 calls at once by default. A call over the
@@ -81,3 +84,9 @@ Browser tests run in dedicated Workers on Chromium, Firefox, and WebKit. From th
 ```sh
 nix develop -c scripts/browser-test all -- --workspace-tests
 ```
+
+## Links
+
+- [Documentation](https://docs.rs/wasm-junction-jco)
+- [Project README](https://github.com/luizribeiro/wasm-junction#readme)
+- [Examples](https://github.com/luizribeiro/wasm-junction/tree/main/examples)
