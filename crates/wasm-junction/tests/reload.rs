@@ -18,7 +18,8 @@ use wasm_junction::__engine::{CompiledComponent, Engine, ImportDispatcher, Invoc
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
     App, Call, CallContext, CallError, CallErrorKind, Component, Event, InterfaceHandle,
-    LifecycleError, LinkTarget, LookupError, Middleware, Next, Response, Val, Vals,
+    InvocationOutcome, LifecycleError, LinkTarget, LookupError, Middleware, Next, Response, Val,
+    Vals,
 };
 
 mod handles {
@@ -561,6 +562,17 @@ const WRITER_SHAPE_WIT: &str = r"
     interface article { write: func(text: string, max: u32) -> u32; }
     world writer { import example:translate/translator@0.1.0; export article; }
 ";
+#[cfg(feature = "wasi")]
+const WASI_ENVIRONMENT_WIT: &str = r"
+    package wasi:cli@0.2.12;
+    interface environment { get-environment: func() -> list<tuple<string, string>>; }
+";
+#[cfg(feature = "wasi")]
+const NOTE_TRANSLATOR_WIT: &str = r"
+    package example:translate@0.1.7;
+    interface translator { translate: func(text: string) -> string; }
+    world service { import wasi:cli/environment@0.2.12; export translator; }
+";
 const GLOSSARY: &str = "example:glossary/glossary@0.1.0";
 const GLOSSARY_CLIENT: &str = "example:writer/client@1.0.0";
 const GLOSSARY_WIT: &str = r"
@@ -898,6 +910,246 @@ fn pinned_caller_reports_import_pruned_by_own_reload() {
     assert!(error.to_string().contains(TRANSLATOR_IMPORT));
     assert!(error.to_string().contains("reloaded without"));
     assert!(!error.to_string().contains("no provider"));
+}
+
+struct ParkedHop {
+    translator: wasm_junction::Loaded,
+    events: Arc<Mutex<Vec<Event>>>,
+    release: ReleaseOnDrop,
+    in_flight: std::thread::JoinHandle<Result<Vals, CallError>>,
+}
+
+/// Parks a writer's hop to a translator in middleware, before it reaches the translator.
+///
+/// `load` loads the translator into the app it is given.
+fn park_writer_hop(
+    engine: impl Engine + 'static,
+    load: impl FnOnce(&App) -> wasm_junction::Loaded,
+) -> ParkedHop {
+    let (entered_sender, entered) = std::sync::mpsc::sync_channel(0);
+    let (release_sender, release) = std::sync::mpsc::channel();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let app = App::builder()
+        .engine(engine)
+        .middleware(EventLog(events.clone()))
+        .middleware(PauseFirstTranslation {
+            first: AtomicBool::new(true),
+            entered: entered_sender,
+            release: Mutex::new(release),
+        })
+        .build()
+        .unwrap();
+    let translator = load(&app);
+    let writer = block_on(app.load("writer", writer()).link_component(&translator)).unwrap();
+    let in_flight = std::thread::spawn(move || {
+        block_on(writer.call(
+            "example:writer/article@1.0.0",
+            "write",
+            vec![Val::from("draft")],
+        ))
+    });
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    ParkedHop {
+        translator,
+        events,
+        release: ReleaseOnDrop(Some(release_sender)),
+        in_flight,
+    }
+}
+
+/// Parks a writer's hop to a translator whose first version waits until `state` releases it.
+fn parked_hop() -> (ParkedHop, Arc<GenerationState>) {
+    let state = Arc::new(GenerationState::default());
+    let parked = park_writer_hop(RoutingGenerationEngine(state.clone()), |app| {
+        block_on(app.load(
+            "translator",
+            Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
+        ))
+        .unwrap()
+    });
+    (parked, state)
+}
+
+impl ParkedHop {
+    fn finish(self) -> Result<Vals, CallError> {
+        self.release.release();
+        self.in_flight.join().unwrap()
+    }
+}
+
+#[test]
+fn a_hop_parked_across_a_reload_runs_the_new_generation() {
+    let (parked, state) = parked_hop();
+    block_on(
+        parked
+            .translator
+            .reload(Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap()),
+    )
+    .unwrap();
+    assert!(state.generation(0).upgrade().is_none());
+    state.release();
+
+    assert_eq!(parked.finish().unwrap(), [Val::from("new")]);
+}
+
+#[test]
+fn a_hop_parked_across_a_forced_unload_never_instantiates_its_target() {
+    let (parked, state) = parked_hop();
+    block_on(parked.translator.unload().force()).unwrap();
+    assert!(state.generation(0).upgrade().is_none());
+    state.release();
+    let events = parked.events.clone();
+
+    let error = parked.finish().unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert_eq!(error.to_string(), "component `translator` was unloaded");
+    let ends = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            Event::InvocationEnd {
+                component, outcome, ..
+            } => Some((component.to_string(), *outcome)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let unavailable = InvocationOutcome::Failed(CallErrorKind::Unavailable);
+    assert_eq!(
+        ends,
+        [
+            ("translator".to_owned(), unavailable),
+            ("writer".to_owned(), unavailable)
+        ]
+    );
+}
+
+#[test]
+fn a_hop_parked_across_a_reload_that_changes_its_function_is_refused() {
+    let (parked, state) = parked_hop();
+    block_on(
+        parked
+            .translator
+            .reload(
+                Component::from_bytes(component_bytes(TRANSLATOR_SHAPE_WIT, "service")).unwrap(),
+            )
+            .force(),
+    )
+    .unwrap();
+    state.release();
+
+    let error = parked.finish().unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert_eq!(
+        error.to_string(),
+        "function `example:translate/translator@0.1.8.translate` changed signature after reload"
+    );
+}
+
+/// An engine whose translators answer with the `NOTE` WASI variable of the call that reached them.
+#[cfg(feature = "wasi")]
+struct NoteEngine(RoutingGenerationEngine);
+
+#[cfg(feature = "wasi")]
+impl Engine for NoteEngine {
+    fn provider_interfaces(&self, provider: &str) -> Option<&'static [&'static str]> {
+        (provider == wasm_junction::__engine::WASI_PROVIDER_NAME)
+            .then_some(&["wasi:cli/environment@0.2.12"])
+    }
+
+    fn compile(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> wasm_junction::BoxFuture<'_, Result<Arc<dyn CompiledComponent>, wasm_junction::EngineError>>
+    {
+        if bytes
+            .windows(b"example:writer/article".len())
+            .any(|window| window == b"example:writer/article")
+        {
+            return self.0.compile(bytes);
+        }
+        Box::pin(async move {
+            Ok(signed_component(
+                &bytes,
+                Arc::new(NoteTranslator) as Arc<dyn CompiledComponent>,
+            ))
+        })
+    }
+}
+
+#[cfg(feature = "wasi")]
+struct NoteTranslator;
+
+#[cfg(feature = "wasi")]
+impl CompiledComponent for NoteTranslator {
+    crate::empty_export_signatures!();
+
+    fn call(
+        &self,
+        _imports: Arc<dyn ImportDispatcher>,
+        context: InvocationContext,
+        _component: Arc<str>,
+        _interface: Arc<str>,
+        _function: Arc<str>,
+        _args: Vals,
+    ) -> wasm_junction::BoxFuture<'_, Result<Vals, CallError>> {
+        let note = context
+            .wasi()
+            .environment()
+            .find(|(name, _)| *name == "NOTE")
+            .map_or_else(String::new, |(_, value)| value.to_owned());
+        Box::pin(async move { Ok(vec![Val::from(note)]) })
+    }
+}
+
+#[cfg(feature = "wasi")]
+fn note_translator() -> Component {
+    Component::from_bytes(component_bytes_from(
+        &[
+            ("environment.wit", WASI_ENVIRONMENT_WIT),
+            ("translator.wit", NOTE_TRANSLATOR_WIT),
+        ],
+        "example:translate/service@0.1.7",
+    ))
+    .unwrap()
+}
+
+#[cfg(feature = "wasi")]
+fn parked_note_hop() -> ParkedHop {
+    park_writer_hop(NoteEngine(RoutingGenerationEngine(Arc::default())), |app| {
+        block_on(
+            app.load("translator", note_translator())
+                .link(wasm_junction::wasi::provider().env("NOTE", "started")),
+        )
+        .unwrap()
+    })
+}
+
+#[test]
+#[cfg(feature = "wasi")]
+fn a_parked_hop_keeps_its_wasi_settings_across_a_relink() {
+    let parked = parked_note_hop();
+    parked
+        .translator
+        .relink(wasm_junction::wasi::provider().env("NOTE", "relinked"))
+        .unwrap();
+
+    assert_eq!(parked.finish().unwrap(), [Val::from("started")]);
+}
+
+#[test]
+#[cfg(feature = "wasi")]
+fn a_parked_hop_takes_the_wasi_settings_of_the_version_it_reaches() {
+    let parked = parked_note_hop();
+    block_on(
+        parked
+            .translator
+            .reload(note_translator())
+            .link(wasm_junction::wasi::provider().env("NOTE", "reloaded")),
+    )
+    .unwrap();
+
+    assert_eq!(parked.finish().unwrap(), [Val::from("reloaded")]);
 }
 
 #[test]

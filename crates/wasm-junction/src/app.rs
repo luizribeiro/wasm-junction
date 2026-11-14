@@ -617,7 +617,7 @@ impl App {
         let context = context.with_wasi(wasi);
         let call = call_for_invocation(
             &context,
-            Call::new(Caller::Host, component_name, signature, args),
+            Call::new(Caller::Host, component_name.clone(), signature, args),
         );
         let invocation = context.invocation_id();
         let liveness = context.liveness().clone();
@@ -1365,35 +1365,98 @@ impl CallTarget for HostTarget {
     }
 }
 
+/// A component a call is on its way to.
+///
+/// The call is pinned to a version when the chain reaches this target and it looks the component
+/// up, just before instantiating it, not when the call started. A call parked in middleware across
+/// a reload therefore runs the new version, and one parked across an unload never instantiates
+/// the component it no longer has. The WASI settings captured when the call started stay with it
+/// unless its version changed: a reload's links belong to the version it installs, so the call
+/// then takes both from that version.
 struct ComponentTarget {
-    compiled: Arc<dyn CompiledComponent>,
-    imports: Arc<dyn ImportDispatcher>,
-    context: InvocationContext,
+    app: App,
     component: Arc<str>,
+    identity: Arc<()>,
+    dispatched_generation: Arc<()>,
+    context: InvocationContext,
     component_boundary: bool,
 }
 
 impl ComponentTarget {
-    #[cfg_attr(
-        target_family = "wasm",
-        allow(
-            clippy::arc_with_non_send_sync,
-            reason = "import dispatchers use the engine-neutral Arc contract while browser calls stay on one thread"
-        )
-    )]
+    /// Starts a call towards `callee`, keeping only its identity and version so that a parked
+    /// call does not keep that version alive.
     fn new(
         callee: GenerationImports,
         context: InvocationContext,
         component_boundary: bool,
     ) -> Self {
         Self {
-            compiled: callee.compiled.clone(),
-            component: callee.component.clone(),
-            imports: Arc::new(callee),
+            app: callee.app,
+            component: callee.component,
+            identity: callee.identity,
+            dispatched_generation: callee.generation,
             context,
             component_boundary,
         }
     }
+
+    /// Looks up the version `call` runs on, refusing a call that version can no longer serve.
+    fn reached(&self, call: &Call) -> Result<Reached, CallError> {
+        let context = self.context.with_extensions(call.extensions().clone());
+        let components = self.app.lock_components();
+        let loaded = components
+            .get(self.component.as_ref())
+            .filter(|loaded| Arc::ptr_eq(&loaded.identity, &self.identity))
+            .ok_or_else(|| {
+                CallError::unavailable(format!("component `{}` was unloaded", self.component))
+            })?;
+        let current = GenerationImports::new(&self.app, loaded);
+        if Arc::ptr_eq(&current.generation, &self.dispatched_generation) {
+            return Ok(Reached {
+                interface: call.signature().interface_arc(),
+                imports: current,
+                context,
+            });
+        }
+        let no_longer_exported = || {
+            CallError::unavailable(format!(
+                "component `{}` no longer exports function `{}.{}`",
+                self.component,
+                call.interface(),
+                call.function()
+            ))
+        };
+        let interface = loaded
+            .export_name(call.interface())
+            .ok_or_else(no_longer_exported)?;
+        let provided = current
+            .compiled
+            .export_signature(&interface, call.function())
+            .ok_or_else(no_longer_exported)?;
+        if call
+            .signature()
+            .mismatch(&provided, interfaces_compatible)
+            .is_some()
+        {
+            return Err(CallError::unavailable(format!(
+                "function `{interface}.{}` changed signature after reload",
+                call.function()
+            )));
+        }
+        Ok(Reached {
+            imports: current,
+            interface,
+            context: context.with_wasi(wasi_settings(loaded)),
+        })
+    }
+}
+
+/// The version a call reached, the name that version exports the call's interface under, and
+/// the context to run the call in.
+struct Reached {
+    imports: GenerationImports,
+    interface: Arc<str>,
+    context: InvocationContext,
 }
 
 struct EngineTarget {
@@ -1421,22 +1484,42 @@ impl CallTarget for EngineTarget {
 }
 
 impl CallTarget for ComponentTarget {
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "import dispatchers use the engine-neutral Arc contract while browser calls stay on one thread"
+        )
+    )]
     fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
-        let compiled = self.compiled.clone();
-        let imports = self.imports.clone();
-        let context = self.context.with_extensions(call.extensions().clone());
         let component = self.component.clone();
         let component_boundary = self.component_boundary;
-        Box::pin(async move {
-            if component_boundary && !values_are_plain(call.raw_args()) {
-                return Err(CallError::refused(
+        if component_boundary && !values_are_plain(call.raw_args()) {
+            return Box::pin(async {
+                Err(CallError::refused(
                     "only plain values can cross between components",
-                ));
-            }
+                ))
+            });
+        }
+        let reached = self.reached(&call);
+        Box::pin(async move {
+            let Reached {
+                imports,
+                interface,
+                context,
+            } = reached?;
+            let compiled = imports.compiled.clone();
             let signature = call.shared_signature();
-            let (interface, function, args) = call.into_target_parts();
+            let (_, function, args) = call.into_target_parts();
             let mut result = compiled
-                .call(imports, context, component, interface, function, args)
+                .call(
+                    Arc::new(imports),
+                    context,
+                    component,
+                    interface,
+                    function,
+                    args,
+                )
                 .await?;
             if component_boundary && !values_are_plain(&result) {
                 return Err(CallError::refused(
