@@ -103,6 +103,15 @@ impl ResourceTracker {
             })
     }
 
+    /// Keeps the owned handles of a result that failed to lower with the ones the guest holds,
+    /// so the call's cleanup drops each once, whether or not it was lowered before the failure.
+    pub(crate) fn keep_unlowered(&self, result: &[Val]) {
+        let mut held = self.resources.borrow_mut();
+        for resource in Val::__owned_resources(result) {
+            held.insert_owned(resource);
+        }
+    }
+
     pub(crate) fn drain(&self) -> Vec<Resource> {
         self.resources.borrow_mut().drain()
     }

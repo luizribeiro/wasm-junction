@@ -783,6 +783,7 @@ impl Bridge {
             )
             .await?;
         lower_result_tracked(&result, signature, &self.resources)
+            .inspect_err(|_| self.resources.keep_unlowered(&result))
     }
 
     fn drop_resource(&self, interface: &str, name: &str, id: u32) -> Result<(), JsValue> {
@@ -1097,6 +1098,85 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.to_string(), "notes provider refused the call");
+    }
+
+    /// Answers every import with the same values.
+    struct Answer(Vals);
+
+    impl ImportDispatcher for Answer {
+        fn call(
+            &self,
+            _context: InvocationContext,
+            _caller: Arc<str>,
+            _interface: Arc<str>,
+            _function: Arc<str>,
+            _args: Vals,
+        ) -> BoxFuture<'_, Result<Vals, CallError>> {
+            Box::pin(std::future::ready(Ok(self.0.clone())))
+        }
+
+        fn call_engine(
+            &self,
+            _call: wasm_junction_core::EngineCall,
+        ) -> BoxFuture<'_, Result<Vals, CallError>> {
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+
+        fn drop_resource(
+            &self,
+            _context: InvocationContext,
+            _caller: Arc<str>,
+            _resource: wasm_junction_core::Resource,
+        ) -> Result<(), CallError> {
+            Ok(())
+        }
+    }
+
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "the test dispatcher stays on the browser thread"
+        )
+    )]
+    #[wasm_bindgen_test]
+    async fn a_result_that_fails_to_lower_midway_keeps_every_owned_handle_once() {
+        const FILES: &str = "example:files/host@1.0.0";
+        let file = ValueType::Resource(crate::types::ResourceType {
+            interface: FILES.to_owned(),
+            name: "file".to_owned(),
+            ownership: wasm_junction_core::ResourceOwnership::Own,
+        });
+        let lowered = wasm_junction_core::Resource::__owned(FILES, "file", 1);
+        let unlowered = wasm_junction_core::Resource::__owned(FILES, "file", 2);
+        let bridge = Bridge {
+            imports: Arc::new(Answer(vec![Val::Tuple(vec![
+                Val::Resource(lowered.clone()),
+                Val::from("not a size"),
+                Val::Resource(unlowered.clone()),
+            ])])),
+            context: InvocationContext::default(),
+            component: Arc::from("archiver"),
+            signatures: Signatures::for_test_import(
+                FILES,
+                "open-pair",
+                FunctionType {
+                    params: Vec::new(),
+                    result: Some(ValueType::Tuple(vec![file.clone(), ValueType::U32, file])),
+                },
+            ),
+            call: CallState::default(),
+            resources: ResourceTracker::default(),
+        };
+
+        let error = bridge
+            .dispatch(FILES, "open-pair", &Array::new())
+            .await
+            .err()
+            .unwrap();
+
+        assert!(error.to_string().contains("u32"), "{error}");
+        assert_eq!(bridge.resources.drain(), [lowered, unlowered]);
     }
 
     #[cfg_attr(
