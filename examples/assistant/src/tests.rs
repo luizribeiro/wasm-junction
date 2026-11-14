@@ -2,10 +2,11 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde_json::json;
 use wasm_junction::{Call, CallError, Middleware, Next, Response};
 
 use super::{Console, Settings, repl};
-use crate::test_support::SharedOutput;
+use crate::test_support::{FakeHttpPeer, SharedOutput};
 
 #[derive(Clone, Default)]
 struct Reached {
@@ -51,4 +52,75 @@ async fn refuses_consent_then_continues_chatting() {
     );
     assert_eq!(output.matches("assistant> ").count(), 1);
     assert!(reached.notes_tools.load(Ordering::Relaxed));
+}
+
+fn completion(message: &serde_json::Value) -> String {
+    json!({"choices": [{"message": message}]}).to_string()
+}
+
+fn fetch_call(url: &str) -> serde_json::Value {
+    json!({
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [{
+            "id": "call-1",
+            "type": "function",
+            "function": {"name": "fetch", "arguments": json!({"url": url}).to_string()}
+        }]
+    })
+}
+
+fn authorizations(request: &str) -> Vec<&str> {
+    request
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim())
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn only_the_agents_model_requests_carry_the_key() {
+    let peer = FakeHttpPeer::serve(|authority| {
+        vec![
+            completion(&fetch_call(&format!("http://{authority}/v1/models"))),
+            json!({"data": [{"id": "small-model"}]}).to_string(),
+            completion(&json!({"role": "assistant", "content": "It lists small-model."})),
+        ]
+    });
+    let settings = Settings::new(
+        &format!("http://{}/v1", peer.authority()),
+        "sk-test".into(),
+        "small-model".into(),
+        Vec::new(),
+    )
+    .unwrap();
+    let output = SharedOutput::default();
+    repl(
+        &settings,
+        Console::new(
+            Cursor::new("Which models does the endpoint list?\n\n"),
+            output.clone(),
+        ),
+        false,
+        |builder| builder,
+    )
+    .await
+    .unwrap();
+    let output = output.text();
+    assert!(
+        output.contains("assistant> It lists small-model."),
+        "{output}"
+    );
+    assert!(!output.contains("sk-test"), "{output}");
+    let requests = peer.requests();
+    let [ask, fetch, answer] = requests.as_slice() else {
+        panic!("expected three requests, got {requests:?}");
+    };
+    for model in [ask, answer] {
+        assert!(model.starts_with("POST /v1/chat/completions "), "{model}");
+        assert_eq!(authorizations(model), ["Bearer sk-test"]);
+    }
+    assert!(fetch.starts_with("GET /v1/models "), "{fetch}");
+    assert!(!fetch.contains("sk-test"), "{fetch}");
 }
