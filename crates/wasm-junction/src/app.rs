@@ -4888,6 +4888,15 @@ mod tests {
         middleware: impl Middleware + 'static,
         store: &SessionStore,
     ) -> (GenerationImports, wasm_junction_core::ResourceIssuer) {
+        session_guest_recording(middleware, store, &Events::default())
+    }
+
+    /// A [`session_guest`] whose app records its events in `events`.
+    fn session_guest_recording(
+        middleware: impl Middleware + 'static,
+        store: &SessionStore,
+        events: &Events,
+    ) -> (GenerationImports, wasm_junction_core::ResourceIssuer) {
         let signatures = vec![
             sessions_signature("open", 0, true),
             sessions_signature("close", 1, false),
@@ -4903,7 +4912,7 @@ mod tests {
                 signatures: Arc::from(signatures.clone()),
             },
         );
-        let app = app_with(middleware, &Events::default());
+        let app = app_with(middleware, events);
         let imports = guest_importing(&app, SESSIONS, links, Arc::new(SessionImports(signatures)));
         (imports, issuer)
     }
@@ -4934,6 +4943,60 @@ mod tests {
             next.run(call).await?;
             Err(CallError::refused("result withheld by policy"))
         }
+    }
+
+    /// A guest call that hands its session to the session store's `close`.
+    struct CloseSession {
+        imports: Arc<GenerationImports>,
+        issuer: wasm_junction_core::ResourceIssuer,
+    }
+
+    impl CallTarget for CloseSession {
+        fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            let imports = self.imports.clone();
+            let session = issued_session(4, &self.issuer);
+            Box::pin(async move {
+                let closed = call_sessions(&imports, "close", vec![session]).await?;
+                Ok(call.respond_with(closed.into_iter().next())?)
+            })
+        }
+    }
+
+    #[test]
+    fn a_session_sent_to_an_unavailable_import_is_dropped_once_before_its_call_ends() {
+        let store = SessionStore::default();
+        let events = Events::default();
+        let (imports, issuer) =
+            session_guest_recording(RecordEvents(Events::default()), &store, &events);
+        lock_or_recover(&imports.app.0.components).remove("guest");
+        let app = imports.app.clone();
+        let invocation = InvocationId::__from_counter(1);
+
+        let error = run_to_end(app.dispatch(
+            Arc::new(CloseSession {
+                imports: Arc::new(imports),
+                issuer,
+            }),
+            summarize_call(),
+            Liveness::default(),
+            Some(invocation),
+        ))
+        .unwrap_err();
+
+        assert_eq!(error.kind(), crate::CallErrorKind::Unavailable);
+        assert_eq!(store.dropped(), [4]);
+        let events = events.lock().unwrap();
+        let drops = events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| matches!(event, Event::ResourceDrop { id: 4, .. }))
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        let end = events
+            .iter()
+            .position(|event| matches!(event, Event::InvocationEnd { .. }));
+        assert_eq!(drops.len(), 1);
+        assert!(end.is_some_and(|end| drops[0] < end), "{events:?}");
     }
 
     #[test]
