@@ -115,6 +115,92 @@
 //!
 //! With the `wasi-http` feature, [`wasi::http::provider()`] grants outgoing HTTP the same way.
 //!
+//! # Middleware
+//!
+//! Middleware sees every call: from the host into an export, from a component to a host
+//! provider, between components, and into WASI. Register it with [`AppBuilder::middleware`]; the
+//! first one registered runs outermost.
+//!
+//! - Read a call through the typed views [`bindgen!`] generates under each interface's `call`
+//!   module, with [`Call::view`], and change it with [`Call::set_view`].
+//! - Without bindings, read arguments by their WIT names with [`Call::args`] and change them with
+//!   [`Call::args_mut`].
+//! - [`Next::run`] returns a [`Response`]. Read it with [`Response::view`] or [`Response::get`],
+//!   and rewrite it with [`Response::set_view`] or [`Response::set`].
+//! - Answer a call without running the rest of the chain with [`Call::respond`], or refuse it
+//!   with [`CallError::refused`].
+//! - Observe loads, reloads and the end of each call with [`Middleware::event`].
+//!
+//! ```
+//! use wasm_junction::{App, Call, CallError, Middleware, Next, Response};
+//!
+//! wasm_junction::bindgen!({ path: "tests/fixtures/greeter/wit" });
+//!
+//! use users::call::Lookup;
+//!
+//! /// Refuses lookups of user 0 and greets unknown users as guests.
+//! struct Guard;
+//!
+//! impl Middleware for Guard {
+//!     async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+//!         if call.view::<Lookup>()?.is_some_and(|lookup| lookup.id == 0) {
+//!             return Err(CallError::refused("user 0 is reserved"));
+//!         }
+//!         let mut response = next.run(call).await?;
+//!         let unknown_user = matches!(response.view::<Lookup>()?, Some(None));
+//!         if unknown_user {
+//!             let guest = users::User {
+//!                 name: "guest".to_owned(),
+//!                 language: "en".to_owned(),
+//!             };
+//!             response.set_view::<Lookup>(Some(guest))?;
+//!         }
+//!         Ok(response)
+//!     }
+//! }
+//!
+//! /// Logs every `id` argument, whatever the interface.
+//! struct Audit;
+//!
+//! impl Middleware for Audit {
+//!     async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+//!         if let Ok(id) = call.args().get_as::<u32>("id") {
+//!             println!("{call} with id {id}");
+//!         }
+//!         next.run(call).await
+//!     }
+//! }
+//!
+//! # use wasm_junction::{CallContext, CallErrorKind, Component};
+//! # use wasm_junction_test_guests::{GREETER, block_on};
+//! # struct Users;
+//! # impl users::Host for Users {
+//! #     fn lookup(&self, _cx: &CallContext, id: u32) -> Result<Option<users::User>, CallError> {
+//! #         Ok((id == 1).then(|| users::User {
+//! #             name: "Ada".to_owned(),
+//! #             language: "en".to_owned(),
+//! #         }))
+//! #     }
+//! # }
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! # #[cfg(feature = "wasmtime")]
+//! # {
+//! let app = App::builder().middleware(Audit).middleware(Guard).build()?;
+//! #     let load = app.load("greeter", Component::from_bytes(GREETER)?);
+//! #     let plugin = block_on(load.link(users::provider(Users)))?;
+//! #     let greeter = plugin.get::<greeter::Greeter>()?;
+//! #     assert_eq!(block_on(greeter.greet(1))?, Ok("Hello, Ada!".to_owned()));
+//! #     assert_eq!(block_on(greeter.greet(2))?, Ok("Hello, guest!".to_owned()));
+//! #     let refused = block_on(greeter.greet(0)).unwrap_err();
+//! #     assert_eq!(refused.kind(), CallErrorKind::Refused, "{refused}");
+//! # }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! A caller can drop a call at any time, so middleware must be cancel-safe; see
+//! [Cancellation](Middleware#cancellation).
+//!
 #![cfg_attr(feature = "wasi", doc = "[`wasi::provider()`]: crate::wasi::provider")]
 #![cfg_attr(
     not(feature = "wasi"),
