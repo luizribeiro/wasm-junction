@@ -265,6 +265,29 @@
 //! [kind-unavailable]: CallErrorKind::Unavailable
 //! [kind-cancelled]: CallErrorKind::Cancelled
 //!
+//! # Examples
+//!
+//! Each example in the repository is self-contained, with its WIT, guests, host and README:
+//!
+//! - [`greeter`][ex-greeter]: a host provides users to a component that greets them.
+//! - [`clock`][ex-clock]: middleware intercepts a guest's WASI clock and environment calls.
+//! - [`files`][ex-files]: a guest reads only the directory it was given.
+//! - [`http`][ex-http]: middleware sees an outgoing WASI HTTP request before it is sent.
+//! - [`translate`][ex-translate]: one component's import is routed to either of two components.
+//! - [`audit`][ex-audit]: host resources, byte streams and per-call data in one workflow.
+//! - [`reload`][ex-reload]: a component is replaced while one of its calls is still running.
+//! - [`streams`][ex-streams]: middleware redacts and filters streams.
+//! - [`assistant`][ex-assistant]: an agent whose model, notes and web access are components.
+//!
+//! [ex-greeter]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/greeter
+//! [ex-clock]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/clock
+//! [ex-files]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/files
+//! [ex-http]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/http
+//! [ex-translate]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/translate
+//! [ex-audit]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/audit
+//! [ex-reload]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/reload
+//! [ex-streams]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/streams
+//! [ex-assistant]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/assistant
 #![cfg_attr(feature = "wasi", doc = "[`wasi::provider()`]: crate::wasi::provider")]
 #![cfg_attr(
     not(feature = "wasi"),
