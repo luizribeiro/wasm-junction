@@ -201,6 +201,23 @@
 //! A caller can drop a call at any time, so middleware must be cancel-safe; see
 //! [Cancellation](Middleware#cancellation).
 //!
+//! # Lifecycle
+//!
+//! A [`Loaded`] handle controls its component until you unload it; dropping the handle unloads
+//! nothing.
+//!
+//! - [`Loaded::reload`] replaces the component while calls already inside it finish. Add links
+//!   for new imports with [`Reload::link`] and [`Reload::link_component`].
+//! - [`App::reload_all`] replaces several components at once, each [`Reload`] with its own links.
+//! - [`Loaded::unload`] removes the component.
+//! - [`Loaded::relink`] and [`Loaded::relink_component`] swap a link for the next call.
+//!
+//! Each step takes its own links: [`Load::link`] for a load, [`Reload::link`] for a replacement.
+//!
+//! A reload that removes an export, and an unload, fail with [`LifecycleError::InUse`] while
+//! component links or live typed handles depend on the component, unless you choose
+//! [`Reload::force`] or [`Unload::force`].
+//!
 #![cfg_attr(feature = "wasi", doc = "[`wasi::provider()`]: crate::wasi::provider")]
 #![cfg_attr(
     not(feature = "wasi"),
