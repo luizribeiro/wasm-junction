@@ -232,6 +232,31 @@
 //! with [`CallErrorKind::Unavailable`], after its middleware ran and before the guest runs. The
 //! [`wasm-junction-jco`] documentation explains the limit.
 //!
+//! To change an engine's settings, build it yourself and pass it to [`AppBuilder::engine`]. The
+//! facade re-exports each engine on its target, as [`wasmtime::WasmtimeEngine`] and
+//! [`jco::JcoEngine`], so an application that builds for both configures the browser engine
+//! under `cfg` and keeps the native default. The browser engine needs the `jco` feature and the
+//! `wasm32-unknown-unknown` target, which the `cfg` names:
+//!
+//! ```
+//! use std::num::NonZeroUsize;
+//!
+//! use wasm_junction::App;
+//!
+//! # fn main() -> Result<(), wasm_junction::BuildError> {
+//! let builder = App::builder();
+//! #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+//! let builder = builder.engine(
+//!     wasm_junction::jco::JcoEngine::new().max_calls_in_flight(NonZeroUsize::new(64).unwrap()),
+//! );
+//! # #[cfg(feature = "wasmtime")]
+//! let app = builder.build()?;
+//! # #[cfg(feature = "wasmtime")]
+//! # let _ = app;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! [`wasm-junction-jco`]: https://docs.rs/wasm-junction-jco
 //!
 //! | Feature                | Default | Enables                                                                |
@@ -304,6 +329,22 @@
 #![cfg_attr(
     feature = "wasi-http",
     doc = "[`wasi::http::provider()`]: crate::wasi::http::provider"
+)]
+#![cfg_attr(
+    all(feature = "wasmtime", not(target_family = "wasm")),
+    doc = "[`wasmtime::WasmtimeEngine`]: crate::wasmtime::WasmtimeEngine"
+)]
+#![cfg_attr(
+    not(all(feature = "wasmtime", not(target_family = "wasm"))),
+    doc = "[`wasmtime::WasmtimeEngine`]: https://docs.rs/wasm-junction/latest/wasm_junction/wasmtime/struct.WasmtimeEngine.html"
+)]
+#![cfg_attr(
+    all(feature = "jco", target_family = "wasm", target_os = "unknown"),
+    doc = "[`jco::JcoEngine`]: crate::jco::JcoEngine"
+)]
+#![cfg_attr(
+    not(all(feature = "jco", target_family = "wasm", target_os = "unknown")),
+    doc = "[`jco::JcoEngine`]: https://docs.rs/wasm-junction/latest/wasm32-unknown-unknown/wasm_junction/jco/struct.JcoEngine.html"
 )]
 #![cfg_attr(
     not(feature = "wasi-http"),
@@ -432,7 +473,8 @@ pub mod wasi;
 
 /// The Wasmtime engine, which runs components on native targets.
 ///
-/// [`AppBuilder::build`] uses it with its defaults.
+/// [`AppBuilder::build`] uses it with its defaults. Build one yourself only to pass it to
+/// [`AppBuilder::engine`].
 ///
 /// ```
 /// use wasm_junction::wasmtime::WasmtimeEngine;
@@ -448,8 +490,10 @@ pub mod wasmtime {
 
 /// The jco engine, which runs components in the browser.
 ///
-/// [`AppBuilder::build`] uses it with its defaults, such as its limit on calls in flight,
-/// [`JcoEngine::max_calls_in_flight`](jco::JcoEngine::max_calls_in_flight).
+/// [`AppBuilder::build`] uses it with its defaults. Build one yourself only to change its
+/// settings, such as
+/// [`JcoEngine::max_calls_in_flight`](jco::JcoEngine::max_calls_in_flight), and pass it to
+/// [`AppBuilder::engine`].
 #[cfg(all(feature = "jco", target_family = "wasm", target_os = "unknown"))]
 pub mod jco {
     pub use wasm_junction_jco::JcoEngine;
