@@ -4999,8 +4999,8 @@ mod tests {
         assert!(end.is_some_and(|end| drops[0] < end), "{events:?}");
     }
 
-    const RACERS: u64 = 8;
-    const RACES: u64 = 1000;
+    const THREADS: u64 = 8;
+    const ROUNDS: u64 = 1000;
 
     /// A summary whose network answers once another thread opens its gate.
     #[derive(Clone, Default)]
@@ -5031,45 +5031,37 @@ mod tests {
         }
     }
 
-    /// Runs [`RACES`] races on each of [`RACERS`] threads, each with its own invocation and with
-    /// whether the racer should finish its call, while a thread per racer opens each race's gate.
-    fn race_on_threads(
-        race: impl Fn(InvocationId, bool, NetworkGate, &dyn Fn(NetworkGate)) + Sync,
-    ) {
+    /// Runs [`ROUNDS`] rounds on each of [`THREADS`] threads, each with its own invocation.
+    fn on_many_threads(round: impl Fn(InvocationId, u64) + Sync) {
         std::thread::scope(|scope| {
-            for racer in 0..RACERS {
-                let race = &race;
+            for thread in 0..THREADS {
+                let round = &round;
                 scope.spawn(move || {
-                    let (gates, to_open) = std::sync::mpsc::channel::<NetworkGate>();
-                    let network = std::thread::spawn(move || {
-                        for gate in to_open {
-                            gate.open();
-                        }
-                    });
-                    for round in 0..RACES {
-                        let invocation = InvocationId::__from_counter(racer * RACES + round + 1);
-                        race(
-                            invocation,
-                            round % 2 == 0,
-                            NetworkGate::default(),
-                            &|gate| {
-                                gates.send(gate).unwrap();
-                            },
+                    for index in 0..ROUNDS {
+                        round(
+                            InvocationId::__from_counter(thread * ROUNDS + index + 1),
+                            index,
                         );
                     }
-                    drop(gates);
-                    network.join().unwrap();
                 });
             }
         });
     }
 
     #[test]
-    fn a_call_finishing_on_one_thread_while_its_answer_arrives_on_another_ends_once() {
+    fn a_call_finishing_or_dropped_while_its_answer_arrives_on_another_thread_ends_once() {
         let events = Events::default();
         let app = recording_app(&events);
         let expected = Mutex::new(std::collections::HashMap::new());
-        race_on_threads(|invocation, finishes, gate, open| {
+        let dropped = Mutex::new(Vec::new());
+        let (network, answers) = std::sync::mpsc::channel::<NetworkGate>();
+        let answering = std::thread::spawn(move || {
+            for gate in answers {
+                gate.open();
+            }
+        });
+        on_many_threads(|invocation, round| {
+            let gate = NetworkGate::default();
             let mut call = app.dispatch(
                 Arc::new(gate.clone()),
                 summarize_call(),
@@ -5077,24 +5069,39 @@ mod tests {
                 Some(invocation),
             );
             assert!(poll_once(&mut call).is_pending());
-            open(gate);
-            let outcome = if finishes {
+            network.send(gate).unwrap();
+            let outcome = if round % 2 == 0 {
                 while poll_once(&mut call).is_pending() {
                     std::thread::yield_now();
                 }
                 InvocationOutcome::Returned
             } else {
-                InvocationOutcome::Cancelled
+                let outcome = if poll_once(&mut call).is_ready() {
+                    InvocationOutcome::Returned
+                } else {
+                    InvocationOutcome::Cancelled
+                };
+                dropped.lock().unwrap().push(outcome);
+                outcome
             };
             drop(call);
             expected.lock().unwrap().insert(invocation, outcome);
         });
+        drop(network);
+        answering.join().unwrap();
 
         let ends = invocation_ends(&events);
-        assert_eq!(ends.len(), usize::try_from(RACERS * RACES).unwrap());
+        assert_eq!(ends.len(), usize::try_from(THREADS * ROUNDS).unwrap());
         let ended = ends
             .into_iter()
             .collect::<std::collections::HashMap<_, _>>();
+        let dropped = dropped.into_inner().unwrap();
+        for outcome in [InvocationOutcome::Returned, InvocationOutcome::Cancelled] {
+            assert!(
+                dropped.contains(&outcome),
+                "no dropped call ended {outcome:?}"
+            );
+        }
         assert_eq!(ended, expected.into_inner().unwrap());
     }
 
@@ -5127,7 +5134,7 @@ mod tests {
         let (imports, _) = session_guest_recording(HoldResult, &store, &events);
         let app = imports.app.clone();
         let guest = Arc::new(imports);
-        race_on_threads(|invocation, _, gate, open| {
+        on_many_threads(|invocation, _| {
             let mut call = app.dispatch(
                 Arc::new(OpenSession(guest.clone(), invocation)),
                 summarize_call(),
@@ -5135,11 +5142,10 @@ mod tests {
                 Some(invocation),
             );
             assert!(poll_once(&mut call).is_pending());
-            open(gate);
             drop(call);
         });
 
-        let races = usize::try_from(RACERS * RACES).unwrap();
+        let races = usize::try_from(THREADS * ROUNDS).unwrap();
         let mut dropped = store.dropped();
         dropped.sort_unstable();
         dropped.dedup();
