@@ -11,11 +11,11 @@ use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{future_to_promise, spawn_local};
 use wasm_junction_core::{
-    BoxFuture, CallError, CompiledComponent, Engine, EngineError, ImportDispatcher,
+    BoxFuture, CallError, CleanupPanics, CompiledComponent, Engine, EngineError, ImportDispatcher,
     InvocationContext, OutputStream, OutputStreamWriter, StreamHandle, TrapCode, Val, Vals,
 };
 
-use crate::types::{Signatures, ValueType};
+use crate::types::{FunctionType, Signatures, ValueType};
 use crate::values::{
     JsResult, ResourceTracker, lift_args_tracked, lift_result_error_tracked, lift_result_tracked,
     lift_stream_chunk, lower_args_tracked, lower_result_tracked,
@@ -368,39 +368,16 @@ impl CompiledComponent for BrowserCompiled {
                 settled.unchecked_ref(),
             );
             let result = call.imports.observe(invoked).await;
-            dropped.disarm();
-            let result = match result {
-                Ok(result) => {
-                    if let Some(error) = call.take_failure() {
-                        Err(error)
-                    } else {
-                        lift_result_tracked(result, &signature, &resources)
-                    }
-                }
-                Err(error) => {
-                    if let Some(error) = call.take_failure() {
-                        Err(error)
-                    } else if is_instantiation_out_of_memory(&error) {
-                        let call = CallLabel {
-                            component: &component,
-                            interface: &interface,
-                            function: &function,
-                        };
-                        Err(CallError::unavailable(format!(
-                            "browser engine ran out of WebAssembly memory for {call} ({}); retry \
-                             once calls finish or lower `JcoEngine::max_calls_in_flight`",
-                            js_error(&error)
-                        )))
-                    } else if let Some(result) =
-                        lift_result_error_tracked(&error, &signature, &resources)?
-                    {
-                        Ok(result)
-                    } else {
-                        Err(guest_trap(&error))
-                    }
-                }
+            let label = CallLabel {
+                component: &component,
+                interface: &interface,
+                function: &function,
             };
-            match (result, cleanup_bridge.cleanup().await) {
+            let result =
+                settled_result(result, call.take_failure(), &signature, &resources, &label);
+            let cleanup = cleanup_bridge.cleanup().await;
+            dropped.disarm();
+            match (result, cleanup) {
                 (Ok(values), Ok(())) => Ok(values),
                 (Err(error), Ok(())) => Err(error),
                 (Ok(_), Err(cleanup)) => Err(cleanup),
@@ -410,8 +387,38 @@ impl CompiledComponent for BrowserCompiled {
     }
 }
 
-/// Stops a dropped call: its imports are dropped, and its guest, rejected at the imports it waits
-/// on, never reaches the host again.
+/// Chooses what a call returns once its guest settled: the call's own failure if it had one,
+/// otherwise the guest's result or error result, lifted.
+fn settled_result(
+    settled: Result<JsValue, JsValue>,
+    failure: Option<CallError>,
+    signature: &FunctionType,
+    resources: &ResourceTracker,
+    call: &CallLabel<'_>,
+) -> Result<Vals, CallError> {
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    match settled {
+        Ok(result) => lift_result_tracked(result, signature, resources),
+        Err(error) if is_instantiation_out_of_memory(&error) => {
+            Err(CallError::unavailable(format!(
+                "browser engine ran out of WebAssembly memory for {call} ({}); retry once calls \
+             finish or lower `JcoEngine::max_calls_in_flight`",
+                js_error(&error)
+            )))
+        }
+        Err(error) => lift_result_error_tracked(&error, signature, resources)
+            .and_then(|result| result.ok_or_else(|| guest_trap(&error))),
+    }
+}
+
+/// Stops and cleans up a call dropped before its cleanup finished.
+///
+/// Its imports are dropped, and its guest, rejected at the imports it waits on, never reaches the
+/// host again. Its streams are aborted, and the owned handles its guest still holds are dropped at
+/// their issuers, each step running past a panic in another. Finishing the guest's side of its
+/// streams waits for the guest, so it runs as a task of its own.
 struct StopIfDropped(Option<Bridge>);
 
 impl StopIfDropped {
@@ -422,11 +429,22 @@ impl StopIfDropped {
 
 impl Drop for StopIfDropped {
     fn drop(&mut self) {
-        if let Some(bridge) = self.0.take() {
+        let Some(bridge) = self.0.take() else {
+            return;
+        };
+        let mut panics = CleanupPanics::default();
+        panics.run(|| {
             bridge.remember(CallError::cancelled(
                 "the call was dropped before it finished",
             ));
-        }
+        });
+        panics.run(|| bridge.release_guest_streams());
+        let streams = std::mem::take(&mut *bridge.call.closing.borrow_mut());
+        drop(bridge.drop_held_resources(&mut panics));
+        spawn_local(async move {
+            drop(finish_guest_streams(streams).await);
+        });
+        panics.finish();
     }
 }
 
@@ -449,6 +467,9 @@ struct Bridge {
 struct CallState {
     failure: Rc<RefCell<Option<CallError>>>,
     guest_streams: Rc<RefCell<HashMap<u64, ActiveGuestStream>>>,
+    /// Guest streams reported closed whose guest side is still being closed, kept until each
+    /// close completes so that a drop in the middle still finishes them.
+    closing: Rc<RefCell<Vec<ActiveGuestStream>>>,
     imports: PendingImports,
 }
 
@@ -714,21 +735,12 @@ impl Bridge {
 
     async fn cleanup(&self) -> Result<(), CallError> {
         self.call.abort_streams(&self.resources);
-        let streams = self
-            .call
-            .guest_streams
-            .borrow_mut()
-            .drain()
-            .collect::<Vec<_>>();
-        let mut failures = Vec::new();
-        for (id, stream) in streams {
-            if let Err(error) = close_guest_stream(&stream.stream).await {
-                failures.push(js_error(&error));
-            }
-            stream.pump.wait().await;
-            self.resources.close_guest(id);
-        }
-        if let Err(error) = self.cleanup_resources() {
+        self.release_guest_streams();
+        let mut failures = self.finish_closing_streams().await;
+        let mut panics = CleanupPanics::default();
+        let dropped = self.drop_held_resources(&mut panics);
+        panics.finish();
+        if let Err(error) = dropped {
             failures.push(error.to_string());
         }
         if failures.is_empty() {
@@ -786,17 +798,55 @@ impl Bridge {
             })
     }
 
-    fn cleanup_resources(&self) -> Result<(), CallError> {
-        let resources = self.resources.drain();
+    /// Reports the call's guest streams closed and moves them to the ones being closed.
+    fn release_guest_streams(&self) {
+        let streams = self
+            .call
+            .guest_streams
+            .borrow_mut()
+            .drain()
+            .collect::<Vec<_>>();
+        for (id, stream) in streams {
+            self.resources.close_guest(id);
+            self.call.closing.borrow_mut().push(stream);
+        }
+    }
+
+    /// Closes the guest's side of each stream being closed, returning the closes that failed.
+    async fn finish_closing_streams(&self) -> Vec<String> {
         let mut failures = Vec::new();
-        for resource in resources {
-            if let Err(error) =
-                self.imports
-                    .drop_resource(self.context.clone(), self.component.clone(), resource)
-            {
-                failures.push(error.to_string());
+        loop {
+            let Some(stream) = self.call.closing.borrow().first().cloned() else {
+                return failures;
+            };
+            failures.extend(finish_guest_streams(vec![stream]).await);
+            let mut closing = self.call.closing.borrow_mut();
+            if !closing.is_empty() {
+                closing.remove(0);
             }
         }
+    }
+
+    /// Drops the owned handles the guest still holds at their issuers, each past a panic in
+    /// another.
+    fn drop_held_resources(&self, panics: &mut CleanupPanics) -> Result<(), CallError> {
+        let failures = self
+            .resources
+            .drain()
+            .into_iter()
+            .filter_map(|resource| {
+                panics
+                    .run(|| {
+                        self.imports.drop_resource(
+                            self.context.clone(),
+                            self.component.clone(),
+                            resource,
+                        )
+                    })?
+                    .err()
+                    .map(|error| error.to_string())
+            })
+            .collect::<Vec<_>>();
         if failures.is_empty() {
             Ok(())
         } else {
@@ -806,6 +856,18 @@ impl Bridge {
             )))
         }
     }
+}
+
+/// Closes the guest's side of each stream and waits for its pump, returning the closes that failed.
+async fn finish_guest_streams(streams: Vec<ActiveGuestStream>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for stream in streams {
+        if let Err(error) = close_guest_stream(&stream.stream).await {
+            failures.push(js_error(&error));
+        }
+        stream.pump.wait().await;
+    }
+    failures
 }
 
 fn resource_definitions(signatures: &Signatures) -> Array {
@@ -982,6 +1044,58 @@ mod tests {
         assert_eq!(dispatcher.0.get(), 0);
     }
 
+    #[wasm_bindgen_test]
+    fn an_error_result_that_fails_to_lift_is_returned_for_cleanup_to_follow() {
+        let signature = FunctionType {
+            params: Vec::new(),
+            result: Some(ValueType::Result {
+                ok: None,
+                err: Some(Box::new(ValueType::String)),
+            }),
+        };
+        let thrown = Object::new();
+        Reflect::set(&thrown, &"payload".into(), &42.into()).unwrap();
+        let label = CallLabel {
+            component: "summarizer",
+            interface: HOST,
+            function: "summarize",
+        };
+
+        let error = settled_result(
+            Err(thrown.into()),
+            None,
+            &signature,
+            &ResourceTracker::default(),
+            &label,
+        )
+        .unwrap_err();
+
+        assert!(error.to_string().contains("string"), "{error}");
+    }
+
+    #[wasm_bindgen_test]
+    fn a_call_failure_wins_over_what_its_guest_returned() {
+        let label = CallLabel {
+            component: "summarizer",
+            interface: HOST,
+            function: "summarize",
+        };
+
+        let error = settled_result(
+            Ok(JsValue::UNDEFINED),
+            Some(CallError::refused("notes provider refused the call")),
+            &FunctionType {
+                params: Vec::new(),
+                result: None,
+            },
+            &ResourceTracker::default(),
+            &label,
+        )
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "notes provider refused the call");
+    }
+
     #[cfg_attr(
         target_arch = "wasm32",
         allow(
@@ -1053,6 +1167,60 @@ mod tests {
         assert!(closed.get());
         drop(bridge);
         assert!(active.upgrade().is_none());
+    }
+
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "the test dispatcher stays on the browser thread"
+        )
+    )]
+    #[wasm_bindgen_test]
+    async fn a_stream_still_closing_when_cleanup_is_dropped_stays_with_its_call() {
+        let bridge = Bridge {
+            imports: Arc::new(CountingDispatcher::default()),
+            context: InvocationContext::default(),
+            component: Arc::from("streams"),
+            signatures: Signatures::for_test_import(
+                HOST,
+                "read",
+                FunctionType {
+                    params: Vec::new(),
+                    result: None,
+                },
+            ),
+            call: CallState::default(),
+            resources: ResourceTracker::default(),
+        };
+        let stream = Object::new();
+        let pending = || Promise::new(&mut |_resolve, _reject| {});
+        let read = Closure::wrap(
+            Box::new(move |_options: JsValue| pending()) as Box<dyn FnMut(JsValue) -> Promise>
+        );
+        Reflect::set(&stream, &"read".into(), read.as_ref()).unwrap();
+        let close = Closure::wrap(Box::new(pending) as Box<dyn FnMut() -> Promise>);
+        Reflect::set(&stream, &"return".into(), close.as_ref()).unwrap();
+        let handle = Bridge::open_guest_stream(
+            stream.into(),
+            ValueType::U8,
+            bridge.resources.clone(),
+            bridge.call.clone(),
+        );
+        bridge.resources.register_guest(handle);
+
+        {
+            let mut cleanup = std::pin::pin!(bridge.cleanup());
+            let waker = std::task::Waker::noop();
+            assert!(
+                cleanup
+                    .as_mut()
+                    .poll(&mut std::task::Context::from_waker(waker))
+                    .is_pending()
+            );
+        }
+
+        assert_eq!(bridge.call.closing.borrow().len(), 1);
     }
 
     #[wasm_bindgen_test]
