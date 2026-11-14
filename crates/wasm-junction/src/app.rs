@@ -617,18 +617,12 @@ impl App {
         let context = context.with_wasi(wasi);
         let call = call_for_invocation(
             &context,
-            Call::new(Caller::Host, component_name.clone(), signature, args),
+            Call::new(Caller::Host, component_name, signature, args),
         );
         let invocation = context.invocation_id();
         let liveness = context.liveness().clone();
         self.dispatch(
-            Arc::new(ComponentTarget {
-                compiled: imports.compiled.clone(),
-                imports: Arc::new(imports),
-                context,
-                component: component_name,
-                component_boundary: false,
-            }),
+            Arc::new(ComponentTarget::new(imports, context, false)),
             call,
             liveness,
             invocation,
@@ -743,15 +737,9 @@ impl App {
                         return Err(linked_function_unavailable(&name, &interface, &function));
                     }
                     (
-                        name.clone(),
+                        name,
                         provided,
-                        Arc::new(ComponentTarget {
-                            compiled: callee.compiled.clone(),
-                            imports: Arc::new(callee),
-                            context,
-                            component: name,
-                            component_boundary: true,
-                        }),
+                        Arc::new(ComponentTarget::new(callee, context, true)),
                         invocation,
                     )
                 }
@@ -1383,6 +1371,29 @@ struct ComponentTarget {
     context: InvocationContext,
     component: Arc<str>,
     component_boundary: bool,
+}
+
+impl ComponentTarget {
+    #[cfg_attr(
+        target_family = "wasm",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "import dispatchers use the engine-neutral Arc contract while browser calls stay on one thread"
+        )
+    )]
+    fn new(
+        callee: GenerationImports,
+        context: InvocationContext,
+        component_boundary: bool,
+    ) -> Self {
+        Self {
+            compiled: callee.compiled.clone(),
+            component: callee.component.clone(),
+            imports: Arc::new(callee),
+            context,
+            component_boundary,
+        }
+    }
 }
 
 struct EngineTarget {
@@ -4485,16 +4496,11 @@ mod tests {
 
     fn route_across_component_boundary(param: crate::ValType, arg: crate::Val) -> CallError {
         let app = App::builder().engine(ExplicitEngine).build().unwrap();
-        let target = ComponentTarget {
-            compiled: Arc::new(StreamGeneration),
-            imports: Arc::new(GenerationImports::new(
-                &app,
-                &stream_component("destination", Arc::new(())),
-            )),
-            context: InvocationContext::default(),
-            component: Arc::from("destination"),
-            component_boundary: true,
-        };
+        let target = ComponentTarget::new(
+            GenerationImports::new(&app, &stream_component("destination", Arc::new(()))),
+            InvocationContext::default(),
+            true,
+        );
         let call = Call::new(
             Caller::Component(Arc::from("source")),
             "destination",
