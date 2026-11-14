@@ -356,7 +356,7 @@ impl CompiledComponent for BrowserCompiled {
             let held_until_settled = (slot, callback, drop_callback, read_callback, close_callback);
             let settled = Closure::once_into_js(move || drop(held_until_settled));
             let dropped = StopIfDropped(Some(cleanup_bridge.clone()));
-            let result = invoke(
+            let invoked = invoke(
                 &self.runtime,
                 &interface,
                 &function,
@@ -366,8 +366,8 @@ impl CompiledComponent for BrowserCompiled {
                 functions[2].unchecked_ref(),
                 functions[3].unchecked_ref(),
                 settled.unchecked_ref(),
-            )
-            .await;
+            );
+            let result = call.imports.observe(invoked).await;
             dropped.disarm();
             let result = match result {
                 Ok(result) => {

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
@@ -14,6 +14,10 @@ use wasm_junction_core::CleanupPanics;
 /// Each import runs as its own task, so the guest can wait on several at once. Aborting drops
 /// every import still running, with its middleware stopped at whatever `.await` it reached, and
 /// rejects the promise its guest is waiting on.
+///
+/// Imports progress outside their call's future, so the call's poller is woken whenever one of
+/// them is polled: a caller that polls the call to observe its middleware, as it would on an
+/// engine that runs imports inside the call, sees each change.
 #[derive(Clone, Default)]
 pub(super) struct PendingImports(Rc<RefCell<PendingState>>);
 
@@ -21,6 +25,7 @@ pub(super) struct PendingImports(Rc<RefCell<PendingState>>);
 struct PendingState {
     next_id: u64,
     imports: HashMap<u64, PendingImport>,
+    observer: Option<Waker>,
 }
 
 struct PendingImport {
@@ -65,6 +70,10 @@ impl PendingImports {
             return Poll::Ready(());
         };
         let poll = running.as_mut().poll(context);
+        let observer = self.0.borrow().observer.clone();
+        if let Some(observer) = observer {
+            observer.wake();
+        }
         let mut state = self.0.borrow_mut();
         if poll.is_pending()
             && let Some(import) = state.imports.get_mut(&id)
@@ -78,6 +87,25 @@ impl PendingImports {
         panics.run(|| drop(running));
         panics.finish();
         Poll::Ready(())
+    }
+
+    /// Polls `call`, keeping the waker of whoever polls it to wake when an import progresses.
+    pub(super) async fn observe<T>(&self, call: impl Future<Output = T>) -> T {
+        let _forget = ForgetObserver(self);
+        let mut call = std::pin::pin!(call);
+        poll_fn(|context| {
+            let mut state = self.0.borrow_mut();
+            if !state
+                .observer
+                .as_ref()
+                .is_some_and(|observer| observer.will_wake(context.waker()))
+            {
+                state.observer = Some(context.waker().clone());
+            }
+            drop(state);
+            call.as_mut().poll(context)
+        })
+        .await
     }
 
     /// Drops every running import and rejects its guest's promise with `reason`.
@@ -96,6 +124,17 @@ impl PendingImports {
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.0.borrow().imports.len()
+    }
+}
+
+/// Forgets the call's poller once the call finishes or is dropped.
+struct ForgetObserver<'a>(&'a PendingImports);
+
+impl Drop for ForgetObserver<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.0.0.try_borrow_mut() {
+            state.observer = None;
+        }
     }
 }
 
@@ -161,6 +200,29 @@ mod tests {
         assert_eq!(pending.len(), 0);
         let error = JsFuture::from(promise).await.unwrap_err();
         assert_eq!(js_sys::Error::from(error).message(), "the call was dropped");
+    }
+
+    #[wasm_bindgen_test]
+    async fn a_poller_of_the_call_sees_its_import_progress() {
+        let pending = PendingImports::default();
+        let asked = Rc::new(Cell::new(false));
+        let prompt = asked.clone();
+        let (_promise, _resolve, reject) = guest_promise();
+        pending.start(reject, async move {
+            prompt.set(true);
+            std::future::pending::<()>().await;
+        });
+        let mut call = std::pin::pin!(pending.observe(std::future::pending::<()>()));
+
+        poll_fn(|context| {
+            let _ = call.as_mut().poll(context);
+            if asked.get() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
     }
 
     #[wasm_bindgen_test]
