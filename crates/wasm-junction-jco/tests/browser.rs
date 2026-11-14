@@ -39,9 +39,9 @@ use wasm_junction_conformance::{
     reload_v2_component, reload_v3_component, resource_component, resource_stream_component,
     run_chain_relink_then_unload, run_component_link_signature_mismatch,
     run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_call,
-    run_dropped_nested_call, run_dropped_reload, run_dropped_session_holder,
-    run_dropped_sessions_in_flight, run_dropped_stream_transfer, run_failed_relinks,
-    run_failed_reloads, run_forced_break_and_heal,
+    run_dropped_call_into_a_reloaded_component, run_dropped_nested_call, run_dropped_reload,
+    run_dropped_session_holder, run_dropped_sessions_in_flight, run_dropped_stream_transfer,
+    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
     run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
     run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_many_parked_async_calls,
     run_many_parked_async_calls_then_unload, run_many_parked_sync_calls,
@@ -1026,6 +1026,13 @@ async fn reload_while_call_parked_before_instantiation() {
 #[wasm_bindgen_test]
 async fn forced_reload_while_call_parked_before_instantiation() {
     run_forced_reload_while_parked_before_instantiation(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn nested_drop_order_with_reloaded_callee() {
+    run_dropped_call_into_a_reloaded_component(JcoEngine::new())
         .await
         .unwrap();
 }

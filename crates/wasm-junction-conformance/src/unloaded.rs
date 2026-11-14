@@ -388,6 +388,51 @@ async fn reload_while_parked<E: Engine + 'static>(
     Ok((parking, held, results))
 }
 
+/// Drops a writer's call while the translator it reached waits for its decoration, after the
+/// translator was reloaded.
+///
+/// The replaced translator must end before the writer, both as cancelled, and its decoration must
+/// never reach the provider. New writer calls run the new translator, and once one has finished
+/// the replaced translator must be freed: an engine may let a dropped guest stop on its own, but
+/// not keep it.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the cleanup happens in another order, the provider
+/// decorates the dropped text, the replaced version stays alive, or a new call misses the
+/// reload.
+pub async fn run_dropped_call_into_a_reloaded_component(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let decorations = HeldCalls::decorations();
+    let parking = Parking::new(engine, &[&decorations]).await?;
+    {
+        let mut calls = vec![Route::Writer.call(&parking, HELD)];
+        park_all(&mut calls, || decorations.parked() == 1).await?;
+        parking
+            .translator
+            .reload(reload_component(translator_v2_component())?)
+            .await
+            .map_err(FixtureError::source)?;
+    }
+    expect_journal(
+        &decorations,
+        &[
+            "decoration dropped",
+            "end translator Cancelled",
+            "end writer Cancelled",
+        ],
+    )?;
+    decorations.release();
+    if !parking.host.callers().is_empty() {
+        return Err(FixtureError::new(
+            "the provider decorated the dropped call's text",
+        ));
+    }
+    expect_values(Route::Writer.call(&parking, DRAFT).await, "v2:host: draft")?;
+    parking.expect_freed(LOADED_TRANSLATOR)
+}
+
 type KeptHop = Arc<Mutex<Option<(Call, Next)>>>;
 
 /// Keeps writers' hops to run later, as batching middleware would, and never answers them.
