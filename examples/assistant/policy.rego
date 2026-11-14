@@ -24,7 +24,6 @@ environment := {
 		"OPENAI_SCHEME",
 		"OPENAI_AUTHORITY",
 		"OPENAI_PATH_PREFIX",
-		"OPENAI_API_KEY",
 		"OPENAI_MODEL",
 	},
 }

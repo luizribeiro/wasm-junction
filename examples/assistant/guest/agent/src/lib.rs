@@ -26,7 +26,6 @@ impl exports::example::assistant::agent::Guest for Component {
                 &settings.scheme,
                 &settings.authority,
                 &settings.path_prefix,
-                &settings.api_key,
                 request,
             )
             .await?;
@@ -53,7 +52,6 @@ struct Settings {
     scheme: String,
     authority: String,
     path_prefix: String,
-    api_key: String,
     model: String,
 }
 
@@ -71,7 +69,6 @@ impl Settings {
             scheme: get("OPENAI_SCHEME")?,
             authority: get("OPENAI_AUTHORITY")?,
             path_prefix: get("OPENAI_PATH_PREFIX")?,
-            api_key: get("OPENAI_API_KEY")?,
             model: get("OPENAI_MODEL")?,
         })
     }

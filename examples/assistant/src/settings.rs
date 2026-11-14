@@ -48,7 +48,6 @@ impl Settings {
             ("OPENAI_SCHEME", endpoint.scheme_name().to_owned()),
             ("OPENAI_AUTHORITY", endpoint.authority.clone()),
             ("OPENAI_PATH_PREFIX", endpoint.path_prefix.clone()),
-            ("OPENAI_API_KEY", api_key.clone()),
             ("OPENAI_MODEL", model),
         ]
         .into_iter()
@@ -172,7 +171,9 @@ fn parse_private_data_hosts(value: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{Endpoint, Settings, parse_private_data_hosts};
+    use crate::policy::Policy;
     use std::collections::BTreeSet;
+    use std::path::Path;
     use wasm_junction::wasi::http::{Method, OutgoingRequest, Scheme};
 
     #[test]
@@ -275,6 +276,33 @@ mod tests {
         assert_eq!(
             settings.wasi(Some(&unknown)).unwrap_err(),
             "policy requests unknown environment variable MISSING"
+        );
+    }
+
+    #[test]
+    fn gives_the_agent_no_api_key() {
+        let settings = Settings::new(
+            "https://model.example/v1",
+            "sk-test".into(),
+            "small-model".into(),
+            Vec::new(),
+        )
+        .unwrap();
+        let policy = Policy::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("policy.rego"),
+            settings.model_host(),
+            &[],
+        )
+        .unwrap();
+        let environment = settings
+            .requested_environment(policy.environment("agent"))
+            .unwrap();
+        assert!(environment.contains(&("OPENAI_MODEL", "small-model")));
+        assert!(
+            environment
+                .iter()
+                .all(|(name, value)| !name.contains("KEY") && !value.contains("sk-test")),
+            "{environment:?}"
         );
     }
 }

@@ -7,7 +7,6 @@ pub(crate) async fn post(
     scheme: &str,
     authority: &str,
     path_prefix: &str,
-    api_key: &str,
     body: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     let scheme = match scheme {
@@ -20,9 +19,6 @@ pub(crate) async fn post(
     headers
         .append("content-type", b"application/json")
         .map_err(|error| format!("invalid content-type header: {}", plain(&error)))?;
-    headers
-        .append("authorization", format!("Bearer {api_key}").as_bytes())
-        .map_err(|error| format!("invalid authorization header: {}", plain(&error)))?;
     let (mut body_writer, body_reader) = wit_stream::new();
     let (trailers_writer, trailers_reader) = wit_future::new(|| Ok(None));
     let (request, completion) = Request::new(headers, Some(body_reader), trailers_reader, None);

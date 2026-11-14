@@ -266,7 +266,6 @@ fn allows_only_declared_components_to_read_their_environment() {
     assert_eq!(
         policy.environment("agent").unwrap(),
         &[
-            "OPENAI_API_KEY".to_owned(),
             "OPENAI_AUTHORITY".to_owned(),
             "OPENAI_MODEL".to_owned(),
             "OPENAI_PATH_PREFIX".to_owned(),
