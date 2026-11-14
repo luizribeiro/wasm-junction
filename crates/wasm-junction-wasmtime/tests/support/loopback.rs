@@ -48,6 +48,7 @@ impl LoopbackPeer {
     }
 
     /// Starts a UDP peer that echoes the guest's `udp` datagram.
+    #[allow(dead_code, reason = "the socket policy test reaches only a TCP peer")]
     pub(crate) fn udp_echo() -> Self {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();

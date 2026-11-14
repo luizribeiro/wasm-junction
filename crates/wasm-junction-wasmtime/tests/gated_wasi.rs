@@ -2,12 +2,13 @@
 
 #![cfg(feature = "wasi")]
 
+#[path = "support/loopback.rs"]
+mod loopback;
 #[path = "support/test_directory.rs"]
 mod test_directory;
 
 use std::collections::BTreeSet;
 use std::future::IntoFuture;
-use std::net::{TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,8 @@ use wasm_junction::{
 };
 use wasm_junction_conformance::ConsentGate;
 use wasm_junction_wasmtime::__engine::WASI_INTERFACES;
+
+use loopback::LoopbackPeer;
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -1135,24 +1138,17 @@ fn every_function_in_each_gated_wit_interface_has_a_gate() {
     runtime
         .block_on(component.call(EXPORT, "filesystem-coverage", Vec::new()))
         .unwrap();
-    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-    let tcp_port = tcp.local_addr().unwrap().port();
-    let tcp_peer = std::thread::spawn(move || drop(tcp.accept().unwrap()));
-    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let udp_port = udp.local_addr().unwrap().port();
-    let udp_peer = std::thread::spawn(move || {
-        let mut bytes = [0; 3];
-        let _ = udp.recv_from(&mut bytes).unwrap();
-    });
+    let tcp_peer = LoopbackPeer::tcp_echo();
+    let udp_peer = LoopbackPeer::udp_echo();
     runtime
         .block_on(component.call(
             EXPORT,
             "socket-coverage",
-            vec![Val::U16(tcp_port), Val::U16(udp_port)],
+            vec![Val::U16(tcp_peer.port), Val::U16(udp_peer.port)],
         ))
         .unwrap();
-    tcp_peer.join().unwrap();
-    udp_peer.join().unwrap();
+    tcp_peer.wait_for_connection();
+    udp_peer.wait_for_guest();
     runtime
         .block_on(component.call(EXPORT, "exit-success", Vec::new()))
         .unwrap_err();

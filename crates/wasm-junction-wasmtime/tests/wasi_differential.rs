@@ -2,11 +2,12 @@
 
 #![cfg(feature = "wasi")]
 
+#[path = "support/loopback.rs"]
+mod loopback;
 #[cfg(feature = "wasi-http")]
 mod support;
 
 use std::path::PathBuf;
-use std::{io, net, thread};
 
 use wasm_junction::wasi::Access;
 use wasm_junction::{App, Component as JunctionComponent, Val};
@@ -15,6 +16,8 @@ use wasmtime::{Config, Engine, Store};
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 #[cfg(feature = "wasi-http")]
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
+
+use loopback::LoopbackPeer;
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -258,27 +261,6 @@ async fn plain_sockets(tcp_port: u16, udp_port: u16) -> String {
     result.clone()
 }
 
-fn echo_peers() -> (u16, u16, thread::JoinHandle<()>, thread::JoinHandle<()>) {
-    use io::{Read, Write};
-
-    let tcp = net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let tcp_port = tcp.local_addr().unwrap().port();
-    let tcp_peer = thread::spawn(move || {
-        let (mut stream, _) = tcp.accept().unwrap();
-        let mut bytes = [0; 3];
-        stream.read_exact(&mut bytes).unwrap();
-        stream.write_all(&bytes).unwrap();
-    });
-    let udp = net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let udp_port = udp.local_addr().unwrap().port();
-    let udp_peer = thread::spawn(move || {
-        let mut bytes = [0; 3];
-        let (length, peer) = udp.recv_from(&mut bytes).unwrap();
-        udp.send_to(&bytes[..length], peer).unwrap();
-    });
-    (tcp_port, udp_port, tcp_peer, udp_peer)
-}
-
 #[cfg(feature = "wasi-p3")]
 async fn plain_p3() -> String {
     let mut config = Config::new();
@@ -431,8 +413,8 @@ fn gated_and_plain_tcp_and_udp_sockets_match() {
         .enable_all()
         .build()
         .unwrap();
-    let gated_peers = echo_peers();
-    let plain_peers = echo_peers();
+    let gated_peers = (LoopbackPeer::tcp_echo(), LoopbackPeer::udp_echo());
+    let plain_peers = (LoopbackPeer::tcp_echo(), LoopbackPeer::udp_echo());
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
@@ -451,14 +433,11 @@ fn gated_and_plain_tcp_and_udp_sockets_match() {
         .block_on(component.call(
             EXPORT,
             "socket-differential",
-            vec![Val::U16(gated_peers.0), Val::U16(gated_peers.1)],
+            vec![Val::U16(gated_peers.0.port), Val::U16(gated_peers.1.port)],
         ))
         .unwrap();
-    let plain = runtime.block_on(plain_sockets(plain_peers.0, plain_peers.1));
+    let plain = runtime.block_on(plain_sockets(plain_peers.0.port, plain_peers.1.port));
     assert_eq!(gated, [Val::Result(Ok(Some(Box::new(Val::from(plain)))))]);
-    for peer in [gated_peers.2, gated_peers.3, plain_peers.2, plain_peers.3] {
-        peer.join().unwrap();
-    }
 }
 
 #[test]

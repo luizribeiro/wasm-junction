@@ -2,13 +2,15 @@
 
 #![cfg(feature = "wasi")]
 
-use std::io::{Read, Write};
-use std::net::TcpListener;
+#[path = "support/loopback.rs"]
+mod loopback;
+
 use std::sync::{Arc, Mutex};
-use std::thread;
 
 use wasm_junction::wasi::sockets::{Address, Addresses};
 use wasm_junction::{App, Call, CallError, Component, Middleware, Next, Response, Val, Vals};
+
+use loopback::LoopbackPeer;
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -65,14 +67,7 @@ impl Middleware for SocketPolicy {
 
 #[test]
 fn middleware_can_filter_destinations_and_observe_stream_context() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let peer = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut bytes = [0; 3];
-        stream.read_exact(&mut bytes).unwrap();
-        stream.write_all(&bytes).unwrap();
-    });
+    let port = LoopbackPeer::tcp_echo().port;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
         .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
@@ -107,7 +102,6 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
         .block_on(component.call(EXPORT, "tcp-echo", vec![Val::U16(port)]))
         .unwrap();
     assert_eq!(allowed, [Val::Result(Ok(Some(Box::new(Val::from("tcp")))))]);
-    peer.join().unwrap();
     let dns = runtime
         .block_on(component.call(EXPORT, "dns-probe", vec![Val::from("localhost")]))
         .unwrap();
