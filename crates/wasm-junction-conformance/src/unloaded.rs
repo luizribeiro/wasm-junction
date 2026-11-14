@@ -489,7 +489,9 @@ async fn run_kept_hop(engine: impl Engine + 'static, unload: bool) -> Result<(),
     let batched = BatchedHops::default();
     let middleware = batched.clone();
     let parking = Parking::with_middleware(engine, |engine| {
-        App::builder().engine(engine).middleware(middleware)
+        App::builder()
+            .__custom_engine(engine)
+            .middleware(middleware)
     })
     .await?;
     {

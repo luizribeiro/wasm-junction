@@ -297,7 +297,7 @@ impl StreamFixture {
         let host = StreamHost::default();
         let trace = Trace::default();
         let app = App::builder()
-            .engine(engine)
+            .__custom_engine(engine)
             .middleware(trace.clone())
             .middleware(FlushMotd)
             .build()
@@ -337,7 +337,7 @@ impl ResourceFixture {
         let host = ResourceHost::default();
         let trace = Trace::default();
         let app = App::builder()
-            .engine(engine)
+            .__custom_engine(engine)
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
@@ -395,7 +395,7 @@ impl RoutedFixture {
         let host = RoutedHost::default();
         let trace = Trace::default();
         let app = App::builder()
-            .engine(engine)
+            .__custom_engine(engine)
             .middleware(trace.clone())
             .build()
             .map_err(FixtureError::source)?;
@@ -460,7 +460,7 @@ impl Fixture {
     /// Returns [`FixtureError`] if application construction, component inspection, or loading
     /// fails.
     pub async fn new(engine: impl Engine + 'static) -> Result<Self, FixtureError> {
-        Self::build(App::builder().engine(engine)).await
+        Self::build(App::builder().__custom_engine(engine)).await
     }
 
     /// Builds and loads the notes-summary component with the target's default engine.
@@ -544,7 +544,7 @@ pub async fn run_consent_gate(engine: impl Engine + 'static) -> Result<(), Fixtu
     let gate = ConsentGate::new(crate::NOTES, "read");
     let host = FixtureHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(gate.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -814,7 +814,7 @@ fn app_with_resource_host(
 ) -> Result<(App, ResourceHost, Provided), FixtureError> {
     let host = ResourceHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .build()
         .map_err(FixtureError::source)?;
     let provider = host.clone().provided();
@@ -1098,7 +1098,7 @@ async fn across_writer_gate(
 pub async fn run_typed_handles(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let host = FixtureHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .build()
         .map_err(FixtureError::source)?;
     let notes = app
@@ -1216,7 +1216,7 @@ pub async fn run_reload_function_shape_change(
     let trace = Trace::with_lifecycle();
     let host = ReloadHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -1323,7 +1323,7 @@ pub async fn run_failed_reloads(
     let trace = Trace::with_lifecycle();
     let host = ReloadHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -1370,7 +1370,7 @@ pub async fn run_failed_reloads(
 
     let foreign_host = ReloadHost::default();
     let foreign_app = App::builder()
-        .engine(foreign_engine)
+        .__custom_engine(foreign_engine)
         .build()
         .map_err(FixtureError::source)?;
     let foreign = foreign_app
@@ -1427,7 +1427,7 @@ async fn load_reload_pair(
 ) -> Result<ReloadFixture, FixtureError> {
     let host = ReloadHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace)
         .build()
         .map_err(FixtureError::source)?;
@@ -1590,7 +1590,7 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
     let sign_gate = ConsentGate::new(KEY_STORE, "sign");
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(guest_gate.clone())
         .middleware(sign_gate.clone())
@@ -1687,7 +1687,7 @@ pub async fn run_relink(engine: impl Engine + 'static) -> Result<(), FixtureErro
 pub async fn run_session_signing(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let trace = Trace::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -1732,7 +1732,7 @@ pub async fn run_session_bound_to_issuer(
     let other_gate = ConsentGate::new(KEY_GATE, "wait");
     let trace = Trace::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(signer_gate.clone())
         .middleware(other_gate.clone())
@@ -1801,7 +1801,7 @@ pub async fn run_session_cleanup_after_link_removed(
     let gate = ConsentGate::new(KEY_GATE, "wait");
     let trace = Trace::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(gate.clone())
         .build()
@@ -1853,7 +1853,7 @@ pub async fn run_session_refusals_drop_at_issuer(
     let gate = ConsentGate::new(KEY_GATE, "wait");
     let trace = Trace::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(gate.clone())
         .build()
@@ -1909,7 +1909,7 @@ pub async fn run_lent_borrow_bound_to_issuer(
     engine: impl Engine + 'static,
 ) -> Result<(), FixtureError> {
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .build()
         .map_err(FixtureError::source)?;
     let (first, second) = (ResourceHost::default(), ResourceHost::default());
@@ -2026,7 +2026,7 @@ pub async fn run_chain_relink_then_unload(
     let gate = ConsentGate::new(crate::DECORATION, "decorate");
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(gate.clone())
         .build()
@@ -2098,7 +2098,7 @@ pub async fn run_pinned_import_signature(
 ) -> Result<(), FixtureError> {
     let guest_gate = ConsentGate::new("example:keys/gate@0.1.0", "wait");
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(guest_gate.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -2154,7 +2154,7 @@ pub async fn run_relink_signature_validation(
 ) -> Result<(), FixtureError> {
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -2216,7 +2216,7 @@ pub async fn run_component_link_signature_mismatch(
 ) -> Result<(), FixtureError> {
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -2282,7 +2282,7 @@ pub async fn run_consumer_reload_signature_mismatch(
 ) -> Result<(), FixtureError> {
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -2330,7 +2330,7 @@ pub async fn run_consumer_reload_signature_mismatch(
 pub async fn run_relink_refusal(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let guest_gate = ConsentGate::new("example:keys/gate@0.1.0", "wait");
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(guest_gate.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -2378,7 +2378,7 @@ pub async fn run_failed_relinks(
 ) -> Result<(), FixtureError> {
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -2394,7 +2394,7 @@ pub async fn run_failed_relinks(
         .await
         .map_err(FixtureError::source)?;
     let foreign_app = App::builder()
-        .engine(foreign_engine)
+        .__custom_engine(foreign_engine)
         .build()
         .map_err(FixtureError::source)?;
     let foreign_writer = foreign_app
@@ -2461,7 +2461,7 @@ pub async fn run_cycle(engine: impl Engine + 'static) -> Result<(), FixtureError
     let gate = ConsentGate::new(CYCLE_B, "recurse");
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .max_call_depth(64)
         .middleware(trace.clone())
         .middleware(gate.clone())
@@ -2565,7 +2565,7 @@ pub async fn run_cycle(engine: impl Engine + 'static) -> Result<(), FixtureError
 pub async fn run_dropped_reload(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let trace = Trace::with_lifecycle();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .build()
         .map_err(FixtureError::source)?;
@@ -2617,7 +2617,7 @@ pub async fn run_lifecycle_stress(
     let gate = ConcurrentCallGate::default();
     let compiled = CompiledGenerations::default();
     let app = App::builder()
-        .engine(LifecycleTrackingEngine {
+        .__custom_engine(LifecycleTrackingEngine {
             inner: engine,
             compiled: compiled.clone(),
         })

@@ -60,7 +60,7 @@ pub async fn run_dropped_call(engine: impl Engine + 'static) -> Result<(), Fixtu
     let gate = ConsentGate::new(NOTES, "read");
     let host = FixtureHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(outcomes.clone())
         .middleware(gate.clone())
         .build()
@@ -177,7 +177,7 @@ pub async fn run_dropped_stream_transfer(
     let trace = Trace::default();
     let outcomes = Outcomes::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(outcomes.clone())
         .middleware(trailer.clone())
@@ -269,7 +269,7 @@ pub async fn run_dropped_session_holder(engine: impl Engine + 'static) -> Result
     let gate = ConsentGate::new(KEY_GATE, "wait");
     let trace = Trace::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(gate.clone())
         .build()
@@ -328,7 +328,7 @@ pub async fn run_dropped_sessions_in_flight(
     let hold = HoldOpenedSession::default();
     let trace = Trace::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(gate.clone())
         .middleware(hold.clone())
@@ -388,7 +388,7 @@ pub async fn run_session_refused_after_opening(
 ) -> Result<(), FixtureError> {
     let trace = Trace::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(trace.clone())
         .middleware(RefuseOpenedSession)
         .build()
@@ -483,7 +483,7 @@ pub async fn run_guest_abandoned_import(engine: impl Engine + 'static) -> Result
     let gate = ConsentGate::new(NOTES, "read");
     let host = FixtureHost::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(journal.clone())
         .middleware(gate.clone())
         .build()

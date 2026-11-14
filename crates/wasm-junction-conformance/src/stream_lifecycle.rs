@@ -211,7 +211,7 @@ async fn journal_app<E: Engine + 'static>(
     let engine = CountedEngine::new(engine);
     let host = JournalHost::default();
     let app = App::builder()
-        .engine(engine.clone())
+        .__custom_engine(engine.clone())
         .build()
         .map_err(FixtureError::source)?;
     let streams = app

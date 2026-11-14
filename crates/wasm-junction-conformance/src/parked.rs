@@ -136,7 +136,7 @@ impl Middleware for HeldCalls {
 /// Starts an app on `engine` with each of `held` as middleware.
 pub(crate) fn holding(engine: impl Engine + 'static, held: &[&HeldCalls]) -> AppBuilder {
     held.iter()
-        .fold(App::builder().engine(engine), |builder, held| {
+        .fold(App::builder().__custom_engine(engine), |builder, held| {
             builder.middleware((*held).clone())
         })
 }

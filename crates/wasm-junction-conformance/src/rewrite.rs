@@ -60,7 +60,7 @@ impl Middleware for ReadTitles {
 pub async fn run_rewritten_result(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let titles = ReadTitles::default();
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(titles.clone())
         .middleware(RetitleNotes)
         .build()
@@ -138,7 +138,7 @@ pub async fn run_rerouted_result_type(
     engine: impl Engine + 'static,
 ) -> Result<CallError, FixtureError> {
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(AnswerWordCount)
         .build()
         .map_err(FixtureError::source)?;
