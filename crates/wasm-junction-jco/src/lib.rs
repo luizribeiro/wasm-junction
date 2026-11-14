@@ -2,10 +2,10 @@
 //! [jco](https://github.com/bytecodealliance/jco)-generated JavaScript.
 //!
 //! Most applications depend on [wasm-junction] instead, which uses this engine on
-//! `wasm32-unknown-unknown` without any setup. Depend on this crate directly to name
-//! [`JcoEngine`], for example to change its limit on calls in flight with
-//! [`JcoEngine::max_calls_in_flight`]. The [README] lists the browsers it supports and what it
-//! needs from a page.
+//! `wasm32-unknown-unknown` without any setup. To change its settings, such as
+//! [`JcoEngine::max_calls_in_flight`], use the facade's re-export, `wasm_junction::jco::JcoEngine`,
+//! and pass the engine to `AppBuilder::engine`. Depend on this crate directly only for
+//! engine-level tests. The [README] lists the browsers it supports and what it needs from a page.
 //!
 //! [wasm-junction]: https://docs.rs/wasm-junction
 //! [README]: https://github.com/luizribeiro/wasm-junction/tree/main/crates/wasm-junction-jco
@@ -35,7 +35,8 @@ memories at once. A call that would exceed the limit fails immediately with
 [`CallErrorKind::Unavailable`](wasm_junction_core::CallErrorKind::Unavailable), naming the
 component, the function and the limit. It has already passed through middleware, but it never
 reaches the guest or its imports, and it never waits: waiting is the application's choice, at its
-own entry points. Retry once calls finish, or raise the limit when the components are small.
+own entry points. Retry once calls finish, or raise the limit when the components are small: set
+it on the facade's `wasm_junction::jco::JcoEngine` and pass the engine to `AppBuilder::engine`.
 
 There is one exception to never waiting: a call that already holds its slot and finds the browser
 out of WebAssembly memory retries, at most ten times with pauses of at most about 0.3 s in total,
@@ -61,8 +62,8 @@ browser ran out of WebAssembly memory. Host code that starts a fresh call throug
 takes a slot of its own. A `CallContext` kept and used to continue a call after that call ended, or
 from another task, runs without a slot.
 
-The limit belongs to the engine value it is set on. Set it before handing the engine to an
-application, and use one engine per page, since the browser's cap is per page: setting it on a
+The limit belongs to the engine value it is set on. Set it before passing the engine to
+`AppBuilder::engine`, and use one engine per page, since the browser's cap is per page: setting it on a
 clone gives that clone a limit and a count of its own.
 
 A slot is released exactly once, when the guest's side of its call settles: with a result or with

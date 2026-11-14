@@ -1,7 +1,9 @@
 # wasm-junction-jco
 
 The browser engine of [wasm-junction](https://crates.io/crates/wasm-junction). Most applications
-depend on `wasm-junction`, which uses this engine on `wasm32-unknown-unknown` without any setup.
+depend on `wasm-junction`, which uses this engine on `wasm32-unknown-unknown` without any setup and
+re-exports it as `wasm_junction::jco::JcoEngine` for changing its settings. Depend on this crate
+directly only for engine-level tests.
 
 This crate runs WebAssembly components in browsers. It transpiles component bytes with jco at
 load time, connects each explicitly linked import to wasm-junction's dispatcher, and creates a
@@ -37,14 +39,17 @@ or raise the limit with `JcoEngine::max_calls_in_flight`
 ```
 
 The engine never queues a refused call: retry it once other calls finish, or raise the limit when
-the components are small. Use one engine per page, since the browser's cap is per page.
+the components are small, by passing a configured engine to the application. Use one engine per
+page, since the browser's cap is per page.
 
 ```rust
 use std::num::NonZeroUsize;
 
-use wasm_junction_jco::JcoEngine;
+use wasm_junction::{App, jco::JcoEngine};
 
-let engine = JcoEngine::new().max_calls_in_flight(NonZeroUsize::new(64).unwrap());
+let app = App::builder()
+    .engine(JcoEngine::new().max_calls_in_flight(NonZeroUsize::new(64).unwrap()))
+    .build()?;
 ```
 
 The limit counts operations, not instances. Calls made inside a call, between linked components or
