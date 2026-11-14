@@ -2269,7 +2269,7 @@ fn concurrent_calls_reloads_and_relinks_stress() {
             let completed = completed.clone();
             std::thread::spawn(move || {
                 start.wait();
-                let mut previous = 0;
+                let mut latest = [0; 2];
                 for _ in 0..CALLS {
                     let values = block_on(writer.call(
                         "example:writer/article@1.0.0",
@@ -2278,9 +2278,8 @@ fn concurrent_calls_reloads_and_relinks_stress() {
                     ))
                     .unwrap();
                     let (first, second) = stress_generations(&values);
-                    assert!(first <= second, "versions went backwards within a call");
-                    assert!(first >= previous, "versions went backwards between calls");
-                    previous = second;
+                    advance_stress_versions(&mut latest, first);
+                    advance_stress_versions(&mut latest, second);
                 }
                 completed.send(()).unwrap();
             })
@@ -2355,6 +2354,18 @@ fn stress_call(writer: &wasm_junction::Loaded) -> Vals {
         vec![Val::from("draft")],
     ))
     .unwrap()
+}
+
+/// Records `version` as the latest seen of its component, refusing one that went backwards.
+///
+/// deepl and google are reloaded in turn, so deepl's versions are even and google's odd.
+fn advance_stress_versions(latest: &mut [usize; 2], version: usize) {
+    let component = version % 2;
+    assert!(
+        version >= latest[component],
+        "a component's versions went backwards"
+    );
+    latest[component] = version;
 }
 
 fn stress_generations(values: &[Val]) -> (usize, usize) {
