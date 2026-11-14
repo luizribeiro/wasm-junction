@@ -5,6 +5,7 @@
 mod support;
 
 use std::future::{Future, poll_fn};
+use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::task::Poll;
 
@@ -77,7 +78,9 @@ async fn join_all<T>(calls: Vec<Pin<Box<dyn Future<Output = T> + '_>>>) -> Vec<T
 #[wasm_bindgen_test]
 async fn calls_over_the_limit_are_refused_before_reaching_the_guest() {
     let host = FixtureHost::default();
-    let (hold, summarizer) = held_summarizer(calls_in_flight(3), host.clone()).await;
+    let engine =
+        wasm_junction::jco::JcoEngine::new().max_calls_in_flight(NonZeroUsize::new(3).unwrap());
+    let (hold, summarizer) = held_summarizer(engine, host.clone()).await;
     let mut calls = (0..5).map(|_| summarize(&summarizer)).collect();
 
     let refused = finish_or_hold(&mut calls, &hold).await;
