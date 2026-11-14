@@ -6,4 +6,4 @@ The engine contract and the engine-neutral value model of
 
 - [Documentation](https://docs.rs/wasm-junction-core)
 - [Project README](https://github.com/luizribeiro/wasm-junction#readme)
-- [Examples](https://github.com/luizribeiro/wasm-junction/tree/main/examples)
+- [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples)
