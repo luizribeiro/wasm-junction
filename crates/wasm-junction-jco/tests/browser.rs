@@ -2308,7 +2308,7 @@ async fn a_guest_reading_to_the_end_after_its_call_dropped_reaches_no_provider()
 async fn a_host_stream_whose_provider_fails_fails_its_call() {
     let host = UnfinishedChunks::default();
     host.0.lock().unwrap().aborts_on_advance = true;
-    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let app = App::builder().engine(calls_in_flight(1)).build().unwrap();
     let streams = app
         .load(
             "streams",
@@ -2325,6 +2325,15 @@ async fn a_host_stream_whose_provider_fails_fails_its_call() {
 
     assert_eq!(error.kind(), CallErrorKind::Trap);
     assert!(error.to_string().contains("aborted"), "{error}");
+    let echoed = streams
+        .call(
+            STREAM_PROBE,
+            "echo-bytes",
+            vec![Val::Bytes(b"note".to_vec())],
+        )
+        .await
+        .unwrap();
+    assert_eq!(echoed, [Val::Bytes(b"note".to_vec())]);
 }
 
 #[wasm_bindgen_test]
