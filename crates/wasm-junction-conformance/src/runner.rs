@@ -2854,7 +2854,10 @@ pub(crate) async fn expect_pending<F: Future<Output = Result<Vals, CallError>>>(
     .await
 }
 
-fn expect_values(result: Result<Vals, CallError>, expected: &str) -> Result<(), FixtureError> {
+pub(crate) fn expect_values(
+    result: Result<Vals, CallError>,
+    expected: &str,
+) -> Result<(), FixtureError> {
     let values = result.map_err(FixtureError::source)?;
     if values == [Val::from(expected)] {
         Ok(())
@@ -2863,7 +2866,7 @@ fn expect_values(result: Result<Vals, CallError>, expected: &str) -> Result<(), 
     }
 }
 
-fn expect_unavailable(
+pub(crate) fn expect_unavailable(
     result: Result<Vals, CallError>,
     reasons: &[&str],
 ) -> Result<(), FixtureError> {

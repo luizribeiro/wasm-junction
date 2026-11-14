@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The text whose decoration waits for the test to release it.
-const HELD: &str = "held for review";
+pub(crate) const HELD: &str = "held for review";
 
 #[derive(Default)]
 struct HeldState {

@@ -15,6 +15,7 @@ mod rewrite;
 mod runner;
 mod stream_host;
 mod trace;
+mod unloaded;
 mod value_stream_host;
 
 wasm_junction::bindgen!({ path: "wit" });
@@ -77,6 +78,9 @@ pub use trace::{
     EXPECTED_CHAIN_RELINK_TRACE, EXPECTED_PINNED_RELOAD_TRACE, EXPECTED_RELINK_TRACE,
     EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,
     EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, Trace,
+};
+pub use unloaded::{
+    run_parked_hop_to_unloaded_component, run_parked_host_call_to_unloaded_component,
 };
 pub use value_stream_host::ValueStreamHost;
 
