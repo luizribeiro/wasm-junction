@@ -230,8 +230,6 @@ fn rethrow_failed_imports(source: &str) -> Result<String, EngineError> {
     const MAX_HANDLER_LENGTH: usize = 512;
     let unrecognized =
         || EngineError::new("jco generated an unrecognized host import failure handler");
-    let handlers = source.matches(FAILURE).count();
-    let mut patched = 0;
     let mut output = String::with_capacity(source.len());
     let mut rest = source;
     while let Some(start) = rest.find(FAILURE) {
@@ -245,10 +243,6 @@ fn rethrow_failed_imports(source: &str) -> Result<String, EngineError> {
         output.push_str(&rest[..handler + settle]);
         output.push_str("throw err;");
         rest = &rest[handler + settle + SETTLE.len()..];
-        patched += 1;
-    }
-    if patched != handlers {
-        return Err(unrecognized());
     }
     output.push_str(rest);
     Ok(output)
