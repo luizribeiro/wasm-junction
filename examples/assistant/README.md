@@ -235,11 +235,9 @@ It keeps things simple on purpose:
   restarting it.
 - **Model consent lasts for the session.** One approval for the agent's model request is remembered
   until the process exits.
-- **The agent holds its API key.** The `environment` table gives the key only to `agent`, which
-  needs it for its model requests. The model never sees it, but the `agent` component itself is
-  trusted not to send it elsewhere.
 - **Decisions are allow, ask or deny.** Middleware could also change a call, for example to
-  redact text, but this example doesn't.
+  redact text. This example changes only one thing: it adds the API key to the agent's model
+  request (see [Settings](#settings)).
 - **The policy sees real paths.** Before deciding, the host cleans up each path and follows
   symlinks inside the notes folder, so `./private/../private/diary.md`, or a symlink to the
   diary, is still the diary.
@@ -249,7 +247,7 @@ It keeps things simple on purpose:
 [`.env.example`](.env.example) lists them:
 
 - `OPENAI_BASE_URL`: the API's base URL, including its prefix but not `/chat/completions`;
-- `OPENAI_API_KEY` and `OPENAI_MODEL`;
+- `OPENAI_API_KEY` and `OPENAI_MODEL`; the key stays in the host (see below);
 - `PRIVATE_DATA_HOSTS`: hosts that may receive private notes from any component's request without
   asking, comma-separated (with the port if the URL has one).
 
@@ -263,9 +261,19 @@ setting exists.
 
 | Component | Environment variables |
 | --- | --- |
-| `agent` | `OPENAI_SCHEME`, `OPENAI_AUTHORITY`, `OPENAI_PATH_PREFIX`, `OPENAI_API_KEY`, `OPENAI_MODEL` |
+| `agent` | `OPENAI_SCHEME`, `OPENAI_AUTHORITY`, `OPENAI_PATH_PREFIX`, `OPENAI_MODEL` |
 | `notes-tools` | None |
 | `web-tools` | None |
 | `weather-tools` | None |
+
+No component receives `OPENAI_API_KEY`. The agent sends its model request without credentials,
+and the host adds them on the way out, the way a credential-injecting proxy would: middleware in
+[`src/credential.rs`](src/credential.rs) edits the outgoing request before it reaches the network,
+setting `authorization: Bearer <key>` and replacing any value the component set. It does this only
+for requests from `agent` whose scheme, authority and path prefix match `OPENAI_BASE_URL`. A
+request from `agent` to any other host, or from another component to the model host, leaves
+without the key, so no component can read the key or send it anywhere but the model endpoint.
+The host doesn't restrict what the agent asks the model endpoint to do, though: any request the
+agent sends there carries the key. That is the usual trade-off of a proxy that adds credentials.
 
 Environment variables override the file. An empty line or Ctrl-D ends the chat.
