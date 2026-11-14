@@ -285,17 +285,14 @@ impl CompiledComponent for BrowserCompiled {
         let args = lower_args_tracked(args, &signature, &resources);
         Box::pin(async move {
             let args = args?;
-            let import_error = Rc::new(RefCell::new(None));
-            let guest_streams: Rc<RefCell<HashMap<u64, ActiveGuestStream>>> = Rc::default();
-            let opener_streams = guest_streams.clone();
-            let opener_error = import_error.clone();
+            let call = CallState::default();
+            let opener_call = call.clone();
             resources.set_guest_stream_opener(move |stream, item, resources| {
                 Ok(Bridge::open_guest_stream(
                     stream,
                     item.clone(),
                     resources,
-                    opener_streams.clone(),
-                    opener_error.clone(),
+                    opener_call.clone(),
                 ))
             });
             let bridge = Bridge {
@@ -303,9 +300,8 @@ impl CompiledComponent for BrowserCompiled {
                 context,
                 component: component.clone(),
                 signatures: self.signatures.clone(),
-                import_error: import_error.clone(),
+                call: call.clone(),
                 resources: resources.clone(),
-                guest_streams,
             };
             let drop_bridge = bridge.clone();
             let read_bridge = bridge.clone();
@@ -382,14 +378,14 @@ impl CompiledComponent for BrowserCompiled {
             dropped.disarm();
             let result = match result {
                 Ok(result) => {
-                    if let Some(error) = import_error.borrow_mut().take() {
+                    if let Some(error) = call.take_failure() {
                         Err(error)
                     } else {
                         lift_result_tracked(result, &signature, &resources)
                     }
                 }
                 Err(error) => {
-                    if let Some(error) = import_error.borrow_mut().take() {
+                    if let Some(error) = call.take_failure() {
                         Err(error)
                     } else if is_instantiation_out_of_memory(&error) {
                         let call = CallLabel {
@@ -444,9 +440,57 @@ struct Bridge {
     context: InvocationContext,
     component: Arc<str>,
     signatures: Signatures,
-    import_error: Rc<RefCell<Option<CallError>>>,
+    call: CallState,
     resources: ResourceTracker,
+}
+
+/// What a call's bridge shares with its guest stream pumps: the first failure, which stops the
+/// call, and the guest streams to abort when it does.
+///
+/// The call's [`ResourceTracker`] is passed in rather than held, since the tracker holds the
+/// stream opener that holds this state.
+#[derive(Clone, Default)]
+struct CallState {
+    failure: Rc<RefCell<Option<CallError>>>,
     guest_streams: Rc<RefCell<HashMap<u64, ActiveGuestStream>>>,
+}
+
+impl CallState {
+    fn has_failed(&self) -> bool {
+        self.failure.borrow().is_some()
+    }
+
+    fn take_failure(&self) -> Option<CallError> {
+        self.failure.borrow_mut().take()
+    }
+
+    /// Records the call's first failure and aborts its streams; later failures are ignored.
+    fn remember(&self, resources: &ResourceTracker, error: CallError) {
+        let first = {
+            let mut stored = self.failure.borrow_mut();
+            if stored.is_some() {
+                false
+            } else {
+                *stored = Some(error);
+                true
+            }
+        };
+        if first {
+            self.abort_streams(resources);
+        }
+    }
+
+    fn abort_streams(&self, resources: &ResourceTracker) {
+        for id in resources.host_ids() {
+            if let Some(input) = resources.take_host(id) {
+                input.close_reader();
+            }
+        }
+        for stream in self.guest_streams.borrow().values() {
+            stream.writer.abort();
+            stream.pump.cancel();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -541,44 +585,13 @@ impl PumpControl {
     }
 }
 
-fn remember_stream_error(
-    stored: &RefCell<Option<CallError>>,
-    resources: &ResourceTracker,
-    streams: &RefCell<HashMap<u64, ActiveGuestStream>>,
-    error: CallError,
-) {
-    let first = {
-        let mut stored = stored.borrow_mut();
-        if stored.is_some() {
-            false
-        } else {
-            *stored = Some(error);
-            true
-        }
-    };
-    if first {
-        Bridge::abort_streams_for(resources, streams);
-    }
-}
-
 impl Bridge {
     fn remember(&self, error: CallError) {
-        let first = {
-            let mut stored = self.import_error.borrow_mut();
-            if stored.is_some() {
-                false
-            } else {
-                *stored = Some(error);
-                true
-            }
-        };
-        if first {
-            self.abort_streams();
-        }
+        self.call.remember(&self.resources, error);
     }
 
     async fn read_host_stream(&self, id: u64) -> Result<JsValue, CallError> {
-        if self.import_error.borrow().is_some() {
+        if self.call.has_failed() {
             return Err(CallError::trap("stream read after import failure"));
         }
         let Some(input) = self.resources.checkout_host(id) else {
@@ -611,8 +624,7 @@ impl Bridge {
         stream: JsValue,
         item: ValueType,
         resources: ResourceTracker,
-        active: Rc<RefCell<HashMap<u64, ActiveGuestStream>>>,
-        import_error: Rc<RefCell<Option<CallError>>>,
+        call: CallState,
     ) -> StreamHandle {
         let byte_stream = item == ValueType::U8;
         let (writer, handle) = if byte_stream {
@@ -624,7 +636,7 @@ impl Bridge {
         };
         let id = handle.id();
         let pump = PumpControl::default();
-        active.borrow_mut().insert(
+        call.guest_streams.borrow_mut().insert(
             id,
             ActiveGuestStream {
                 writer: writer.clone(),
@@ -638,10 +650,8 @@ impl Bridge {
                     Ok(value) if value.is_null() => break,
                     Ok(value) => value,
                     Err(error) => {
-                        remember_stream_error(
-                            &import_error,
+                        call.remember(
                             &resources,
-                            &active,
                             CallError::trap(format!(
                                 "could not read guest stream: {}",
                                 js_error(&error)
@@ -659,7 +669,7 @@ impl Bridge {
                         match lift_stream_chunk(value, &item, &resources) {
                             Ok(values) => writer.write(values).await,
                             Err(error) => {
-                                remember_stream_error(&import_error, &resources, &active, error);
+                                call.remember(&resources, error);
                                 writer.abort();
                                 break;
                             }
@@ -671,7 +681,7 @@ impl Bridge {
                     break;
                 }
             }
-            if active.borrow_mut().remove(&id).is_some() {
+            if call.guest_streams.borrow_mut().remove(&id).is_some() {
                 resources.close_guest(id);
             }
             pump.finish();
@@ -679,28 +689,14 @@ impl Bridge {
         handle
     }
 
-    fn abort_streams(&self) {
-        Self::abort_streams_for(&self.resources, &self.guest_streams);
-    }
-
-    fn abort_streams_for(
-        resources: &ResourceTracker,
-        guest_streams: &RefCell<HashMap<u64, ActiveGuestStream>>,
-    ) {
-        for id in resources.host_ids() {
-            if let Some(input) = resources.take_host(id) {
-                input.close_reader();
-            }
-        }
-        for stream in guest_streams.borrow().values() {
-            stream.writer.abort();
-            stream.pump.cancel();
-        }
-    }
-
     async fn cleanup(&self) -> Result<(), CallError> {
-        self.abort_streams();
-        let streams = self.guest_streams.borrow_mut().drain().collect::<Vec<_>>();
+        self.call.abort_streams(&self.resources);
+        let streams = self
+            .call
+            .guest_streams
+            .borrow_mut()
+            .drain()
+            .collect::<Vec<_>>();
         let mut failures = Vec::new();
         for (id, stream) in streams {
             if let Err(error) = close_guest_stream(&stream.stream).await {
@@ -732,7 +728,7 @@ impl Bridge {
             .signatures
             .import(interface, function)
             .map_err(CallError::unavailable)?;
-        if self.import_error.borrow().is_some() {
+        if self.call.has_failed() {
             return Err(CallError::trap(
                 "component import called after an earlier import failed",
             ));
@@ -752,7 +748,7 @@ impl Bridge {
     }
 
     fn drop_resource(&self, interface: &str, name: &str, id: u32) -> Result<(), JsValue> {
-        if self.import_error.borrow().is_some() {
+        if self.call.has_failed() {
             return Ok(());
         }
         let resource = self.resources.take(interface, name, id).map_err(|error| {
@@ -951,9 +947,11 @@ mod tests {
                     result: Some(ValueType::U32),
                 },
             ),
-            import_error: Rc::new(RefCell::new(Some(CallError::refused("denied")))),
+            call: CallState {
+                failure: Rc::new(RefCell::new(Some(CallError::refused("denied")))),
+                guest_streams: Rc::default(),
+            },
             resources: ResourceTracker::default(),
-            guest_streams: Rc::default(),
         };
         let args = Array::of1(&JsValue::from_str("Ada"));
         assert!(bridge.dispatch(HOST, "read", &args).await.is_err());
@@ -983,9 +981,8 @@ mod tests {
                     result: None,
                 },
             ),
-            import_error: Rc::default(),
+            call: CallState::default(),
             resources: ResourceTracker::default(),
-            guest_streams: Rc::default(),
         };
         let stream = Object::new();
         let read =
@@ -1006,11 +1003,11 @@ mod tests {
             stream.into(),
             ValueType::U8,
             bridge.resources.clone(),
-            bridge.guest_streams.clone(),
-            bridge.import_error.clone(),
+            bridge.call.clone(),
         );
         bridge.resources.register_guest(handle);
         let pump = bridge
+            .call
             .guest_streams
             .borrow()
             .values()
@@ -1027,7 +1024,7 @@ mod tests {
                 .unwrap();
         }
         assert!(pump.is_reading());
-        let active = Rc::downgrade(&bridge.guest_streams);
+        let active = Rc::downgrade(&bridge.call.guest_streams);
 
         bridge.cleanup().await.unwrap();
         assert!(closed.get());
@@ -1038,8 +1035,7 @@ mod tests {
     #[wasm_bindgen_test]
     async fn pump_failure_aborts_a_sibling_guest_stream() {
         let resources = ResourceTracker::default();
-        let streams = Rc::new(RefCell::new(HashMap::new()));
-        let error = Rc::new(RefCell::new(None));
+        let call = CallState::default();
 
         let pending = Object::new();
         let pending_read =
@@ -1052,8 +1048,7 @@ mod tests {
             pending.into(),
             ValueType::String,
             resources.clone(),
-            streams.clone(),
-            error.clone(),
+            call.clone(),
         );
 
         let rejected = Object::new();
@@ -1061,13 +1056,7 @@ mod tests {
             Promise::reject(&JsValue::from_str("pump failed"))
         }) as Box<dyn FnMut(JsValue) -> Promise>);
         Reflect::set(&rejected, &"read".into(), rejected_read.as_ref()).unwrap();
-        Bridge::open_guest_stream(
-            rejected.into(),
-            ValueType::String,
-            resources,
-            streams,
-            error.clone(),
-        );
+        Bridge::open_guest_stream(rejected.into(), ValueType::String, resources, call.clone());
 
         let mut sibling =
             wasm_junction_core::InputStream::<Val>::__from_handle_with(sibling, Ok).unwrap();
@@ -1076,9 +1065,7 @@ mod tests {
             "stream was aborted when its invocation ended"
         );
         assert!(
-            error
-                .borrow()
-                .as_ref()
+            call.take_failure()
                 .unwrap()
                 .to_string()
                 .contains("pump failed")
