@@ -15,17 +15,7 @@ struct Compilation {
 ///
 /// Use it to check that a lifecycle change never runs a version it retired, and that it frees
 /// that version. Versions are numbered in the order they were compiled.
-///
-/// ```
-/// # use wasm_junction::__engine::Engine;
-/// # use wasm_junction_conformance::CountedEngine;
-/// # fn audit(engine: impl Engine + 'static) {
-/// let engine = CountedEngine::new(engine);
-/// assert_eq!(engine.compilations(), 0);
-/// assert_eq!(engine.instantiations(0), 0);
-/// # }
-/// ```
-pub struct CountedEngine<E> {
+pub(crate) struct CountedEngine<E> {
     engine: Arc<E>,
     compilations: Arc<Mutex<Vec<Compilation>>>,
 }
@@ -50,7 +40,7 @@ impl<E> Clone for CountedEngine<E> {
 
 impl<E> CountedEngine<E> {
     /// Wraps `engine`.
-    pub fn new(engine: E) -> Self {
+    pub(crate) fn new(engine: E) -> Self {
         Self {
             engine: Arc::new(engine),
             compilations: Arc::default(),
@@ -66,14 +56,14 @@ impl<E> CountedEngine<E> {
 
     /// Returns how many versions have been compiled.
     #[must_use]
-    pub fn compilations(&self) -> usize {
+    pub(crate) fn compilations(&self) -> usize {
         self.lock().len()
     }
 
     /// Returns how many calls instantiated the version compiled `index`th, or zero for a version
     /// not compiled yet.
     #[must_use]
-    pub fn instantiations(&self, index: usize) -> usize {
+    pub(crate) fn instantiations(&self, index: usize) -> usize {
         self.lock().get(index).map_or(0, |compilation| {
             compilation.instantiations.load(Ordering::SeqCst)
         })
@@ -81,7 +71,7 @@ impl<E> CountedEngine<E> {
 
     /// Reports whether the version compiled `index`th is still held by anything.
     #[must_use]
-    pub fn is_alive(&self, index: usize) -> bool {
+    pub(crate) fn is_alive(&self, index: usize) -> bool {
         self.lock()
             .get(index)
             .is_some_and(|compilation| compilation.compiled.strong_count() > 0)
