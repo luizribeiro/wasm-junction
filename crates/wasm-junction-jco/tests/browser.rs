@@ -787,10 +787,8 @@ async fn resource_streams_reject_foreign_handles_and_recover() {
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(error.to_string().contains("is no longer owned"));
-    assert_eq!(
-        host.0.read.lock().unwrap().take().unwrap(),
-        "stream was aborted when its invocation ended"
-    );
+    let provider_read_to_the_end = host.0.read.lock().unwrap().take();
+    assert_eq!(provider_read_to_the_end, None);
     assert_eq!(host.0.active.load(Ordering::Relaxed), 0);
     assert_eq!(
         resources
@@ -1863,6 +1861,7 @@ struct HoldImport {
 #[derive(Default)]
 struct HeldImports {
     entered: usize,
+    forwarded: usize,
     released: bool,
     waiting: Vec<std::task::Waker>,
     observer: Option<std::task::Waker>,
@@ -1878,6 +1877,10 @@ impl HoldImport {
 
     fn entered(&self) -> usize {
         self.state.borrow().entered
+    }
+
+    fn forwarded(&self) -> usize {
+        self.state.borrow().forwarded
     }
 
     fn release(&self) {
@@ -1908,6 +1911,7 @@ impl Middleware for HoldImport {
                 }
             })
             .await;
+            self.state.borrow_mut().forwarded += 1;
         }
         next.run(call).await
     }
@@ -2047,6 +2051,27 @@ async fn a_dropped_call_keeps_its_slot_until_its_guest_finishes() {
         assert!(attempts < 100, "the dropped call never released its slot");
         JsFuture::from(delay(10)).await.unwrap();
     }
+}
+
+#[wasm_bindgen_test]
+async fn consent_granted_after_a_drop_reaches_neither_the_provider_nor_the_guest() {
+    let host = FixtureHost::default();
+    let (hold, summarizer) = held_summarizer(calls_in_flight(1), host.clone()).await;
+    let mut parked = vec![summarize(&summarizer)];
+    assert!(finish_or_hold(&mut parked, &hold).await.is_empty());
+    drop(parked);
+    hold.release();
+
+    let mut attempts = 0;
+    while let Err(error) = echo(&summarizer).await {
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        attempts += 1;
+        assert!(attempts < 100, "the dropped guest never settled");
+        JsFuture::from(delay(10)).await.unwrap();
+    }
+    assert_eq!(hold.forwarded(), 0);
+    assert_eq!(host.reads(), 0);
+    assert_eq!(host.normalizations(), 1);
 }
 
 #[wasm_bindgen_test]

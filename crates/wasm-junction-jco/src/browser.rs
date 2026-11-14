@@ -21,6 +21,9 @@ use crate::values::{
     lift_stream_chunk, lower_args_tracked, lower_result_tracked,
 };
 use crate::{TranspiledComponent, transpile_component};
+use pending::PendingImports;
+
+mod pending;
 
 #[wasm_bindgen(module = "/js/adapter.js")]
 extern "C" {
@@ -309,17 +312,7 @@ impl CompiledComponent for BrowserCompiled {
             let cleanup_bridge = bridge.clone();
             let callback = Closure::wrap(Box::new(
                 move |interface: String, function: String, args: Array| {
-                    let bridge = bridge.clone();
-                    future_to_promise(async move {
-                        match bridge.dispatch(&interface, &function, &args).await {
-                            Ok(JsResult::Return(value)) => Ok(value),
-                            Ok(JsResult::Throw(value)) => Err(value),
-                            Err(error) => {
-                                bridge.remember(error.clone());
-                                Err(js_sys::Error::new(&error.to_string()).into())
-                            }
-                        }
-                    })
+                    bridge.start_import(interface, function, args)
                 },
             )
                 as Box<dyn Fn(String, String, Array) -> js_sys::Promise>);
@@ -362,7 +355,7 @@ impl CompiledComponent for BrowserCompiled {
             ];
             let held_until_settled = (slot, callback, drop_callback, read_callback, close_callback);
             let settled = Closure::once_into_js(move || drop(held_until_settled));
-            let dropped = PoisonIfDropped(Some(cleanup_bridge.clone()));
+            let dropped = StopIfDropped(Some(cleanup_bridge.clone()));
             let result = invoke(
                 &self.runtime,
                 &interface,
@@ -417,19 +410,22 @@ impl CompiledComponent for BrowserCompiled {
     }
 }
 
-/// Keeps a dropped call's guest from reaching the host again, so that it finishes and settles.
-struct PoisonIfDropped(Option<Bridge>);
+/// Stops a dropped call: its imports are dropped, and its guest, rejected at the imports it waits
+/// on, never reaches the host again.
+struct StopIfDropped(Option<Bridge>);
 
-impl PoisonIfDropped {
+impl StopIfDropped {
     fn disarm(mut self) {
         self.0 = None;
     }
 }
 
-impl Drop for PoisonIfDropped {
+impl Drop for StopIfDropped {
     fn drop(&mut self) {
         if let Some(bridge) = self.0.take() {
-            bridge.remember(CallError::trap("the call was dropped before it finished"));
+            bridge.remember(CallError::cancelled(
+                "the call was dropped before it finished",
+            ));
         }
     }
 }
@@ -445,7 +441,7 @@ struct Bridge {
 }
 
 /// What a call's bridge shares with its guest stream pumps: the first failure, which stops the
-/// call, and the guest streams to abort when it does.
+/// call, and the imports and guest streams to abort when it does.
 ///
 /// The call's [`ResourceTracker`] is passed in rather than held, since the tracker holds the
 /// stream opener that holds this state.
@@ -453,6 +449,7 @@ struct Bridge {
 struct CallState {
     failure: Rc<RefCell<Option<CallError>>>,
     guest_streams: Rc<RefCell<HashMap<u64, ActiveGuestStream>>>,
+    imports: PendingImports,
 }
 
 impl CallState {
@@ -464,8 +461,10 @@ impl CallState {
         self.failure.borrow_mut().take()
     }
 
-    /// Records the call's first failure and aborts its streams; later failures are ignored.
+    /// Records the call's first failure, then aborts its streams and its pending imports, whose
+    /// guest promises reject with the failure; later failures are ignored.
     fn remember(&self, resources: &ResourceTracker, error: CallError) {
+        let reason = js_sys::Error::new(&error.to_string());
         let first = {
             let mut stored = self.failure.borrow_mut();
             if stored.is_some() {
@@ -477,6 +476,7 @@ impl CallState {
         };
         if first {
             self.abort_streams(resources);
+            self.imports.abort(&reason);
         }
     }
 
@@ -588,6 +588,29 @@ impl PumpControl {
 impl Bridge {
     fn remember(&self, error: CallError) {
         self.call.remember(&self.resources, error);
+    }
+
+    /// Dispatches an import as a task of this call, returning the promise its guest waits on.
+    fn start_import(&self, interface: String, function: String, args: Array) -> js_sys::Promise {
+        let mut settle = None;
+        let promise = js_sys::Promise::new(&mut |resolve, reject| settle = Some((resolve, reject)));
+        let Some((resolve, reject)) = settle else {
+            return promise;
+        };
+        let bridge = self.clone();
+        self.call.imports.start(reject.clone(), async move {
+            let settled = match bridge.dispatch(&interface, &function, &args).await {
+                Ok(JsResult::Return(value)) => resolve.call1(&JsValue::UNDEFINED, &value),
+                Ok(JsResult::Throw(value)) => reject.call1(&JsValue::UNDEFINED, &value),
+                Err(error) => {
+                    let reason = js_sys::Error::new(&error.to_string());
+                    bridge.remember(error);
+                    reject.call1(&JsValue::UNDEFINED, &reason)
+                }
+            };
+            drop(settled);
+        });
+        promise
     }
 
     async fn read_host_stream(&self, id: u64) -> Result<JsValue, CallError> {
@@ -949,7 +972,7 @@ mod tests {
             ),
             call: CallState {
                 failure: Rc::new(RefCell::new(Some(CallError::refused("denied")))),
-                guest_streams: Rc::default(),
+                ..CallState::default()
             },
             resources: ResourceTracker::default(),
         };
