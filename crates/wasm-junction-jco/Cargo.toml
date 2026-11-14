@@ -1,6 +1,6 @@
 [package]
 name = "wasm-junction-jco"
-description = "Browser component engine for wasm-junction"
+description = "Browser engine for wasm-junction, built on jco-generated JavaScript"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,6 +8,9 @@ repository.workspace = true
 version.workspace = true
 publish = true
 readme = "README.md"
+documentation = "https://docs.rs/wasm-junction-jco"
+keywords = ["wasm", "webassembly", "component-model", "jco", "browser"]
+categories = ["wasm", "web-programming"]
 include = ["src/**", "js/adapter.js", "README.md", "Cargo.toml", "LICENSE*"]
 
 [lints]

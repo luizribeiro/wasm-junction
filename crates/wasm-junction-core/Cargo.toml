@@ -1,6 +1,6 @@
 [package]
 name = "wasm-junction-core"
-description = "Engine contract and value model for wasm-junction"
+description = "Engine contract and engine-neutral value model for wasm-junction"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,6 +8,9 @@ repository.workspace = true
 version.workspace = true
 publish = true
 readme = "README.md"
+documentation = "https://docs.rs/wasm-junction-core"
+keywords = ["wasm", "webassembly", "component-model"]
+categories = ["wasm"]
 include = ["src/**", "README.md", "Cargo.toml", "LICENSE*"]
 
 [lints]

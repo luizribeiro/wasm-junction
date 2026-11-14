@@ -1,6 +1,6 @@
 [package]
 name = "wasm-junction-macros"
-description = "Binding generation for wasm-junction"
+description = "The bindgen! macro of wasm-junction, which generates typed Rust bindings from WIT"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,6 +8,9 @@ repository.workspace = true
 version.workspace = true
 publish = true
 readme = "README.md"
+documentation = "https://docs.rs/wasm-junction-macros"
+keywords = ["wasm", "webassembly", "component-model", "wit", "bindgen"]
+categories = ["wasm", "development-tools::ffi"]
 include = ["src/**", "README.md", "Cargo.toml", "LICENSE*"]
 
 [lib]

@@ -1,6 +1,6 @@
 [package]
 name = "wasm-junction-wasmtime"
-description = "Wasmtime engine for wasm-junction"
+description = "Native engine for wasm-junction, built on Wasmtime"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -8,6 +8,9 @@ repository.workspace = true
 version.workspace = true
 publish = true
 readme = "README.md"
+documentation = "https://docs.rs/wasm-junction-wasmtime"
+keywords = ["wasm", "webassembly", "component-model", "wasmtime", "wasi"]
+categories = ["wasm"]
 include = ["src/**", "README.md", "Cargo.toml", "LICENSE*"]
 
 [lints]
