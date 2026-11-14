@@ -112,6 +112,16 @@ enum Ended {
     Aborted,
 }
 
+/// How a journal streamed across a forced unload ended, which
+/// [`run_stream_across_forced_unload`] reports so a test can tell which path its engine took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForcedUnloadEnd {
+    /// The whole journal arrived, and the call that wrote it finished on the unloaded version.
+    Intact,
+    /// The journal ended aborted after an intact prefix.
+    Aborted,
+}
+
 /// A guest call streaming a journal to the host, and what the host has read of it.
 struct Journal<'a> {
     host: JournalHost,
@@ -221,7 +231,7 @@ fn journal_component() -> Result<Component, FixtureError> {
 ///
 /// The journal must either arrive whole and intact, with the call that wrote it finishing on the
 /// unloaded version, or end aborted. It must never end cleanly short, which a reader would take
-/// for the whole journal.
+/// for the whole journal. Returns which of the two the engine took.
 ///
 /// # Errors
 ///
@@ -229,7 +239,7 @@ fn journal_component() -> Result<Component, FixtureError> {
 /// corrupt.
 pub async fn run_stream_across_forced_unload(
     engine: impl Engine + 'static,
-) -> Result<(), FixtureError> {
+) -> Result<ForcedUnloadEnd, FixtureError> {
     const SIZE: usize = 64 * 1024;
     let (_engine, streams, host) = journal_app(engine).await?;
     let mut journal = Journal::open(&streams, &host, 64 * 1024).await?;
@@ -247,13 +257,16 @@ pub async fn run_stream_across_forced_unload(
         Some(Ended::Clean) if journal.read.len() == SIZE => {
             expect_journal_prefix(&journal.read)?;
             match journal.returned().await {
-                Ok(written) if written == [Val::U32(64 * 1024)] => Ok(()),
+                Ok(written) if written == [Val::U32(64 * 1024)] => Ok(ForcedUnloadEnd::Intact),
                 other => Err(FixtureError::new(format!(
                     "the whole journal arrived but its call returned {other:?}"
                 ))),
             }
         }
-        Some(Ended::Aborted) => expect_journal_prefix(&journal.read),
+        Some(Ended::Aborted) => {
+            expect_journal_prefix(&journal.read)?;
+            Ok(ForcedUnloadEnd::Aborted)
+        }
         ended => Err(FixtureError::new(format!(
             "the journal ended {ended:?} after {} of {SIZE} bytes",
             journal.read.len()

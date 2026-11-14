@@ -31,18 +31,18 @@ use wasm_junction::{
 };
 use wasm_junction_conformance::{
     ABANDONER, CYCLE_A, CYCLE_B, ConsentGate, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost,
-    LifecycleStressShape, NAMED_VALUE_STREAM_PROBE, NOTES, PoisonHost, RESOURCE_CLIENT,
-    RESOURCE_HOST, ReadJournal, ReloadGreeter, ReloadHost, ResourceHost, RetainHost, RoutedFixture,
-    RoutedHost, STREAM_HOST, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR, TRAP_PROBE, Trace,
-    VALUE_STREAM_PROBE, ValueStreamHost, WRITER, abandoner_component, component, cycle_a_component,
-    cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
-    reload_v2_component, reload_v3_component, resource_component, resource_stream_component,
-    run_chain_relink_then_unload, run_component_link_signature_mismatch,
-    run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_call,
-    run_dropped_call_into_a_reloaded_component, run_dropped_nested_call, run_dropped_reload,
-    run_dropped_session_holder, run_dropped_sessions_in_flight,
-    run_dropped_stream_reader_after_reload, run_dropped_stream_transfer, run_failed_relinks,
-    run_failed_reloads, run_forced_break_and_heal,
+    ForcedUnloadEnd, LifecycleStressShape, NAMED_VALUE_STREAM_PROBE, NOTES, PoisonHost,
+    RESOURCE_CLIENT, RESOURCE_HOST, ReadJournal, ReloadGreeter, ReloadHost, ResourceHost,
+    RetainHost, RoutedFixture, RoutedHost, STREAM_HOST, STREAM_PROBE, SUMMARIZER, StreamHost,
+    TRANSLATOR, TRAP_PROBE, Trace, VALUE_STREAM_PROBE, ValueStreamHost, WRITER,
+    abandoner_component, component, cycle_a_component, cycle_b_component, dispatch_component,
+    named_value_stream_component, reload_v1_component, reload_v2_component, reload_v3_component,
+    resource_component, resource_stream_component, run_chain_relink_then_unload,
+    run_component_link_signature_mismatch, run_consumer_reload_signature_mismatch, run_cycle,
+    run_default, run_dropped_call, run_dropped_call_into_a_reloaded_component,
+    run_dropped_nested_call, run_dropped_reload, run_dropped_session_holder,
+    run_dropped_sessions_in_flight, run_dropped_stream_reader_after_reload,
+    run_dropped_stream_transfer, run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
     run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
     run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_many_parked_async_calls,
     run_many_parked_async_calls_then_unload, run_many_parked_sync_calls,
@@ -1054,10 +1054,11 @@ async fn stored_next_run_after_outer_drop_and_unload() {
 }
 
 #[wasm_bindgen_test]
-async fn stream_survives_or_aborts_across_forced_unload() {
-    run_stream_across_forced_unload(JcoEngine::new())
+async fn stream_read_across_forced_unload_aborts() {
+    let end = run_stream_across_forced_unload(JcoEngine::new())
         .await
         .unwrap();
+    assert_eq!(end, ForcedUnloadEnd::Aborted);
 }
 
 #[wasm_bindgen_test]

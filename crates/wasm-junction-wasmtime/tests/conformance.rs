@@ -28,12 +28,13 @@ use wasm_junction::{
     TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, LifecycleStressShape, NOTES,
-    RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter, ReloadHost, ResourceHost,
-    RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE, Trace, WRITER, component, cycle_a_component,
-    cycle_b_component, reload_v1_component, reload_v2_component, reload_v3_component,
-    resource_component, run, run_chain_relink_then_unload, run_component_link_signature_mismatch,
-    run_consent_gate, run_consumer_reload_signature_mismatch, run_cycle, run_dropped_call,
+    CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, ForcedUnloadEnd,
+    LifecycleStressShape, NOTES, RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter,
+    ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRAP_PROBE, Trace, WRITER,
+    component, cycle_a_component, cycle_b_component, reload_v1_component, reload_v2_component,
+    reload_v3_component, resource_component, run, run_chain_relink_then_unload,
+    run_component_link_signature_mismatch, run_consent_gate,
+    run_consumer_reload_signature_mismatch, run_cycle, run_dropped_call,
     run_dropped_call_into_a_reloaded_component, run_dropped_nested_call, run_dropped_reload,
     run_dropped_session_holder, run_dropped_sessions_in_flight,
     run_dropped_stream_reader_after_reload, run_dropped_stream_transfer, run_failed_relinks,
@@ -456,11 +457,12 @@ fn stored_next_run_after_outer_drop_and_unload() {
 }
 
 #[test]
-fn stream_survives_or_aborts_across_forced_unload() {
-    block_on(run_stream_across_forced_unload(
+fn stream_read_across_forced_unload_aborts() {
+    let end = block_on(run_stream_across_forced_unload(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();
+    assert_eq!(end, ForcedUnloadEnd::Aborted);
 }
 
 #[test]
