@@ -1,8 +1,8 @@
 //! The [Wasmtime](https://wasmtime.dev) engine of [wasm-junction], for native targets.
 //!
 //! Most applications depend on [wasm-junction] instead, which uses this engine on native targets
-//! without any setup. Depend on this crate directly to name [`WasmtimeEngine`] or to choose its
-//! features.
+//! without any setup and re-exports [`WasmtimeEngine`] as `wasm_junction::wasmtime::WasmtimeEngine`
+//! for passing to `AppBuilder::engine`. Depend on this crate directly only for engine-level tests.
 //!
 //! [wasm-junction]: https://docs.rs/wasm-junction
 //!
@@ -14,9 +14,10 @@
 //! WASI call passes through application middleware.
 //!
 //! The default `parallel-compilation` feature lets Wasmtime compile functions across every
-//! available core. Disable default features when predictable CPU use matters more than load and
-//! reload latency. Calls made during compilation can take longer while the cores are occupied;
-//! in the reload benchmark their median latency rose from about 27 us to about 50 us.
+//! available core. When predictable CPU use matters more than load and reload latency, turn off
+//! wasm-junction's `parallel-compilation` feature, which is on by default and enables this one.
+//! Calls made during compilation can take longer while the cores are occupied; in the reload
+//! benchmark their median latency rose from about 27 us to about 50 us.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
