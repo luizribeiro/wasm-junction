@@ -1,4 +1,15 @@
-//! Engine contracts and engine-neutral component values for wasm-junction.
+//! The engine contract and the engine-neutral value model of [wasm-junction].
+//!
+//! Most applications depend on [wasm-junction] instead: it re-exports the values, errors,
+//! streams and resources they use, and picks an engine for them.
+//!
+//! Depend on this crate directly to implement an engine. An engine implements [`Engine`] to
+//! compile components into a [`CompiledComponent`], runs their exports, and sends every guest
+//! import to the [`ImportDispatcher`] it is given, so that middleware sees it. This crate names
+//! no engine's types and builds for `wasm32-unknown-unknown`, so one engine can serve native
+//! targets and another the browser.
+//!
+//! [wasm-junction]: https://docs.rs/wasm-junction
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
