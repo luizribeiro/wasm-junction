@@ -1046,6 +1046,20 @@ fn a_hop_parked_across_a_reload_that_changes_its_function_is_refused() {
     );
 }
 
+#[test]
+fn a_hop_parked_across_a_reload_whose_target_no_longer_exports_it_is_refused() {
+    let (parked, state) = parked_hop();
+    block_on(parked.translator.reload(marker_component()).force()).unwrap();
+    state.release();
+
+    let error = parked.finish().unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Unavailable);
+    assert_eq!(
+        error.to_string(),
+        "component `translator` no longer exports function `example:translate/translator@0.1.7.translate`"
+    );
+}
+
 /// An engine whose translators answer with the `NOTE` WASI variable of the call that reached them.
 #[cfg(feature = "wasi")]
 struct NoteEngine(RoutingGenerationEngine);
