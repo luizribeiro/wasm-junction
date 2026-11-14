@@ -192,6 +192,33 @@
             '';
             stages = [ "pre-push" ];
           };
+          packaging = cargoHook {
+            name = "packaging-hook";
+            text = ''
+              crates="wasm-junction-core wasm-junction-macros wasm-junction-wasmtime wasm-junction-jco wasm-junction"
+              set --
+              for crate in $crates; do
+                set -- "$@" -p "$crate"
+              done
+              cargo package --locked --allow-dirty "$@"
+
+              # cargo package builds natively, so the browser code is built from the packages here.
+              target_dir=$(cargo metadata --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
+              version=$(cargo pkgid -p wasm-junction | sed 's/.*[#@]//')
+              overlay=$(mktemp -d)
+              trap 'rm -rf "$overlay"' EXIT
+              printf '[workspace]\nresolver = "3"\nmembers = ["wasm-junction-jco", "wasm-junction"]\n[patch.crates-io]\n' > "$overlay/Cargo.toml"
+              for crate in $crates; do
+                mkdir "$overlay/$crate"
+                tar -xzf "$target_dir/package/$crate-$version.crate" -C "$overlay/$crate" --strip-components=1
+                printf '%s = { path = "%s" }\n' "$crate" "$crate" >> "$overlay/Cargo.toml"
+              done
+              cp Cargo.lock "$overlay/"
+              cargo check --manifest-path "$overlay/Cargo.toml" --target-dir "$target_dir" \
+                --target wasm32-unknown-unknown -p wasm-junction-jco -p wasm-junction
+            '';
+            stages = [ "pre-push" ];
+          };
         };
         toolingHooks = {
           typescript = {
