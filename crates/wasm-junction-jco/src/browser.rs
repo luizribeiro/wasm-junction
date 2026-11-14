@@ -254,13 +254,6 @@ impl CompiledComponent for BrowserCompiled {
         self.signatures.export_signature(interface, function)
     }
 
-    #[cfg_attr(
-        target_arch = "wasm32",
-        allow(
-            clippy::too_many_lines,
-            reason = "JavaScript callback lifetimes must span invocation and cleanup in one async block"
-        )
-    )]
     fn call(
         &self,
         imports: Arc<dyn ImportDispatcher>,
@@ -306,47 +299,13 @@ impl CompiledComponent for BrowserCompiled {
                 call: call.clone(),
                 resources: resources.clone(),
             };
-            let drop_bridge = bridge.clone();
-            let read_bridge = bridge.clone();
-            let close_bridge = bridge.clone();
             let cleanup_bridge = bridge.clone();
-            let callback = Closure::wrap(Box::new(
-                move |interface: String, function: String, args: Array| {
-                    bridge.start_import(interface, function, args)
-                },
-            )
-                as Box<dyn Fn(String, String, Array) -> js_sys::Promise>);
-            let drop_callback = Closure::wrap(Box::new(
-                move |interface: String, resource: String, id: u32| {
-                    let bridge = drop_bridge.clone();
-                    future_to_promise(async move {
-                        bridge.drop_resource(&interface, &resource, id)?;
-                        Ok(JsValue::UNDEFINED)
-                    })
-                },
-            )
-                as Box<dyn Fn(String, String, u32) -> js_sys::Promise>);
-            let read_callback =
-                Closure::wrap(Box::new(move |id: u64| read_bridge.start_host_read(id))
-                    as Box<dyn Fn(u64) -> js_sys::Promise>);
-            let close_callback = Closure::wrap(Box::new(move |id: u64| {
-                let bridge = close_bridge.clone();
-                future_to_promise(async move {
-                    bridge.close_host_stream(id);
-                    Ok(JsValue::UNDEFINED)
-                })
-            })
-                as Box<dyn Fn(u64) -> js_sys::Promise>);
+            let callbacks = GuestCallbacks::new(bridge);
             self.engine
                 .instantiations
                 .set(self.engine.instantiations.get().saturating_add(1));
-            let functions: [JsValue; 4] = [
-                callback.as_ref().clone(),
-                drop_callback.as_ref().clone(),
-                read_callback.as_ref().clone(),
-                close_callback.as_ref().clone(),
-            ];
-            let held_until_settled = (slot, callback, drop_callback, read_callback, close_callback);
+            let functions = callbacks.functions();
+            let held_until_settled = (slot, callbacks);
             let settled = Closure::once_into_js(move || drop(held_until_settled));
             let dropped = StopIfDropped(Some(cleanup_bridge.clone()));
             let invoked = invoke(
@@ -377,6 +336,57 @@ impl CompiledComponent for BrowserCompiled {
                 (Err(error), Err(cleanup)) => Err(error.with_cleanup_error(cleanup)),
             }
         })
+    }
+}
+
+/// The functions a call's guest reaches the host through, kept alive until its side of the call
+/// settles.
+struct GuestCallbacks {
+    dispatch: Closure<dyn Fn(String, String, Array) -> js_sys::Promise>,
+    drop_resource: Closure<dyn Fn(String, String, u32) -> js_sys::Promise>,
+    read_stream: Closure<dyn Fn(u64) -> js_sys::Promise>,
+    close_stream: Closure<dyn Fn(u64) -> js_sys::Promise>,
+}
+
+impl GuestCallbacks {
+    fn new(bridge: Bridge) -> Self {
+        let drop_bridge = bridge.clone();
+        let read_bridge = bridge.clone();
+        let close_bridge = bridge.clone();
+        Self {
+            dispatch: Closure::wrap(Box::new(
+                move |interface: String, function: String, args: Array| {
+                    bridge.start_import(interface, function, args)
+                },
+            )),
+            drop_resource: Closure::wrap(Box::new(
+                move |interface: String, resource: String, id: u32| {
+                    let bridge = drop_bridge.clone();
+                    future_to_promise(async move {
+                        bridge.drop_resource(&interface, &resource, id)?;
+                        Ok(JsValue::UNDEFINED)
+                    })
+                },
+            )),
+            read_stream: Closure::wrap(Box::new(move |id: u64| read_bridge.start_host_read(id))),
+            close_stream: Closure::wrap(Box::new(move |id: u64| {
+                let bridge = close_bridge.clone();
+                future_to_promise(async move {
+                    bridge.close_host_stream(id);
+                    Ok(JsValue::UNDEFINED)
+                })
+            })),
+        }
+    }
+
+    /// The functions in the order `invoke` takes them.
+    fn functions(&self) -> [JsValue; 4] {
+        [
+            self.dispatch.as_ref().clone(),
+            self.drop_resource.as_ref().clone(),
+            self.read_stream.as_ref().clone(),
+            self.close_stream.as_ref().clone(),
+        ]
     }
 }
 
