@@ -13,6 +13,10 @@ keywords = ["wasm", "webassembly", "component-model", "jco", "browser"]
 categories = ["wasm", "web-programming"]
 include = ["src/**", "js/adapter.js", "README.md", "Cargo.toml", "LICENSE*"]
 
+# The engine exists only in the browser.
+[package.metadata.docs.rs]
+targets = ["wasm32-unknown-unknown"]
+
 [lints]
 workspace = true
 
