@@ -1,12 +1,17 @@
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use wasm_junction::__engine::Engine;
-use wasm_junction::{CallError, Caller, Loaded, Val, Vals};
+use wasm_junction::{
+    App, AppBuilder, Call, CallError, CallErrorKind, Caller, Loaded, Middleware, Next, Response,
+    Val, Vals,
+};
 
+use crate::cancel::drive_until;
 use crate::instantiations::CountedEngine;
-use crate::parked::{HELD, HeldCalls, PendingCall, expect_journal, park_all, routed_app};
+use crate::parked::{HELD, HeldCalls, PendingCall, expect_journal, holding, park_all, routed_app};
 use crate::runner::{expect_unavailable, expect_values, reload_component};
 use crate::{
     FixtureError, ReloadHost, RoutedHost, TRANSLATOR, WRITER, reload_breaking_component,
@@ -60,9 +65,16 @@ struct Parking<E> {
 
 impl<E: Engine + 'static> Parking<E> {
     async fn new(engine: E, held: &[&HeldCalls]) -> Result<Self, FixtureError> {
+        Self::with_middleware(engine, |engine| holding(engine, held)).await
+    }
+
+    async fn with_middleware(
+        engine: E,
+        builder: impl FnOnce(CountedEngine<E>) -> AppBuilder,
+    ) -> Result<Self, FixtureError> {
         let engine = CountedEngine::new(engine);
         let host = RoutedHost::default();
-        let (writer, translator) = routed_app(engine.clone(), held, &host).await?;
+        let (writer, translator) = routed_app(builder(engine.clone()), &host).await?;
         if engine.compilations() != 2 {
             return Err(FixtureError::new(format!(
                 "{} versions compiled for the translator and writer",
@@ -374,4 +386,95 @@ async fn reload_while_parked<E: Engine + 'static>(
     parking.expect_instantiations(LOADED_TRANSLATOR, 0)?;
     parking.expect_freed(LOADED_TRANSLATOR)?;
     Ok((parking, held, results))
+}
+
+type KeptHop = Arc<Mutex<Option<(Call, Next)>>>;
+
+/// Keeps writers' hops to run later, as batching middleware would, and never answers them.
+#[derive(Clone, Default)]
+struct BatchedHops(KeptHop);
+
+impl BatchedHops {
+    fn take(&self) -> Option<(Call, Next)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl Middleware for BatchedHops {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        if call.interface() == TRANSLATOR && matches!(call.caller(), Caller::Component(_)) {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((call, next));
+            std::future::pending().await
+        } else {
+            next.run(call).await
+        }
+    }
+}
+
+/// Keeps a writer's hop to its translator in batching middleware, drops the writer's call, then
+/// runs the kept hop.
+///
+/// The hop must be refused as cancelled without instantiating the translator.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the hop is not kept, or running it does anything but
+/// refuse as cancelled.
+pub async fn run_stored_next_after_outer_drop(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    run_kept_hop(engine, false).await
+}
+
+/// Runs [`run_stored_next_after_outer_drop`] with the translator force-unloaded before the kept
+/// hop runs, which must still be refused as cancelled.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] under the same conditions.
+pub async fn run_stored_next_after_outer_drop_and_unload(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    run_kept_hop(engine, true).await
+}
+
+async fn run_kept_hop(engine: impl Engine + 'static, unload: bool) -> Result<(), FixtureError> {
+    let batched = BatchedHops::default();
+    let middleware = batched.clone();
+    let parking = Parking::with_middleware(engine, |engine| {
+        App::builder().engine(engine).middleware(middleware)
+    })
+    .await?;
+    {
+        let call = Route::Writer.call(&parking, DRAFT);
+        let mut call = std::pin::pin!(call);
+        drive_until(call.as_mut(), "the kept hop", || {
+            batched
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        })
+        .await?;
+    }
+    if unload {
+        parking
+            .translator
+            .unload()
+            .force()
+            .await
+            .map_err(FixtureError::source)?;
+    }
+    let (call, next) = batched
+        .take()
+        .ok_or_else(|| FixtureError::new("the hop was not kept"))?;
+    match next.run(call).await {
+        Err(error) if error.kind() == CallErrorKind::Cancelled => {}
+        other => {
+            return Err(FixtureError::new(format!(
+                "the kept hop of a dropped call was not cancelled: {other:?}"
+            )));
+        }
+    }
+    parking.expect_instantiations(LOADED_TRANSLATOR, 0)
 }

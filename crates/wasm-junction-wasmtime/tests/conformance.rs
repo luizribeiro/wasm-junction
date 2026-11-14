@@ -48,7 +48,8 @@ use wasm_junction_conformance::{
     run_reload_while_parked_before_instantiation, run_rerouted_result_type, run_resource_refusal,
     run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
     run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
-    run_session_refused_after_opening, run_session_signing, run_typed_handles, sample_note,
+    run_session_refused_after_opening, run_session_signing, run_stored_next_after_outer_drop,
+    run_stored_next_after_outer_drop_and_unload, run_typed_handles, sample_note,
     translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -423,6 +424,22 @@ fn reload_while_call_parked_before_instantiation() {
 #[test]
 fn forced_reload_while_call_parked_before_instantiation() {
     block_on(run_forced_reload_while_parked_before_instantiation(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn stored_next_run_after_outer_drop() {
+    block_on(run_stored_next_after_outer_drop(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn stored_next_run_after_outer_drop_and_unload() {
+    block_on(run_stored_next_after_outer_drop_and_unload(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

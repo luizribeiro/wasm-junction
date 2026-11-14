@@ -53,8 +53,9 @@ use wasm_junction_conformance::{
     run_rerouted_result_type, run_resource_refusal, run_resources, run_rewritten_result,
     run_routed, run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
     run_session_refusals_drop_at_issuer, run_session_refused_after_opening, run_session_signing,
-    run_streams, run_typed_handles, sample_note, sample_summary, stream_component,
-    translator_component, trap_component, value_stream_component, writer_component,
+    run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload, run_streams,
+    run_typed_handles, sample_note, sample_summary, stream_component, translator_component,
+    trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -1025,6 +1026,20 @@ async fn reload_while_call_parked_before_instantiation() {
 #[wasm_bindgen_test]
 async fn forced_reload_while_call_parked_before_instantiation() {
     run_forced_reload_while_parked_before_instantiation(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn stored_next_run_after_outer_drop() {
+    run_stored_next_after_outer_drop(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn stored_next_run_after_outer_drop_and_unload() {
+    run_stored_next_after_outer_drop_and_unload(JcoEngine::new())
         .await
         .unwrap();
 }

@@ -5,7 +5,8 @@ use std::task::{Poll, Waker};
 
 use wasm_junction::__engine::Engine;
 use wasm_junction::{
-    App, Call, CallError, Component, Event, Loaded, Middleware, Next, Response, Val, Vals,
+    App, AppBuilder, Call, CallError, Component, Event, Loaded, Middleware, Next, Response, Val,
+    Vals,
 };
 
 use crate::cancel::drive_until;
@@ -132,20 +133,20 @@ impl Middleware for HeldCalls {
     }
 }
 
-/// Loads a writer linked to a translator that decorates through `host`, with each of `held` as
-/// middleware.
-pub(crate) async fn routed_app(
-    engine: impl Engine + 'static,
-    held: &[&HeldCalls],
-    host: &RoutedHost,
-) -> Result<(Loaded, Loaded), FixtureError> {
-    let app = held
-        .iter()
+/// Starts an app on `engine` with each of `held` as middleware.
+pub(crate) fn holding(engine: impl Engine + 'static, held: &[&HeldCalls]) -> AppBuilder {
+    held.iter()
         .fold(App::builder().engine(engine), |builder, held| {
             builder.middleware((*held).clone())
         })
-        .build()
-        .map_err(FixtureError::source)?;
+}
+
+/// Loads a writer linked to a translator that decorates through `host`.
+pub(crate) async fn routed_app(
+    builder: AppBuilder,
+    host: &RoutedHost,
+) -> Result<(Loaded, Loaded), FixtureError> {
+    let app = builder.build().map_err(FixtureError::source)?;
     let translator = app
         .load(
             "translator",
@@ -189,7 +190,7 @@ pub(crate) fn expect_journal(held: &HeldCalls, expected: &[&str]) -> Result<(), 
 pub async fn run_dropped_nested_call(engine: impl Engine + 'static) -> Result<(), FixtureError> {
     let held = HeldCalls::decorations();
     let host = RoutedHost::default();
-    let (writer, _translator) = routed_app(engine, &[&held], &host).await?;
+    let (writer, _translator) = routed_app(holding(engine, &[&held]), &host).await?;
     {
         let call = writer.call(WRITER, "write", vec![Val::from(HELD)]);
         let mut call = std::pin::pin!(call);
@@ -247,7 +248,7 @@ async fn run_many_parked_calls(
     const COMPLETED: usize = 4;
     let held = HeldCalls::decorations();
     let host = RoutedHost::default();
-    let (_writer, translator) = routed_app(engine, &[&held], &host).await?;
+    let (_writer, translator) = routed_app(holding(engine, &[&held]), &host).await?;
     let mut parked = (0..PARKED)
         .map(|_| -> PendingCall<'_> {
             Box::pin(translator.call(TRANSLATOR, function, vec![Val::from(HELD)]))

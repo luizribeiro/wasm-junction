@@ -83,6 +83,7 @@ pub use unloaded::{
     run_forced_reload_while_parked_before_instantiation, run_many_parked_async_calls_then_unload,
     run_many_parked_sync_calls_then_unload, run_parked_hop_to_unloaded_component,
     run_parked_host_call_to_unloaded_component, run_reload_while_parked_before_instantiation,
+    run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload,
 };
 pub use value_stream_host::ValueStreamHost;
 
