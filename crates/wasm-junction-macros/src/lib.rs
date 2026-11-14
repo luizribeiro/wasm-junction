@@ -170,10 +170,7 @@ mod tests {
     #[test]
     fn interfaces_accepts_names_without_versions_and_narrows_output() {
         let config = Config {
-            path: LitStr::new(
-                "../wasm-junction/tests/fixtures/modules/wit",
-                Span::call_site(),
-            ),
+            path: LitStr::new("tests/fixtures/modules/wit", Span::call_site()),
             interfaces: Some(vec![LitStr::new("test:names/search", Span::call_site())]),
             with: Vec::new(),
         };
@@ -225,10 +222,7 @@ mod tests {
     #[test]
     fn unknown_interface_lists_the_available_interfaces() {
         let config = Config {
-            path: LitStr::new(
-                "../wasm-junction/tests/fixtures/modules/wit",
-                Span::call_site(),
-            ),
+            path: LitStr::new("tests/fixtures/modules/wit", Span::call_site()),
             interfaces: Some(vec![LitStr::new("test:names/missing", Span::call_site())]),
             with: Vec::new(),
         };
@@ -241,10 +235,7 @@ mod tests {
     #[test]
     fn interfaces_includes_referenced_types_only() {
         let config = Config {
-            path: LitStr::new(
-                "../wasm-junction/tests/fixtures/dependencies/wit",
-                Span::call_site(),
-            ),
+            path: LitStr::new("tests/fixtures/dependencies/wit", Span::call_site()),
             interfaces: Some(vec![LitStr::new("test:notes/notes", Span::call_site())]),
             with: Vec::new(),
         };
@@ -258,7 +249,7 @@ mod tests {
     fn with_reuses_a_package_path() {
         let config = syn::parse_str::<Config>(
             r#"{
-                path: "../wasm-junction/tests/fixtures/dependencies/wit",
+                path: "tests/fixtures/dependencies/wit",
                 with: { "test:common": crate::shared }
             }"#,
         )
@@ -275,7 +266,7 @@ mod tests {
     fn with_rejects_interface_keys() {
         let config = syn::parse_str::<Config>(
             r#"{
-                path: "../wasm-junction/tests/fixtures/dependencies/wit",
+                path: "tests/fixtures/dependencies/wit",
                 with: { "test:common/types": crate::shared }
             }"#,
         )
@@ -320,7 +311,7 @@ mod tests {
     fn unknown_with_package_lists_available_packages() {
         let config = syn::parse_str::<Config>(
             r#"{
-                path: "../wasm-junction/tests/fixtures/dependencies/wit",
+                path: "tests/fixtures/dependencies/wit",
                 with: { "test:missing": crate::shared }
             }"#,
         )

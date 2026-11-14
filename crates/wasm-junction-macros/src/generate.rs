@@ -335,8 +335,7 @@ mod tests {
 
     #[test]
     fn unchanged_use_omits_redundant_alias() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../wasm-junction/tests/fixtures/dependencies/wit");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dependencies/wit");
         let mut resolve = Resolve::default();
         let (package, _) = resolve.push_path(path).unwrap();
         let tokens = super::generate(&resolve, package, None, &[], Span::call_site())

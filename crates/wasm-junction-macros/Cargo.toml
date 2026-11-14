@@ -11,7 +11,7 @@ readme = "README.md"
 documentation = "https://docs.rs/wasm-junction-macros"
 keywords = ["wasm", "webassembly", "component-model", "wit", "bindgen"]
 categories = ["wasm", "development-tools::ffi"]
-include = ["src/**", "README.md", "Cargo.toml", "LICENSE*"]
+include = ["src/**", "tests/fixtures/**", "README.md", "Cargo.toml", "LICENSE*"]
 
 [lib]
 proc-macro = true
