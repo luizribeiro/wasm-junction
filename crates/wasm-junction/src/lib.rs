@@ -80,6 +80,54 @@
 //! with its guest and a tracing middleware, ready to run.
 //!
 //! [greeter example]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/greeter
+//!
+//! # Linking
+//!
+//! Nothing is linked by default. A component reaches only what you link at its load site, and
+//! the load fails with [`LifecycleError::MissingImports`] while one of its imports has no link.
+//!
+//! - [`Load::link`] links a host provider, such as the `users::provider(..)` that [`bindgen!`]
+//!   generates for each imported interface.
+//! - [`Load::link_component`] links imports to the exports of a component loaded earlier.
+//! - [`wasi::provider()`] is a WASI link like any other; it needs the `wasi` feature, which is on
+//!   by default. The component sees no environment variables, arguments, directories or sockets
+//!   until you add them to it.
+//!
+//! ```no_run
+//! # #[cfg(feature = "wasi")]
+//! use wasm_junction::{App, Component, wasi};
+//!
+//! # #[cfg(feature = "wasi")]
+//! # async fn assemble(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+//! let translator = app
+//!     .load("translator", Component::from_file("translator.wasm")?)
+//!     .await?;
+//! let writer = app
+//!     .load("writer", Component::from_file("writer.wasm")?)
+//!     .link_component(&translator)
+//!     .link(wasi::provider().env("LANGUAGE", "pt"))
+//!     .await?;
+//! # let _ = writer;
+//! # Ok(())
+//! # }
+//! # fn main() {}
+//! ```
+//!
+//! With the `wasi-http` feature, [`wasi::http::provider()`] grants outgoing HTTP the same way.
+//!
+#![cfg_attr(feature = "wasi", doc = "[`wasi::provider()`]: crate::wasi::provider")]
+#![cfg_attr(
+    not(feature = "wasi"),
+    doc = "[`wasi::provider()`]: https://docs.rs/wasm-junction/latest/wasm_junction/wasi/fn.provider.html"
+)]
+#![cfg_attr(
+    feature = "wasi-http",
+    doc = "[`wasi::http::provider()`]: crate::wasi::http::provider"
+)]
+#![cfg_attr(
+    not(feature = "wasi-http"),
+    doc = "[`wasi::http::provider()`]: https://docs.rs/wasm-junction/latest/wasm_junction/wasi/http/fn.provider.html"
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
