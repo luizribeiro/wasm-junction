@@ -36,8 +36,17 @@ impl Delivery {
     }
 
     /// Takes the owned handles the provider returned, for a call that will not pass them on.
+    ///
+    /// A provider may return the same handle to several attempts at one call, but it is dropped
+    /// once.
     pub(super) fn take_returned(&self) -> Vec<Resource> {
-        std::mem::take(&mut lock_or_recover(&self.0).returned)
+        let mut unique = Vec::new();
+        for returned in std::mem::take(&mut lock_or_recover(&self.0).returned) {
+            if !unique.iter().any(|kept| same_handle(kept, &returned)) {
+                unique.push(returned);
+            }
+        }
+        unique
     }
 }
 

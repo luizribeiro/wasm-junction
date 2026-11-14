@@ -4704,6 +4704,7 @@ mod tests {
         opened: Arc<std::sync::atomic::AtomicU32>,
         dropped: Arc<Mutex<Vec<u32>>>,
         panics_on_first_drop: bool,
+        reuses_one_session: bool,
     }
 
     impl SessionStore {
@@ -4719,7 +4720,11 @@ mod tests {
             call: Call,
         ) -> BoxFuture<'a, Result<Response, CallError>> {
             let response = if call.function() == "open" {
-                let id = self.opened.fetch_add(1, Ordering::Relaxed);
+                let id = if self.reuses_one_session {
+                    0
+                } else {
+                    self.opened.fetch_add(1, Ordering::Relaxed)
+                };
                 call.respond_with(Some(Val::Resource(Resource::__owned(
                     SESSIONS, "session", id,
                 ))))
@@ -4919,6 +4924,68 @@ mod tests {
         let values = run_to_end(call_sessions(&imports, "open", Vec::new())).unwrap();
 
         assert!(matches!(&values[..], [Val::Resource(session)] if session.id() == 1));
+        assert_eq!(store.dropped(), [0]);
+    }
+
+    /// Calls the rest of the chain twice and answers with the first result.
+    struct CallTwiceKeepFirst;
+
+    impl Middleware for CallTwiceKeepFirst {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            let first = next.clone().run(call.clone()).await?;
+            next.run(call).await?;
+            Ok(first)
+        }
+    }
+
+    /// Calls the rest of the chain twice, then refuses the result.
+    struct CallTwiceThenRefuse;
+
+    impl Middleware for CallTwiceThenRefuse {
+        async fn call(&self, call: Call, next: crate::Next) -> Result<Response, CallError> {
+            next.clone().run(call.clone()).await?;
+            next.run(call).await?;
+            Err(CallError::refused("result withheld by policy"))
+        }
+    }
+
+    fn store_reusing_one_session() -> SessionStore {
+        SessionStore {
+            reuses_one_session: true,
+            ..SessionStore::default()
+        }
+    }
+
+    #[test]
+    fn a_kept_first_response_drops_only_the_second_session() {
+        let store = SessionStore::default();
+        let (imports, _) = session_guest(CallTwiceKeepFirst, &store);
+
+        let values = run_to_end(call_sessions(&imports, "open", Vec::new())).unwrap();
+
+        assert!(matches!(&values[..], [Val::Resource(session)] if session.id() == 0));
+        assert_eq!(store.dropped(), [1]);
+    }
+
+    #[test]
+    fn a_session_returned_twice_and_kept_is_not_dropped() {
+        let store = store_reusing_one_session();
+        let (imports, _) = session_guest(CallTwiceKeepFirst, &store);
+
+        let values = run_to_end(call_sessions(&imports, "open", Vec::new())).unwrap();
+
+        assert!(matches!(&values[..], [Val::Resource(session)] if session.id() == 0));
+        assert!(store.dropped().is_empty());
+    }
+
+    #[test]
+    fn a_session_returned_twice_and_refused_is_dropped_once() {
+        let store = store_reusing_one_session();
+        let (imports, _) = session_guest(CallTwiceThenRefuse, &store);
+
+        let error = run_to_end(call_sessions(&imports, "open", Vec::new())).unwrap_err();
+
+        assert_eq!(error.kind(), crate::CallErrorKind::Refused);
         assert_eq!(store.dropped(), [0]);
     }
 
