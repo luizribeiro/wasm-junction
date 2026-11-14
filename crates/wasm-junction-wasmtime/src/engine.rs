@@ -208,8 +208,13 @@ impl WasmtimeEngine {
     ///
     /// # Errors
     ///
-    /// Returns an error when Wasmtime cannot initialize its compiler or runtime.
-    pub fn new() -> Result<Self, wasmtime::Error> {
+    /// Returns [`EngineError`] when Wasmtime cannot initialize its compiler or runtime; its
+    /// message includes Wasmtime's chain of causes.
+    pub fn new() -> Result<Self, EngineError> {
+        Self::configured().map_err(|error| EngineError::new(format!("{error:#}")))
+    }
+
+    fn configured() -> wasmtime::Result<Self> {
         let mut config = Config::new();
         config
             .wasm_component_model_async(true)

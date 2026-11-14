@@ -2584,7 +2584,7 @@ impl Error for BuildError {
 fn default_engine() -> Result<Arc<dyn Engine>, BuildError> {
     wasm_junction_wasmtime::WasmtimeEngine::new()
         .map(|engine| Arc::new(engine) as Arc<dyn Engine>)
-        .map_err(|error| BuildError::DefaultEngine(EngineError::new(error.to_string())))
+        .map_err(BuildError::DefaultEngine)
 }
 
 #[cfg(all(feature = "jco", target_family = "wasm", target_os = "unknown"))]
