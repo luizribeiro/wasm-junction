@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
-import type { Browser } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 
 const [browserName, ...cargoArgs] = process.argv.slice(2);
 const configuredPlaywrightRoot = process.env.PLAYWRIGHT_NODE_PATH;
@@ -180,6 +180,52 @@ async function printBrowserDiagnostics(): Promise<void> {
   console.error(diagnostics || "(no browser output captured)");
 }
 
+// Records when each complete line of the test output appears, in the page's own clock, so the
+// runner's polling interval doesn't skew them. A string, like the wait below, because the
+// runner's types don't declare the DOM.
+const recordOutputLines = `
+  const lines = [];
+  window.__testOutputLines = lines;
+  document.addEventListener("DOMContentLoaded", () => {
+    const output = document.getElementById("output");
+    let seen = 0;
+    new MutationObserver(() => {
+      const text = output.textContent.split("\\n");
+      const at = performance.now();
+      for (seen = Math.min(seen, text.length - 1); seen < text.length - 1; seen++) {
+        lines.push([at, text[seen]]);
+      }
+    }).observe(output, { characterData: true, childList: true, subtree: true });
+  });
+`;
+
+/**
+ * Prints each test output line as it appears, with the seconds since the line before, so a slow
+ * or stalled test shows where the time went. Returns a function that prints the remaining lines.
+ */
+function streamOutput(page: Page): () => Promise<void> {
+  let previous: number | undefined;
+  const print = async (): Promise<void> => {
+    const lines = (await page
+      .evaluate("window.__testOutputLines?.splice(0) ?? []")
+      .catch(() => [])) as Array<[number, string]>;
+    for (const [at, line] of lines) {
+      const seconds = ((at - (previous ?? at)) / 1000).toFixed(2).padStart(7);
+      previous = at;
+      if (line !== "") process.stdout.write(`[${seconds} s] ${line}\n`);
+    }
+  };
+  let polling = Promise.resolve();
+  const timer = setInterval(() => {
+    polling = polling.then(print);
+  }, 500);
+  return async () => {
+    clearInterval(timer);
+    polling = polling.then(print);
+    await polling;
+  };
+}
+
 for (const [signal, status] of [
   ["SIGINT", 130],
   ["SIGTERM", 143],
@@ -203,17 +249,24 @@ try {
   const page = await launchedBrowser.newPage();
   page.on("console", message => console.log(message.text()));
   page.on("pageerror", error => console.error(`page error: ${error.message}`));
+  await page.addInitScript(recordOutputLines);
   await page.goto(url);
-  // Keep this a string because the runner's Node and WebWorker types don't declare document.
-  await page.waitForFunction(
-    'document.querySelector("#output")?.textContent.includes("test result: ")',
-    undefined,
-    { timeout: 180_000 },
-  );
+  const flushOutput = streamOutput(page);
+  try {
+    // Keep this a string because the runner's Node and WebWorker types don't declare document.
+    await page.waitForFunction(
+      'document.querySelector("#output")?.textContent.includes("test result: ")',
+      undefined,
+      { timeout: 180_000 },
+    );
+  } finally {
+    await flushOutput();
+  }
   const result = await page.locator("#output").textContent();
   if (result === null) throw new Error(`${selectedBrowserName} returned no test output`);
   resultArrived = true;
-  process.stdout.write(`${result}\n`);
+  const unterminated = result.slice(result.lastIndexOf("\n") + 1);
+  if (unterminated !== "") process.stdout.write(`${unterminated}\n`);
   const summary = result.match(/test result: ok\.\s+(\d+) passed;/);
   if (!summary) throw new Error(`${selectedBrowserName} tests did not report a passing result`);
   if (Number(summary[1]) === 0) throw new Error(`${selectedBrowserName} ran zero tests`);
