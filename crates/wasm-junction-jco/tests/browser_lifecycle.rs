@@ -284,7 +284,10 @@ async fn retired_generation_drops_after_its_last_call() {
     let first_host = ReloadHost::default();
     let second_host = ReloadHost::default();
     let third_host = ReloadHost::default();
-    let app = App::builder().engine(engine.clone()).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(engine.clone())
+        .build()
+        .unwrap();
     let loaded = app
         .load(
             "greeter",

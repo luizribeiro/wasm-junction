@@ -315,7 +315,10 @@ async fn dropped_stream_reader_frees_the_replaced_version() {
 #[wasm_bindgen_test]
 async fn old_generation_stays_alive_until_its_returned_stream_ends() {
     let engine = TrackingEngine::new();
-    let app = App::builder().engine(engine.clone()).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(engine.clone())
+        .build()
+        .unwrap();
     let streams = app
         .load(
             "streams",
