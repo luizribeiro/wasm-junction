@@ -157,6 +157,41 @@
             '';
             stages = [ "pre-push" ];
           };
+          feature-combinations = cargoHook {
+            name = "feature-combinations-hook";
+            text = ''
+              check() {
+                cargo clippy --locked --all-targets "$@" -- -D warnings
+                RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "$@"
+              }
+              check_browser() {
+                cargo clippy --locked --target wasm32-unknown-unknown "$@" -- -D warnings
+                RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --target wasm32-unknown-unknown "$@"
+              }
+              check -p wasm-junction-core
+              check_browser -p wasm-junction-core
+              check -p wasm-junction-macros
+              check -p wasm-junction-wasmtime
+              check -p wasm-junction-wasmtime --all-features
+              check -p wasm-junction-wasmtime --no-default-features
+              for features in parallel-compilation wasi wasi-p3 wasi-http wasi-http,wasi-p3; do
+                check -p wasm-junction-wasmtime --no-default-features --features "$features"
+              done
+              check -p wasm-junction-jco
+              check_browser -p wasm-junction-jco
+              check -p wasm-junction
+              check -p wasm-junction --all-features
+              check -p wasm-junction --no-default-features
+              for features in wasmtime wasmtime,wasi wasmtime,wasi-p3 wasmtime,wasi-http wasmtime,jco,wasi; do
+                check -p wasm-junction --no-default-features --features "$features"
+              done
+              check_browser -p wasm-junction
+              check_browser -p wasm-junction --all-features
+              check_browser -p wasm-junction --no-default-features
+              check_browser -p wasm-junction --no-default-features --features jco
+            '';
+            stages = [ "pre-push" ];
+          };
         };
         toolingHooks = {
           typescript = {
