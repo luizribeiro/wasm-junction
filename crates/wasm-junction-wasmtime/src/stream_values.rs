@@ -152,7 +152,7 @@ impl wasm_junction_core::ImportDispatcher for TestImports {
 
 #[cfg(test)]
 pub(crate) fn test_store() -> wasmtime::Store<StoreData> {
-    let data = StoreData::for_value_test(std::sync::Arc::new(TestImports)).unwrap();
+    let data = StoreData::for_value_test(std::sync::Arc::new(TestImports));
     wasmtime::Store::new(&wasmtime::Engine::default(), data)
 }
 

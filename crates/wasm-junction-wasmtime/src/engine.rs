@@ -53,12 +53,10 @@ pub(crate) struct StoreData {
 
 #[cfg(test)]
 impl StoreData {
-    pub(crate) fn for_value_test(
-        imports: Arc<dyn ImportDispatcher>,
-    ) -> Result<Self, wasmtime::Error> {
+    pub(crate) fn for_value_test(imports: Arc<dyn ImportDispatcher>) -> Self {
         #[cfg(feature = "wasi")]
-        let wasi = wasi_context(&WasiSettings::new())?;
-        Ok(Self {
+        let wasi = wasi_context(&WasiSettings::new()).unwrap();
+        Self {
             imports,
             context: InvocationContext::default(),
             component: Arc::from("test"),
@@ -68,7 +66,7 @@ impl StoreData {
             held_resources: HeldResources::default(),
             active_streams: Arc::new(Mutex::new(HashMap::new())),
             active_futures: ActiveFutures::default(),
-        })
+        }
     }
 }
 
