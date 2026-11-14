@@ -11,7 +11,17 @@ readme = "README.md"
 documentation = "https://docs.rs/wasm-junction"
 keywords = ["wasm", "webassembly", "component-model", "wasmtime", "jco"]
 categories = ["wasm", "web-programming"]
-include = ["src/**", "build.rs", "README.md", "Cargo.toml", "LICENSE*"]
+include = [
+  "src/**",
+  "build.rs",
+  "tests/fixtures/app-journal/**",
+  "tests/fixtures/greeter/**",
+  "tests/fixtures/host/**",
+  "tests/fixtures/unsupported/**",
+  "README.md",
+  "Cargo.toml",
+  "LICENSE*",
+]
 
 [package.metadata.docs.rs]
 all-features = true
