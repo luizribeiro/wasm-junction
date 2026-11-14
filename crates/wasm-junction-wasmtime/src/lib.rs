@@ -1,4 +1,10 @@
-//! A native wasm-junction engine powered by Wasmtime.
+//! The [Wasmtime](https://wasmtime.dev) engine of [wasm-junction], for native targets.
+//!
+//! Most applications depend on [wasm-junction] instead, which uses this engine on native targets
+//! without any setup. Depend on this crate directly to name [`WasmtimeEngine`] or to choose its
+//! features.
+//!
+//! [wasm-junction]: https://docs.rs/wasm-junction
 //!
 //! With the default `wasi` feature, a component can receive WASI Preview 2 interfaces through its
 //! explicit `wasi::provider()` link. The opt-in `wasi-p3` feature adds the supported Preview 3
