@@ -1965,6 +1965,7 @@ dependencies = [
  "wasm-junction-core",
  "wasm-junction-jco",
  "wasm-junction-macros",
+ "wasm-junction-test-guests",
  "wasm-junction-wasmtime",
  "wasmparser 0.259.0",
  "wit-component 0.259.0",

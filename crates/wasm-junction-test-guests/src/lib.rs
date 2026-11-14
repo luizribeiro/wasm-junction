@@ -3,6 +3,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::task::{Context, Poll, Waker};
+
+/// A component that greets the users its `example:greeter/users` import returns, in the
+/// documentation's quick start.
+pub const GREETER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/greeter.wasm"));
+
 /// A WASI Preview 2 component used to exercise host capabilities.
 pub const WASI_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi-test.wasm"));
 
@@ -31,3 +37,17 @@ pub const WASI_HTTP_TEST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wasi
 /// An agent component that routes two calls through a host-controlled gate.
 pub const WASI_ROUTE_TEST: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/wasi-route-test.wasm"));
+
+/// Runs `future` to completion on the current thread.
+///
+/// Documentation examples use it to call components that need no async runtime, such as
+/// [`GREETER`] on Wasmtime.
+pub fn block_on<F: IntoFuture>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future.into_future());
+    let mut context = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+    }
+}

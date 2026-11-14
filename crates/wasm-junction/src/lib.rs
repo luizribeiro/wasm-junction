@@ -1,7 +1,85 @@
-//! Engine-neutral building blocks for applications composed from WebAssembly components.
+//! Build Rust applications out of WebAssembly components, with middleware on every call.
 //!
-//! The API is intentionally small while the framework is under active development.
-
+//! You load components into an [`App`], link each of their imports to a host provider or to
+//! another component, and call their exports. Every call between them, in either direction,
+//! passes through your [`Middleware`], natively with Wasmtime and in the browser with jco.
+//!
+//! Use it when your application hosts plugins or is assembled from components, and you want to
+//! see, change or refuse what they do. To run one component with no host policy, Wasmtime alone
+//! is simpler.
+//!
+//! # Quick start
+//!
+//! A component imports `users` and exports `greeter`, both described in a WIT package:
+//!
+//! ```wit
+//! package example:greeter@0.1.0;
+//!
+//! interface users {
+//!   record user { name: string, language: string }
+//!   lookup: func(id: u32) -> option<user>;
+//! }
+//!
+//! interface greeter {
+//!   greet: async func(id: u32) -> result<string, string>;
+//! }
+//!
+//! world plugin {
+//!   import users;
+//!   export greeter;
+//! }
+//! ```
+//!
+//! [`bindgen!`] generates a typed provider for `users` and a typed handle for `greeter`. The host
+//! implements the provider, links it to the component's import, and calls the export:
+//!
+//! ```standalone_crate
+//! use wasm_junction::{App, CallContext, CallError, Component};
+//!
+//! wasm_junction::bindgen!({ path: "tests/fixtures/greeter/wit" });
+//!
+//! struct Users;
+//!
+//! impl users::Host for Users {
+//!     fn lookup(&self, _cx: &CallContext, id: u32) -> Result<Option<users::User>, CallError> {
+//!         Ok((id == 1).then(|| users::User {
+//!             name: "Ada".to_owned(),
+//!             language: "en".to_owned(),
+//!         }))
+//!     }
+//! }
+//!
+//! async fn greet() -> Result<String, Box<dyn std::error::Error>> {
+//!     let app = App::builder().build()?;
+//!     let plugin = app
+//!         .load("greeter", Component::from_file("greeter.wasm")?)
+//!         .link(users::provider(Users))
+//!         .await?;
+//!     let greeting = plugin.get::<greeter::Greeter>()?.greet(1).await??;
+//!     Ok(greeting)
+//! }
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! #     #[cfg(feature = "wasmtime")]
+//! #     {
+//! #         let directory = std::env::temp_dir()
+//! #             .join(format!("wasm-junction-quick-start-{}", std::process::id()));
+//! #         std::fs::create_dir_all(&directory)?;
+//! #         std::fs::write(directory.join("greeter.wasm"), wasm_junction_test_guests::GREETER)?;
+//! #         std::env::set_current_dir(&directory)?;
+//! #         let greeting = wasm_junction_test_guests::block_on(greet());
+//! #         std::fs::remove_dir_all(&directory)?;
+//! #         assert_eq!(greeting?, "Hello, Ada!");
+//! #     }
+//! #     Ok(())
+//! # }
+//! ```
+//!
+//! The `path` given to [`bindgen!`] is relative to your crate's `Cargo.toml`: here it names a
+//! copy of the package kept in this repository. In your crate, save the package as
+//! `wit/package.wit` and pass `path: "wit"`. The [greeter example] builds the same application
+//! with its guest and a tracing middleware, ready to run.
+//!
+//! [greeter example]: https://github.com/luizribeiro/wasm-junction/tree/main/examples/greeter
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

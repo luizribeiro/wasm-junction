@@ -38,3 +38,6 @@ wasm-junction-jco = { path = "../wasm-junction-jco", version = "=0.0.0", optiona
 [dev-dependencies]
 wit-component = { version = "0.259.0", default-features = false, features = ["dummy-module"] }
 wit-parser = { version = "0.259.0", default-features = false, features = ["std"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+wasm-junction-test-guests = { path = "../wasm-junction-test-guests" }
