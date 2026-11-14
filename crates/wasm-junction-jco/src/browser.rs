@@ -763,11 +763,6 @@ impl Bridge {
             .signatures
             .import(interface, function)
             .map_err(CallError::unavailable)?;
-        if self.call.has_failed() {
-            return Err(CallError::trap(
-                "component import called after an earlier import failed",
-            ));
-        }
         let args = lift_args_tracked(args, signature, &self.resources)?;
         let result = self
             .imports
@@ -1024,7 +1019,7 @@ mod tests {
         )
     )]
     #[wasm_bindgen_test]
-    async fn remembered_failure_blocks_bridge_dispatch_and_drop() {
+    fn remembered_failure_blocks_resource_drops() {
         let dispatcher = Arc::new(CountingDispatcher::default());
         let bridge = Bridge {
             imports: dispatcher.clone(),
@@ -1044,8 +1039,6 @@ mod tests {
             },
             resources: ResourceTracker::default(),
         };
-        let args = Array::of1(&JsValue::from_str("Ada"));
-        assert!(bridge.dispatch(HOST, "read", &args).await.is_err());
         bridge.drop_resource(HOST, "session", 7).unwrap();
         assert_eq!(dispatcher.0.get(), 0);
     }

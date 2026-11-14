@@ -26,6 +26,8 @@ struct PendingState {
     next_id: u64,
     imports: HashMap<u64, PendingImport>,
     observer: Option<Waker>,
+    /// Why the imports were aborted, once they were.
+    aborted: Option<JsValue>,
 }
 
 struct PendingImport {
@@ -36,7 +38,8 @@ struct PendingImport {
 
 impl PendingImports {
     /// Runs `import`, which settles the guest's promise itself; `reject` rejects that promise if
-    /// the import is aborted first.
+    /// the import is aborted first. Once the imports were aborted, a new one never runs and its
+    /// promise rejects at once.
     pub(super) fn start(
         &self,
         reject: js_sys::Function,
@@ -44,6 +47,10 @@ impl PendingImports {
     ) {
         let id = {
             let mut state = self.0.borrow_mut();
+            if let Some(reason) = &state.aborted {
+                drop(reject.call1(&JsValue::UNDEFINED, reason));
+                return;
+            }
             let id = state.next_id;
             state.next_id += 1;
             state.imports.insert(
@@ -112,7 +119,11 @@ impl PendingImports {
     ///
     /// An import that is being polled is dropped by its task once the poll returns.
     pub(super) fn abort(&self, reason: &JsValue) {
-        let imports = std::mem::take(&mut self.0.borrow_mut().imports);
+        let imports = {
+            let mut state = self.0.borrow_mut();
+            state.aborted.get_or_insert_with(|| reason.clone());
+            std::mem::take(&mut state.imports)
+        };
         let mut panics = CleanupPanics::default();
         for import in imports.into_values() {
             panics.run(|| drop(import.running));
@@ -200,6 +211,23 @@ mod tests {
         assert_eq!(pending.len(), 0);
         let error = JsFuture::from(promise).await.unwrap_err();
         assert_eq!(js_sys::Error::from(error).message(), "the call was dropped");
+    }
+
+    #[wasm_bindgen_test]
+    async fn an_import_started_after_an_abort_never_runs() {
+        let pending = PendingImports::default();
+        pending.abort(&js_sys::Error::new("the call was dropped").into());
+        let ran = Rc::new(Cell::new(false));
+        let marked = ran.clone();
+        let (promise, _resolve, reject) = guest_promise();
+
+        pending.start(reject, async move { marked.set(true) });
+
+        let error = JsFuture::from(promise).await.unwrap_err();
+        assert_eq!(js_sys::Error::from(error).message(), "the call was dropped");
+        next_turn().await;
+        assert!(!ran.get());
+        assert_eq!(pending.len(), 0);
     }
 
     #[wasm_bindgen_test]
