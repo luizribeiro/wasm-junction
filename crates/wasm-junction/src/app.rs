@@ -4999,6 +4999,167 @@ mod tests {
         assert!(end.is_some_and(|end| drops[0] < end), "{events:?}");
     }
 
+    const RACERS: u64 = 8;
+    const RACES: u64 = 1000;
+
+    /// A summary whose network answers once another thread opens its gate.
+    #[derive(Clone, Default)]
+    struct NetworkGate(Arc<(std::sync::atomic::AtomicBool, Mutex<Option<Waker>>)>);
+
+    impl NetworkGate {
+        fn open(&self) {
+            self.0.0.store(true, Ordering::SeqCst);
+            if let Some(waker) = self.0.1.lock().unwrap().take() {
+                waker.wake();
+            }
+        }
+    }
+
+    impl CallTarget for NetworkGate {
+        fn call(&self, call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            let gate = self.clone();
+            Box::pin(std::future::poll_fn(move |context| {
+                *gate.0.1.lock().unwrap() = Some(context.waker().clone());
+                if gate.0.0.load(Ordering::SeqCst) {
+                    Poll::Ready(Ok(call
+                        .clone()
+                        .respond_with(Some(crate::Val::from("summary")))?))
+                } else {
+                    Poll::Pending
+                }
+            }))
+        }
+    }
+
+    /// Runs [`RACES`] races on each of [`RACERS`] threads, each with its own invocation and with
+    /// whether the racer should finish its call, while a thread per racer opens each race's gate.
+    fn race_on_threads(
+        race: impl Fn(InvocationId, bool, NetworkGate, &dyn Fn(NetworkGate)) + Sync,
+    ) {
+        std::thread::scope(|scope| {
+            for racer in 0..RACERS {
+                let race = &race;
+                scope.spawn(move || {
+                    let (gates, to_open) = std::sync::mpsc::channel::<NetworkGate>();
+                    let network = std::thread::spawn(move || {
+                        for gate in to_open {
+                            gate.open();
+                        }
+                    });
+                    for round in 0..RACES {
+                        let invocation = InvocationId::__from_counter(racer * RACES + round + 1);
+                        race(
+                            invocation,
+                            round % 2 == 0,
+                            NetworkGate::default(),
+                            &|gate| {
+                                gates.send(gate).unwrap();
+                            },
+                        );
+                    }
+                    drop(gates);
+                    network.join().unwrap();
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn a_call_finishing_on_one_thread_while_its_answer_arrives_on_another_ends_once() {
+        let events = Events::default();
+        let app = recording_app(&events);
+        let expected = Mutex::new(std::collections::HashMap::new());
+        race_on_threads(|invocation, finishes, gate, open| {
+            let mut call = app.dispatch(
+                Arc::new(gate.clone()),
+                summarize_call(),
+                Liveness::default(),
+                Some(invocation),
+            );
+            assert!(poll_once(&mut call).is_pending());
+            open(gate);
+            let outcome = if finishes {
+                while poll_once(&mut call).is_pending() {
+                    std::thread::yield_now();
+                }
+                InvocationOutcome::Returned
+            } else {
+                InvocationOutcome::Cancelled
+            };
+            drop(call);
+            expected.lock().unwrap().insert(invocation, outcome);
+        });
+
+        let ends = invocation_ends(&events);
+        assert_eq!(ends.len(), usize::try_from(RACERS * RACES).unwrap());
+        let ended = ends
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(ended, expected.into_inner().unwrap());
+    }
+
+    /// A guest's invocation that opens a session, whose result middleware holds.
+    struct OpenSession(Arc<GenerationImports>, InvocationId);
+
+    impl CallTarget for OpenSession {
+        fn call(&self, _call: Call) -> BoxFuture<'static, Result<Response, CallError>> {
+            let imports = self.0.clone();
+            let context = InvocationContext::default().with_invocation_id(self.1);
+            Box::pin(async move {
+                imports
+                    .call(
+                        context,
+                        Arc::from("guest"),
+                        Arc::from(SESSIONS),
+                        Arc::from("open"),
+                        Vec::new(),
+                    )
+                    .await?;
+                Err(CallError::trap("the held session was delivered"))
+            })
+        }
+    }
+
+    #[test]
+    fn calls_dropped_on_many_threads_after_their_session_opened_each_drop_it_once() {
+        let store = SessionStore::default();
+        let events = Events::default();
+        let (imports, _) = session_guest_recording(HoldResult, &store, &events);
+        let app = imports.app.clone();
+        let guest = Arc::new(imports);
+        race_on_threads(|invocation, _, gate, open| {
+            let mut call = app.dispatch(
+                Arc::new(OpenSession(guest.clone(), invocation)),
+                summarize_call(),
+                Liveness::default(),
+                Some(invocation),
+            );
+            assert!(poll_once(&mut call).is_pending());
+            open(gate);
+            drop(call);
+        });
+
+        let races = usize::try_from(RACERS * RACES).unwrap();
+        let mut dropped = store.dropped();
+        dropped.sort_unstable();
+        dropped.dedup();
+        assert_eq!(dropped.len(), races);
+        let ends = invocation_ends(&events);
+        assert_eq!(ends.len(), races);
+        assert!(
+            ends.iter()
+                .all(|(_, outcome)| *outcome == InvocationOutcome::Cancelled)
+        );
+        let mut drops = std::collections::HashMap::new();
+        for event in events.lock().unwrap().iter() {
+            if let Event::ResourceDrop { invocation, .. } = event {
+                *drops.entry(*invocation).or_insert(0) += 1;
+            }
+        }
+        assert_eq!(drops.len(), races);
+        assert!(drops.values().all(|count| *count == 1));
+    }
+
     #[test]
     fn a_session_refused_after_it_was_opened_is_dropped_once() {
         let store = SessionStore::default();
