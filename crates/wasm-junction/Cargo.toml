@@ -42,4 +42,5 @@ wit-component = { version = "0.259.0", default-features = false, features = ["du
 wit-parser = { version = "0.259.0", default-features = false, features = ["std"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+serde_json = "1.0.151"
 wasm-junction-test-guests = { path = "../wasm-junction-test-guests" }
