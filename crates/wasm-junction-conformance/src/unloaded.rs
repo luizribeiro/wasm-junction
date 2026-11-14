@@ -57,6 +57,7 @@ impl Route {
 
 /// A writer and translator whose engine counts each version's instantiations.
 struct Parking<E> {
+    app: App,
     engine: CountedEngine<E>,
     writer: Loaded,
     translator: Loaded,
@@ -74,7 +75,7 @@ impl<E: Engine + 'static> Parking<E> {
     ) -> Result<Self, FixtureError> {
         let engine = CountedEngine::new(engine);
         let host = RoutedHost::default();
-        let (writer, translator) = routed_app(builder(engine.clone()), &host).await?;
+        let (app, writer, translator) = routed_app(builder(engine.clone()), &host).await?;
         if engine.compilations() != 2 {
             return Err(FixtureError::new(format!(
                 "{} versions compiled for the translator and writer",
@@ -82,6 +83,7 @@ impl<E: Engine + 'static> Parking<E> {
             )));
         }
         Ok(Self {
+            app,
             engine,
             writer,
             translator,
@@ -522,4 +524,41 @@ async fn run_kept_hop(engine: impl Engine + 'static, unload: bool) -> Result<(),
         }
     }
     parking.expect_instantiations(LOADED_TRANSLATOR, 0)
+}
+
+/// Parks a writer's hop to its translator in middleware, relinks the writer to a replacement
+/// translator, then releases the hop.
+///
+/// The parked hop must keep the translator it resolved, and the writer's next call must go to
+/// the replacement.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the parked hop follows the relink, or the next call
+/// misses it.
+pub async fn run_parked_hop_keeps_its_link_across_a_relink(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let hops = Route::Writer.held();
+    let parking = Parking::new(engine, &[&hops]).await?;
+    let replacement = parking
+        .app
+        .load("replacement", reload_component(translator_v2_component())?)
+        .link(parking.host.clone().provided())
+        .await
+        .map_err(FixtureError::source)?;
+    let results = {
+        let mut calls = vec![Route::Writer.call(&parking, DRAFT)];
+        park_all(&mut calls, || hops.parked() == 1).await?;
+        parking
+            .writer
+            .relink_component(&replacement)
+            .map_err(FixtureError::source)?;
+        hops.release();
+        finish_all(calls).await
+    };
+    for result in results {
+        expect_values(result, "host: draft #1")?;
+    }
+    expect_values(Route::Writer.call(&parking, DRAFT).await, "v2:host: draft")
 }

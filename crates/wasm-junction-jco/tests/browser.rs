@@ -47,17 +47,17 @@ use wasm_junction_conformance::{
     run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_many_parked_async_calls,
     run_many_parked_async_calls_then_unload, run_many_parked_sync_calls,
     run_many_parked_sync_calls_then_unload, run_name_reuse_during_call,
-    run_parked_hop_to_unloaded_component, run_parked_host_call_to_unloaded_component,
-    run_pinned_caller_imports, run_pinned_import_signature, run_relink, run_relink_refusal,
-    run_relink_signature_validation, run_reload, run_reload_between_imports,
-    run_reload_function_shape_change, run_reload_while_parked_before_instantiation,
-    run_rerouted_result_type, run_resource_refusal, run_resources, run_rewritten_result,
-    run_routed, run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
-    run_session_refusals_drop_at_issuer, run_session_refused_after_opening, run_session_signing,
-    run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload,
-    run_stream_across_forced_unload, run_streams, run_typed_handles, sample_note, sample_summary,
-    stream_component, translator_component, trap_component, value_stream_component,
-    writer_component,
+    run_parked_hop_keeps_its_link_across_a_relink, run_parked_hop_to_unloaded_component,
+    run_parked_host_call_to_unloaded_component, run_pinned_caller_imports,
+    run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
+    run_reload, run_reload_between_imports, run_reload_function_shape_change,
+    run_reload_while_parked_before_instantiation, run_rerouted_result_type, run_resource_refusal,
+    run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
+    run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
+    run_session_refused_after_opening, run_session_signing, run_stored_next_after_outer_drop,
+    run_stored_next_after_outer_drop_and_unload, run_stream_across_forced_unload, run_streams,
+    run_typed_handles, sample_note, sample_summary, stream_component, translator_component,
+    trap_component, value_stream_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -1063,6 +1063,13 @@ async fn stream_survives_or_aborts_across_forced_unload() {
 #[wasm_bindgen_test]
 async fn dropped_stream_reader_frees_the_replaced_version() {
     run_dropped_stream_reader_after_reload(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn parked_hop_keeps_its_link_across_a_relink() {
+    run_parked_hop_keeps_its_link_across_a_relink(JcoEngine::new())
         .await
         .unwrap();
 }
