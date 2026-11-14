@@ -295,7 +295,10 @@ fn app_dispatch_maps_resource_values_and_stale_ids() {
 #[test]
 fn component_link_routes_resource_drops_to_its_provider() {
     let host = Arc::new(ResourceHost::default());
-    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(support::FakeEngine)
+        .build()
+        .unwrap();
     let bytes = support::component_bytes_from(
         &[
             (
@@ -483,14 +486,17 @@ fn resource_app(host: Arc<ResourceHost>) -> ResourceApp {
     let observer = host.clone();
     resource_app_with_builder(
         App::builder()
-            .engine(support::FakeEngine)
+            .__custom_engine(support::FakeEngine)
             .middleware(ObserveResourceItems(observer)),
         resources::provider(host),
     )
 }
 
 fn resource_app_with(provider: Provided) -> ResourceApp {
-    resource_app_with_builder(App::builder().engine(support::FakeEngine), provider)
+    resource_app_with_builder(
+        App::builder().__custom_engine(support::FakeEngine),
+        provider,
+    )
 }
 
 fn resource_app_with_builder(
@@ -538,7 +544,10 @@ fn resource_handle_bound_to_issuing_provider_after_relink() {
         Arc::new(ResourceHost::default()),
         Arc::new(ResourceHost::default()),
     );
-    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(support::FakeEngine)
+        .build()
+        .unwrap();
     let second_keys = resources::provider(second.clone());
     let plugin = load_plugin(&app, "plugin", resources::provider(first.clone()));
     let other = load_plugin(&app, "other", second_keys.clone());
@@ -605,7 +614,10 @@ impl Provider for HandWrittenSessions {
 #[test]
 fn a_hand_written_provider_reads_only_its_own_streamed_handles() {
     let host = Arc::new(ResourceHost::default());
-    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(support::FakeEngine)
+        .build()
+        .unwrap();
     let plugin = load_plugin(
         &app,
         "plugin",
@@ -673,7 +685,7 @@ impl Middleware for RewriteSession {
 
 fn rewriting_app(rewrite: RewriteSession) -> App {
     App::builder()
-        .engine(support::FakeEngine)
+        .__custom_engine(support::FakeEngine)
         .middleware(rewrite)
         .build()
         .unwrap()
@@ -723,7 +735,10 @@ fn relinked_plugin() -> RelinkedPlugin {
         Arc::new(ResourceHost::default()),
         Arc::new(ResourceHost::default()),
     );
-    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(support::FakeEngine)
+        .build()
+        .unwrap();
     let second_keys = resources::provider(second.clone());
     let plugin = load_plugin(&app, "plugin", resources::provider(first.clone()));
     let other = load_plugin(&app, "other", second_keys.clone());
@@ -781,7 +796,10 @@ fn resource_cleanup_after_reload_or_unload_reaches_its_issuer() {
         world bare { export client; }
     ";
     let host = Arc::new(ResourceHost::default());
-    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(support::FakeEngine)
+        .build()
+        .unwrap();
     let reloaded = load_plugin(&app, "reloaded", resources::provider(host.clone()));
     let unloaded = load_plugin(&app, "unloaded", resources::provider(host.clone()));
     let sessions = [

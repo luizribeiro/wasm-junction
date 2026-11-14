@@ -31,7 +31,7 @@ impl Engine for FakeEngine {
 }
 
 fn add_engine(builder: wasm_junction::AppBuilder) -> wasm_junction::AppBuilder {
-    builder.engine(FakeEngine)
+    builder.__custom_engine(FakeEngine)
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn load_rejects_a_wasi_link_the_engine_cannot_serve() {
     );
     let compiles = Arc::new(AtomicUsize::new(0));
     let app = App::builder()
-        .engine(CountingEngine(compiles.clone()))
+        .__custom_engine(CountingEngine(compiles.clone()))
         .build()
         .unwrap();
 

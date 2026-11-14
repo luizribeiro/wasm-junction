@@ -431,7 +431,7 @@ impl journal_bindings::notes::Host for Notebook {
 
 #[test]
 fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
-    let missing = App::builder().engine(FakeEngine).build().unwrap();
+    let missing = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let error = block_on(
         missing
             .load("summarizer", component("summarizer"))
@@ -444,7 +444,7 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
     };
     assert_eq!(missing, [CLOCK]);
 
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let notes = journal_bindings::notes::provider(UnusedHost);
     let clock = journal_bindings::clock::provider(UnusedHost);
     block_on(
@@ -472,7 +472,7 @@ fn load_compiles_and_refuses_missing_imports_or_duplicate_names() {
 #[test]
 fn undeclared_engine_import_is_unavailable_at_run_time() {
     let app = App::builder()
-        .engine(UndeclaredEngineImport)
+        .__custom_engine(UndeclaredEngineImport)
         .build()
         .unwrap();
     let translator = block_on(app.load(
@@ -501,7 +501,7 @@ fn load_builder_links_providers_and_applies_transforms() {
         load.link(journal_bindings::clock::provider(UnusedHost))
     }
 
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let loaded = block_on(
         app.load("summarizer", component("summarizer"))
             .link(journal_bindings::notes::provider(NotesProvider(
@@ -529,7 +529,7 @@ fn load_builder_links_providers_and_applies_transforms() {
 
 #[test]
 fn loaded_reload_builder_links_new_imports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let loaded = block_on(app.load(
         "service",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
@@ -554,7 +554,7 @@ fn loaded_reload_builder_links_new_imports() {
 
 #[test]
 fn reload_drops_provider_links_for_removed_imports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let loaded = block_on(
         app.load("service", component("service"))
             .link(journal_bindings::notes::provider(Notebook::new("old")))
@@ -579,7 +579,7 @@ fn reload_drops_provider_links_for_removed_imports() {
 
 #[test]
 fn reload_prunes_stale_component_link_before_merging_a_host_link() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let notes = block_on(app.load(
         "notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
@@ -609,7 +609,7 @@ fn reload_prunes_stale_component_link_before_merging_a_host_link() {
 
 #[test]
 fn reload_host_link_replaces_a_retained_component_link() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let notes = block_on(app.load(
         "notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
@@ -639,7 +639,7 @@ fn reload_host_link_replaces_a_retained_component_link() {
 
 #[test]
 fn reload_refuses_link_to_force_unloaded_target() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let notes = block_on(app.load(
         "notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
@@ -669,7 +669,7 @@ fn reload_refuses_link_to_force_unloaded_target() {
 
 #[test]
 fn dangling_link_does_not_block_an_unrelated_reload() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let notes = block_on(app.load(
         "notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
@@ -690,7 +690,7 @@ fn dangling_link_does_not_block_an_unrelated_reload() {
 
 #[test]
 fn reload_keeps_extra_links_for_later_imports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let loaded = block_on(app.load(
         "service",
         wit_component(TRANSLATOR_WIT, "service", "service"),
@@ -716,7 +716,7 @@ fn reload_keeps_extra_links_for_later_imports() {
 fn load_builder_rejects_two_links_for_one_import() {
     let compiles = Arc::new(AtomicUsize::new(0));
     let app = App::builder()
-        .engine(CountingEngine(compiles.clone()))
+        .__custom_engine(CountingEngine(compiles.clone()))
         .build()
         .unwrap();
     let error = block_on(
@@ -741,7 +741,7 @@ fn load_builder_rejects_two_links_for_one_import() {
 
 #[test]
 fn component_link_conflicts_with_a_host_link() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let notes = block_on(app.load(
         "notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "notes"),
@@ -765,7 +765,7 @@ fn component_link_conflicts_with_a_host_link() {
 
 #[test]
 fn two_component_links_for_one_import_conflict() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let first = block_on(app.load(
         "first-notes",
         wit_component(NOTES_PROVIDER_WIT, "provider", "first-notes"),
@@ -794,7 +794,7 @@ fn two_component_links_for_one_import_conflict() {
 
 #[test]
 fn loaded_component_cannot_link_to_itself() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let translator = block_on(app.load(
         "translator",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
@@ -808,7 +808,7 @@ fn loaded_component_cannot_link_to_itself() {
 
 #[test]
 fn relink_component_refuses_a_target_without_matching_exports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let translator = block_on(app.load(
         "translator",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
@@ -838,7 +838,7 @@ fn relink_component_refuses_a_target_without_matching_exports() {
 
 #[test]
 fn relink_with_incompatible_version_is_refused() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let writer = block_on(
         app.load("writer", writer_component("writer"))
             .link(provided(TRANSLATOR_IMPORT, OfflineStub)),
@@ -859,7 +859,7 @@ fn relink_with_incompatible_version_is_refused() {
 fn component_link_signature_mismatch() {
     let calls = Arc::new(AtomicUsize::new(0));
     let app = App::builder()
-        .engine(CallCountingEngine(Arc::clone(&calls)))
+        .__custom_engine(CallCountingEngine(Arc::clone(&calls)))
         .build()
         .unwrap();
     let current = block_on(app.load(
@@ -928,13 +928,13 @@ fn component_link_signature_mismatch() {
 
 #[test]
 fn component_links_distinguish_foreign_apps_and_duplicate_names() {
-    let first = App::builder().engine(FakeEngine).build().unwrap();
+    let first = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let foreign = block_on(first.load(
         "translator",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
     ))
     .unwrap();
-    let second = App::builder().engine(FakeEngine).build().unwrap();
+    let second = App::builder().__custom_engine(FakeEngine).build().unwrap();
 
     let debug = format!(
         "{:?}",
@@ -972,7 +972,7 @@ fn component_links_distinguish_foreign_apps_and_duplicate_names() {
 
 #[test]
 fn links_conflict_before_a_later_generation_imports_the_interface() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let component = wit_component(TRANSLATOR_WIT, "service", "translator");
     let error = block_on(
         app.load("typed", component)
@@ -993,7 +993,7 @@ fn links_conflict_before_a_later_generation_imports_the_interface() {
 fn unrelated_and_unused_links_preserve_missing_import_diagnostics() {
     let compiles = Arc::new(AtomicUsize::new(0));
     let app = App::builder()
-        .engine(CountingEngine(compiles.clone()))
+        .__custom_engine(CountingEngine(compiles.clone()))
         .build()
         .unwrap();
     let error = block_on(
@@ -1012,7 +1012,7 @@ fn unrelated_and_unused_links_preserve_missing_import_diagnostics() {
 
 #[test]
 fn load_refuses_interfaces_that_export_resources() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let component = wit_component(RESOURCE_EXPORT_WIT, "plugin", "resources");
     let error = block_on(app.load("resources", component)).unwrap_err();
     assert_eq!(
@@ -1030,7 +1030,7 @@ fn load_refuses_interfaces_that_export_resources() {
 
 #[test]
 fn load_accepts_exports_that_only_reuse_a_host_resource() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let component = wit_component(RESOURCE_ALIAS_WIT, "plugin", "resource-client");
     block_on(
         app.load("resource-client", component)
@@ -1041,7 +1041,7 @@ fn load_accepts_exports_that_only_reuse_a_host_resource() {
 
 #[test]
 fn load_refuses_a_local_resource_with_an_imported_resource_name() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let component = wit_component(RESOURCE_COLLISION_WIT, "plugin", "resource-client");
     assert_eq!(
         block_on(
@@ -1055,7 +1055,7 @@ fn load_refuses_a_local_resource_with_an_imported_resource_name() {
 
 #[test]
 fn loaded_component_exports_satisfy_compatible_imports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let translator = block_on(app.load(
         "translator",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
@@ -1101,7 +1101,7 @@ fn relink_component_partial_coverage_and_kind_swaps() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventTrace(events.clone()))
         .middleware(Trace(calls.clone()))
         .build()
@@ -1175,7 +1175,7 @@ fn relink_component_partial_coverage_and_kind_swaps() {
 
 #[test]
 fn relink_component_to_unloaded_or_reused_name_target() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let deepl = block_on(app.load("deepl", wit_component(DEEPL_WIT, "service", "deepl"))).unwrap();
     let writer = block_on(
         app.load("writer", dual_writer_component())
@@ -1207,7 +1207,7 @@ fn relink_component_to_unloaded_or_reused_name_target() {
 
 #[test]
 fn stale_typed_handle_does_not_bind_or_lease_reused_name() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let load = || {
         app.load("summarizer", component("summarizer"))
             .link(journal_bindings::notes::provider(UnusedHost))
@@ -1228,7 +1228,7 @@ fn stale_typed_handle_does_not_bind_or_lease_reused_name() {
 
 #[test]
 fn stale_loaded_component_has_no_import_dispatcher() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let load = || {
         app.load("summarizer", component("summarizer"))
             .link(journal_bindings::notes::provider(UnusedHost))
@@ -1247,7 +1247,7 @@ fn stale_loaded_component_has_no_import_dispatcher() {
 
 #[test]
 fn component_name_host_is_reserved() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let error = block_on(app.load(
         "host",
         wit_component(TRANSLATOR_WIT, "service", "translator"),
@@ -1262,7 +1262,7 @@ fn relink_semver_compatible_replacement() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventTrace(events.clone()))
         .middleware(Trace(calls.clone()))
         .build()
@@ -1319,7 +1319,7 @@ fn relink_semver_compatible_replacement() {
 fn relinking_closes_a_component_cycle_with_depth_and_caller_tracking() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(Trace(calls.clone()))
         .max_call_depth(3)
         .build()
@@ -1350,7 +1350,7 @@ fn relinking_closes_a_component_cycle_with_depth_and_caller_tracking() {
 fn component_imports_route_through_middleware() {
     let trace = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
@@ -1380,7 +1380,7 @@ fn component_imports_route_through_middleware() {
 #[test]
 fn middleware_data_crosses_a_component_hop_without_leaking() {
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(AttachInvocationData)
         .build()
         .unwrap();
@@ -1427,7 +1427,7 @@ fn middleware_data_crosses_a_component_hop_without_leaking() {
 #[test]
 fn middleware_data_reaches_provider_context() {
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(AttachInvocationData)
         .build()
         .unwrap();
@@ -1458,7 +1458,7 @@ fn export_and_guest_import_calls_share_the_middleware_dispatcher() {
     let trace = Arc::new(Mutex::new(Vec::new()));
     let callers = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
@@ -1499,7 +1499,7 @@ fn linked_tools() -> (
 ) {
     let trace = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(Trace(trace.clone()))
         .build()
         .unwrap();
@@ -1583,7 +1583,7 @@ fn component_link_calls_run_middleware() {
 
 #[test]
 fn cloned_component_links_share_provider_state() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let tools = component("tools");
     let notes = journal_bindings::notes::provider(Notebook::new("shared"));
     let clock = journal_bindings::clock::provider(UnusedHost);
@@ -1611,7 +1611,7 @@ fn cloned_component_links_share_provider_state() {
 fn loaded_relink_switches_the_next_call() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventTrace(events.clone()))
         .build()
         .unwrap();
@@ -1651,7 +1651,7 @@ fn relink_keeps_the_provider_selected_by_an_in_flight_call() {
     let (entered_sender, entered) = std::sync::mpsc::sync_channel(0);
     let (release_sender, release) = std::sync::mpsc::channel();
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(PauseLinkedCall {
             first,
             entered: entered_sender,
@@ -1684,7 +1684,7 @@ fn relink_keeps_the_provider_selected_by_an_in_flight_call() {
 
 #[test]
 fn raw_calls_accept_function_names_built_at_runtime() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let loaded = block_on(
         app.load("summarizer", component("summarizer"))
             .link(journal_bindings::notes::provider(NotesProvider(
@@ -1714,14 +1714,14 @@ fn type_only_imports_do_not_require_providers() {
         ["example:shared/types@0.1.0"]
     );
 
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     block_on(app.load("typed", component)).unwrap();
 }
 
 #[test]
 fn engine_compilation_errors_are_distinct_from_call_traps() {
     let app = App::builder()
-        .engine(FailingEngine::after(0))
+        .__custom_engine(FailingEngine::after(0))
         .build()
         .unwrap();
 

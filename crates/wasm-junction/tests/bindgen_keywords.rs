@@ -130,7 +130,7 @@ fn generated_names_do_not_clash_with_the_host_surface() {
 
 #[test]
 fn reserved_interface_names_generate_distinct_handles() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let component = component_bytes(include_str!("fixtures/keywords/wit/package.wit"), "plugin");
     let component = block_on(
         app.load("plugin", Component::from_bytes(component).unwrap())
@@ -162,7 +162,7 @@ fn host_mediated_cycles_keep_depth_and_host_callers() {
     let calls = Arc::new(AtomicUsize::new(0));
     let provider = RecursiveHost::default();
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(CountHostCalls(calls.clone()))
         .max_call_depth(3)
         .build()

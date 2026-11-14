@@ -2471,6 +2471,16 @@ impl AppBuilder {
         self
     }
 
+    /// Runs the application's components on any engine, for engine and conformance tests.
+    ///
+    /// This method is not part of the public API and may change in any release.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __custom_engine(mut self, engine: impl Engine + 'static) -> Self {
+        self.engine = Some(Arc::new(engine));
+        self
+    }
+
     /// Appends middleware; the first registered middleware runs outermost.
     #[must_use]
     pub fn middleware(mut self, middleware: impl Middleware + 'static) -> Self {
@@ -3135,7 +3145,10 @@ mod tests {
 
     #[test]
     fn app_debug_reports_component_names() {
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(ExplicitEngine)
+            .build()
+            .unwrap();
         lock_or_recover(&app.0.components).insert(
             "greeter".into(),
             LoadedComponent {
@@ -3156,7 +3169,10 @@ mod tests {
 
     #[test]
     fn app_debug_does_not_block_on_the_components_lock() {
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(ExplicitEngine)
+            .build()
+            .unwrap();
         let _components = lock_or_recover(&app.0.components);
 
         assert!(format!("{app:?}").contains("<locked>"));
@@ -3166,7 +3182,7 @@ mod tests {
     fn late_lifecycle_enqueuer_drains_out_of_order_tickets_in_order() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let app = App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(RecordEvents(events.clone()))
             .build()
             .unwrap();
@@ -3254,7 +3270,10 @@ mod tests {
             ),
         ]);
 
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(ExplicitEngine)
+            .build()
+            .unwrap();
         let consumer = GenerationImports::new(&app, &components["consumer"]);
         let Ok(resolved) = App::resolve_import_from(&components, &consumer, INTERFACE) else {
             panic!("component link did not resolve");
@@ -3301,7 +3320,10 @@ mod tests {
 
     #[test]
     fn handle_debug_reports_component_name() {
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(ExplicitEngine)
+            .build()
+            .unwrap();
         let handle = Handle::for_loaded(
             app,
             &stream_component("greeter", Arc::new(())),
@@ -3314,7 +3336,7 @@ mod tests {
     fn explicit_engine_skips_the_default_factory() {
         let default_calls = Cell::new(0);
         App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .build_with(|| {
                 default_calls.set(default_calls.get() + 1);
                 Err(BuildError::MissingEngine)
@@ -3327,7 +3349,7 @@ mod tests {
     #[test]
     fn result_check_uses_the_signature_received_after_rerouting() {
         let app = App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(RerouteCall)
             .build()
             .unwrap();
@@ -3414,7 +3436,7 @@ mod tests {
 
     fn routing_app() -> App {
         App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(RerouteOriginal)
             .build()
             .unwrap()
@@ -3511,7 +3533,7 @@ mod tests {
 
     fn recording_app(events: &Arc<Mutex<Vec<Event>>>) -> App {
         App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(RecordEvents(events.clone()))
             .build()
             .unwrap()
@@ -3838,7 +3860,7 @@ mod tests {
 
     fn app_after_panicking_audit(events: &Events) -> App {
         App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(PanicOnEnd)
             .middleware(RecordEvents(events.clone()))
             .build()
@@ -4009,7 +4031,7 @@ mod tests {
 
     fn app_with(middleware: impl Middleware + 'static, events: &Events) -> App {
         App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(RecordEvents(events.clone()))
             .middleware(middleware)
             .build()
@@ -4395,7 +4417,10 @@ mod tests {
 
     #[test]
     fn handle_clones_share_one_live_interface_lease() {
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(ExplicitEngine)
+            .build()
+            .unwrap();
         let identity = Arc::new(());
         let handle = Handle::for_loaded(
             app.clone(),
@@ -4417,7 +4442,7 @@ mod tests {
     fn engine_import_targets_run_through_middleware() {
         const INTERFACE: &str = "system:settings/config@1.0.0";
         let app = App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(RewriteEngineImport)
             .build()
             .unwrap();
@@ -4478,7 +4503,10 @@ mod tests {
             ("value", crate::ValType::String),
             ("limit", crate::ValType::U32),
         ]);
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(ExplicitEngine)
+            .build()
+            .unwrap();
         let component = LoadedComponent {
             name: Arc::from("guest"),
             identity: Arc::new(()),
@@ -4526,7 +4554,7 @@ mod tests {
     fn engine_channel_events_reach_middleware() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let app = App::builder()
-            .engine(ExplicitEngine)
+            .__custom_engine(ExplicitEngine)
             .middleware(RecordEvents(events.clone()))
             .build()
             .unwrap();
@@ -4593,7 +4621,10 @@ mod tests {
     }
 
     fn route_across_component_boundary(param: crate::ValType, arg: crate::Val) -> CallError {
-        let app = App::builder().engine(ExplicitEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(ExplicitEngine)
+            .build()
+            .unwrap();
         let target = ComponentTarget::new(
             GenerationImports::new(&app, &stream_component("destination", Arc::new(()))),
             InvocationContext::default(),
@@ -4710,7 +4741,10 @@ mod tests {
 
     #[test]
     fn reusing_a_name_leaves_no_unloaded_bookkeeping_behind() {
-        let app = App::builder().engine(StreamEngine).build().unwrap();
+        let app = App::builder()
+            .__custom_engine(StreamEngine)
+            .build()
+            .unwrap();
         let component = notes_component();
         let first = ready(app.load("journal", component.clone()).into_future()).unwrap();
         let stale = first.get::<Notes>().unwrap();

@@ -138,7 +138,7 @@ fn generated_views_expose_named_signatures() {
 fn mismatched_generated_provider_is_refused_at_load() {
     let builder = App::builder();
     #[cfg(not(feature = "wasmtime"))]
-    let builder = builder.engine(support::FakeEngine);
+    let builder = builder.__custom_engine(support::FakeEngine);
     let app = builder.build().unwrap();
     let component =
         Component::from_bytes(support::component_bytes(MISMATCHED_NOTES_WIT, "plugin")).unwrap();
@@ -172,7 +172,7 @@ fn arc_hosts_forward_plain_and_async_methods() {
 #[test]
 fn provider_calls_and_typed_refusals_cross_the_app() {
     let app = App::builder()
-        .engine(support::FakeEngine)
+        .__custom_engine(support::FakeEngine)
         .middleware(DenySecrets)
         .build()
         .unwrap();

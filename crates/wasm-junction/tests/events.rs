@@ -124,7 +124,7 @@ impl Middleware for EventLog {
 fn load_event_reports_import_links_without_secrets() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(EventEngine)
+        .__custom_engine(EventEngine)
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();

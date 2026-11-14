@@ -670,7 +670,7 @@ fn glossary_batch(
 ) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -690,7 +690,7 @@ fn glossary_batch(
 fn a_writer_in_flight_finishes_on_the_old_translator_generation() {
     let state = Arc::new(GenerationState::default());
     let app = App::builder()
-        .engine(RoutingGenerationEngine(state.clone()))
+        .__custom_engine(RoutingGenerationEngine(state.clone()))
         .build()
         .unwrap();
     let translator = block_on(app.load(
@@ -737,7 +737,7 @@ fn writer_relinks_between_translator_components() {
     let state = Arc::new(GenerationState::default());
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(RoutingGenerationEngine(state.clone()))
+        .__custom_engine(RoutingGenerationEngine(state.clone()))
         .middleware(CallLog(calls.clone()))
         .build()
         .unwrap();
@@ -784,7 +784,7 @@ fn later_import_in_an_in_flight_call_observes_component_relink() {
     let (entered_sender, entered) = std::sync::mpsc::sync_channel(0);
     let (release_sender, release) = std::sync::mpsc::channel();
     let app = App::builder()
-        .engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
+        .__custom_engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
         .middleware(PauseFirstTranslation {
             first: AtomicBool::new(true),
             entered: entered_sender,
@@ -827,7 +827,7 @@ fn in_flight_caller_never_uses_links_from_reused_name() {
     let (release_sender, release) = std::sync::mpsc::channel();
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
+        .__custom_engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
         .middleware(PauseFirstTranslation {
             first: AtomicBool::new(true),
             entered: entered_sender,
@@ -877,7 +877,7 @@ fn pinned_caller_reports_import_pruned_by_own_reload() {
     let (entered_sender, entered) = std::sync::mpsc::sync_channel(0);
     let (release_sender, release) = std::sync::mpsc::channel();
     let app = App::builder()
-        .engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
+        .__custom_engine(RelinkDuringCallEngine(AtomicUsize::new(0)))
         .middleware(PauseFirstTranslation {
             first: AtomicBool::new(true),
             entered: entered_sender,
@@ -930,7 +930,7 @@ fn park_writer_hop(
     let (release_sender, release) = std::sync::mpsc::channel();
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(engine)
+        .__custom_engine(engine)
         .middleware(EventLog(events.clone()))
         .middleware(PauseFirstTranslation {
             first: AtomicBool::new(true),
@@ -1170,7 +1170,7 @@ fn a_parked_hop_takes_the_wasi_settings_of_the_version_it_reaches() {
 fn component_link_follows_target_reload() {
     let state = Arc::new(GenerationState::default());
     let app = App::builder()
-        .engine(RoutingGenerationEngine(state))
+        .__custom_engine(RoutingGenerationEngine(state))
         .build()
         .unwrap();
     let deepl = block_on(app.load(
@@ -1197,7 +1197,7 @@ fn component_link_follows_target_reload() {
 
 #[test]
 fn reload_drops_component_links_for_removed_imports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let deepl = block_on(app.load(
         "deepl",
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
@@ -1212,7 +1212,7 @@ fn reload_drops_component_links_for_removed_imports() {
 
 #[test]
 fn component_link_is_a_named_unload_dependent() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let deepl = block_on(app.load(
         "deepl",
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
@@ -1241,7 +1241,10 @@ fn component_link_is_a_named_unload_dependent() {
 
 #[test]
 fn reload_cannot_drop_a_linked_interface_without_function_signatures() {
-    let app = App::builder().engine(EmptySignatureEngine).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(EmptySignatureEngine)
+        .build()
+        .unwrap();
     let provider = block_on(app.load("provider", v0_component())).unwrap();
     let _consumer = block_on(app.load("consumer", writer()).link_component(&provider)).unwrap();
 
@@ -1256,7 +1259,7 @@ fn reload_cannot_drop_a_linked_interface_without_function_signatures() {
 
 #[test]
 fn reload_builder_links_an_import_added_by_the_replacement() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let translator = block_on(app.load(
         "translator",
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
@@ -1276,7 +1279,7 @@ fn reload_builder_links_an_import_added_by_the_replacement() {
 fn reload_component_link_replaces_a_retained_link() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(CallLog(calls.clone()))
         .build()
         .unwrap();
@@ -1296,7 +1299,7 @@ fn reload_component_link_replaces_a_retained_link() {
 
 #[test]
 fn reload_refuses_unsatisfied_replacement_imports() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let service = block_on(app.load(
         "service",
         Component::from_bytes(component_bytes(MARKER_WIT, "service")).unwrap(),
@@ -1312,7 +1315,7 @@ fn reload_refuses_unsatisfied_replacement_imports() {
 fn failed_reload_leaves_old_version_and_emits_nothing() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FailingEngine::after(1))
+        .__custom_engine(FailingEngine::after(1))
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -1339,7 +1342,7 @@ fn failed_reload_leaves_old_version_and_emits_nothing() {
     ));
     assert_failed_reload_unchanged(&service, &events);
 
-    let foreign_app = App::builder().engine(FakeEngine).build().unwrap();
+    let foreign_app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let foreign = block_on(foreign_app.load("foreign", v0_component())).unwrap();
     assert!(matches!(
         block_on(service.reload(writer()).link_component(&foreign)),
@@ -1380,7 +1383,7 @@ fn assert_failed_reload_unchanged(service: &wasm_junction::Loaded, events: &Mute
 
 #[test]
 fn reload_checks_imports_and_preserves_compatible_links() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let translator = block_on(app.load(
         "one",
         Component::from_bytes(component_bytes(TRANSLATOR_V0_WIT, "service")).unwrap(),
@@ -1407,7 +1410,7 @@ fn reload_checks_imports_and_preserves_compatible_links() {
 
 #[test]
 fn derived_typed_handles_share_a_dependency_lease() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let component = Component::from_bytes(component_bytes(
         include_str!("fixtures/handles/wit/package.wit"),
         "plugin",
@@ -1449,7 +1452,7 @@ fn derived_typed_handles_share_a_dependency_lease() {
 
 #[test]
 fn reload_changing_function_shape_is_refused_under_live_handles() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let component = Component::from_bytes(component_bytes(
         include_str!("fixtures/handles/wit/package.wit"),
         "plugin",
@@ -1474,7 +1477,7 @@ fn reload_changing_function_shape_is_refused_under_live_handles() {
 fn unload_pins_an_in_flight_call_and_rejects_new_calls() {
     let state = Arc::new(GenerationState::default());
     let app = App::builder()
-        .engine(GenerationEngine(state.clone()))
+        .__custom_engine(GenerationEngine(state.clone()))
         .build()
         .unwrap();
     let translator = block_on(app.load("translator", component())).unwrap();
@@ -1498,7 +1501,7 @@ fn unload_pins_an_in_flight_call_and_rejects_new_calls() {
 
 #[test]
 fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let loaded = block_on(app.load("translator", component())).unwrap();
 
     block_on(loaded.unload()).unwrap();
@@ -1536,7 +1539,7 @@ fn loaded_handle_operations_refuse_after_unload_and_name_reuse() {
 
 #[test]
 fn reload_all_rejects_duplicate_targets() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let greeter = block_on(app.load("greeter", component())).unwrap();
     let error =
         block_on(app.reload_all([greeter.reload(component()), greeter.reload(component())]))
@@ -1553,7 +1556,7 @@ fn reload_all_rejects_duplicate_targets() {
 fn reload_all_is_atomic_on_signature_mismatch() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -1689,7 +1692,7 @@ fn reload_batch(
 fn compatible_reload_all_refreshes_existing_component_links() {
     let state = Arc::new(GenerationState::default());
     let app = App::builder()
-        .engine(RoutingGenerationEngine(state.clone()))
+        .__custom_engine(RoutingGenerationEngine(state.clone()))
         .build()
         .unwrap();
     let translator = block_on(app.load("translator", v0_component())).unwrap();
@@ -1745,7 +1748,7 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
     }
 
     let app = App::builder()
-        .engine(FailingEngine::after(3))
+        .__custom_engine(FailingEngine::after(3))
         .build()
         .unwrap();
     let first = block_on(app.load("first", component())).unwrap();
@@ -1767,7 +1770,7 @@ fn reload_all_changes_nothing_when_a_later_compile_fails() {
 fn dropped_reload_future_changes_nothing() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(DroppableCompileEngine::new(1))
+        .__custom_engine(DroppableCompileEngine::new(1))
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -1796,7 +1799,7 @@ fn dropped_reload_future_changes_nothing() {
 
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(DroppableCompileEngine::new(3))
+        .__custom_engine(DroppableCompileEngine::new(3))
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -1833,7 +1836,7 @@ fn relink_during_reload_compile_is_kept() {
     let state = Arc::new(CompileState::default());
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(IndexedGatedCompileEngine::new(state.clone(), 4))
+        .__custom_engine(IndexedGatedCompileEngine::new(state.clone(), 4))
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -1873,7 +1876,7 @@ fn relink_during_reload_compile_is_kept() {
 
     let state = Arc::new(CompileState::default());
     let app = App::builder()
-        .engine(IndexedGatedCompileEngine::new(state.clone(), 2))
+        .__custom_engine(IndexedGatedCompileEngine::new(state.clone(), 2))
         .build()
         .unwrap();
     let target = block_on(app.load("target", v0_component())).unwrap();
@@ -1897,7 +1900,7 @@ fn relink_during_reload_compile_is_kept() {
 fn dependent_linked_during_reload_compile() {
     let state = Arc::new(CompileState::default());
     let app = App::builder()
-        .engine(IndexedGatedCompileEngine::new(state.clone(), 1))
+        .__custom_engine(IndexedGatedCompileEngine::new(state.clone(), 1))
         .build()
         .unwrap();
     let translator = block_on(app.load("translator", v0_component())).unwrap();
@@ -1917,7 +1920,7 @@ fn dependent_linked_during_reload_compile() {
 
     let state = Arc::new(CompileState::default());
     let app = App::builder()
-        .engine(IndexedGatedCompileEngine::new(state.clone(), 1))
+        .__custom_engine(IndexedGatedCompileEngine::new(state.clone(), 1))
         .build()
         .unwrap();
     let translator = block_on(app.load("translator", v0_component())).unwrap();
@@ -1971,7 +1974,7 @@ fn pending_writer_load() -> (
 ) {
     let state = Arc::new(CompileState::default());
     let app = App::builder()
-        .engine(IndexedGatedCompileEngine::new(state.clone(), 1))
+        .__custom_engine(IndexedGatedCompileEngine::new(state.clone(), 1))
         .build()
         .unwrap();
     let target = block_on(app.load("translator", v0_component())).unwrap();
@@ -1991,7 +1994,7 @@ fn pending_writer_load() -> (
 fn middleware_observes_load_reload_and_unload_exports() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -2031,7 +2034,7 @@ fn lifecycle_hook_can_change_the_app() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(ReentrantLifecycle {
             actions: actions.clone(),
             events: events.clone(),
@@ -2099,7 +2102,7 @@ fn panicking_batch_event_does_not_stop_lifecycle_delivery() {
     let panic_first = Arc::new(AtomicBool::new(false));
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(PanicFirstReload(panic_first.clone()))
         .middleware(EventLog(events.clone()))
         .build()
@@ -2163,7 +2166,7 @@ fn panicking_batch_event_does_not_stop_lifecycle_delivery() {
 
 #[test]
 fn old_provider_and_generation_dropped_outside_lock() {
-    let app = App::builder().engine(FakeEngine).build().unwrap();
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
     let writer = block_on(
         app.load("writer", writer())
             .link(provided(TRANSLATOR_IMPORT, CallbackProvider(app.clone()))),
@@ -2184,7 +2187,7 @@ fn old_provider_and_generation_dropped_outside_lock() {
 
     let state = Arc::new(CallbackGenerationState::default());
     let app = App::builder()
-        .engine(CallbackGenerationEngine {
+        .__custom_engine(CallbackGenerationEngine {
             compiled: AtomicUsize::new(0),
             state: state.clone(),
         })
@@ -2201,7 +2204,7 @@ fn old_provider_and_generation_dropped_outside_lock() {
 fn provider_drop_panic_during_relink_leaves_links_consistent() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -2236,7 +2239,7 @@ fn provider_drop_panic_during_relink_leaves_links_consistent() {
 fn provider_drop_panic_during_reload_leaves_generation_consistent() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();
@@ -2266,7 +2269,7 @@ fn provider_drop_panic_during_reload_leaves_generation_consistent() {
 fn reload_events_follow_swap_order() {
     let (gate, entered, release) = LifecycleEventGate::new(LifecycleEventKind::Reload);
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(gate.clone())
         .build()
         .unwrap();
@@ -2300,7 +2303,7 @@ fn relink_events_follow_swap_order() {
     let (gate, entered, release) = LifecycleEventGate::new(LifecycleEventKind::Relink);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(gate.clone())
         .middleware(CallLog(calls.clone()))
         .build()
@@ -2334,7 +2337,7 @@ fn relink_events_follow_swap_order() {
 fn unload_events_follow_swap_order() {
     let (gate, entered, release) = LifecycleEventGate::new(LifecycleEventKind::Unload);
     let app = App::builder()
-        .engine(FakeEngine)
+        .__custom_engine(FakeEngine)
         .middleware(gate.clone())
         .build()
         .unwrap();
@@ -2390,7 +2393,7 @@ fn writer_targets(writer: &wasm_junction::Loaded, calls: &Mutex<Vec<Call>>, targ
 fn pending_compilation_does_not_lock_out_old_generation_calls() {
     let state = Arc::new(CompileState::default());
     let app = App::builder()
-        .engine(GatedCompileEngine(state.clone()))
+        .__custom_engine(GatedCompileEngine(state.clone()))
         .build()
         .unwrap();
     let service = block_on(app.load("service", component())).unwrap();
@@ -2415,7 +2418,7 @@ fn pending_compilation_does_not_lock_out_old_generation_calls() {
 #[test]
 fn concurrent_reloads_leave_one_complete_generation() {
     let app = App::builder()
-        .engine(ConcurrentCompileEngine::default())
+        .__custom_engine(ConcurrentCompileEngine::default())
         .build()
         .unwrap();
     let service = block_on(app.load("service", component())).unwrap();
@@ -2440,7 +2443,7 @@ fn relink_vs_unload_linearizable() {
     let provider = v0_component();
     let writer_component = writer();
     for _ in 0..1_000 {
-        let app = App::builder().engine(FakeEngine).build().unwrap();
+        let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
         let deepl = block_on(app.load("deepl", provider.clone())).unwrap();
         let google = block_on(app.load("google", provider.clone())).unwrap();
         let writer = block_on(
@@ -2518,7 +2521,7 @@ fn concurrent_calls_reloads_and_relinks_stress() {
     let state = Arc::new(StressState::default());
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(StressEngine(state.clone()))
+        .__custom_engine(StressEngine(state.clone()))
         .middleware(EventLog(events.clone()))
         .build()
         .unwrap();

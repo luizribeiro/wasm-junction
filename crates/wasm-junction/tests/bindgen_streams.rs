@@ -80,7 +80,7 @@ impl host::Host for Echo {
 
 fn app() -> (App, guest::Guest) {
     let app = App::builder()
-        .engine(support::FakeEngine)
+        .__custom_engine(support::FakeEngine)
         .middleware(TransformStreams)
         .build()
         .unwrap();

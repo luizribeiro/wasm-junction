@@ -349,7 +349,10 @@ mod tests {
 
     fn check(host: &HostProvider) -> IssuerCheck {
         IssuerCheck {
-            app: App::builder().engine(UnusedEngine).build().unwrap(),
+            app: App::builder()
+                .__custom_engine(UnusedEngine)
+                .build()
+                .unwrap(),
             host: host.clone(),
             caller: Caller::Component(Arc::from("signer")),
             invocation: InvocationContext::default(),

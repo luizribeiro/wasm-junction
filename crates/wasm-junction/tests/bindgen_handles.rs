@@ -10,7 +10,10 @@ wasm_junction::bindgen!({ path: "tests/fixtures/handles/wit" });
 
 #[test]
 fn handles_encode_borrowed_arguments_and_decode_every_result_shape() {
-    let app = App::builder().engine(support::FakeEngine).build().unwrap();
+    let app = App::builder()
+        .__custom_engine(support::FakeEngine)
+        .build()
+        .unwrap();
     let component = Component::from_bytes(support::component_bytes(
         include_str!("fixtures/handles/wit/package.wit"),
         "plugin",
