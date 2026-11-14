@@ -35,8 +35,9 @@ use wasm_junction_conformance::{
     resource_component, run, run_chain_relink_then_unload, run_component_link_signature_mismatch,
     run_consent_gate, run_consumer_reload_signature_mismatch, run_cycle, run_dropped_call,
     run_dropped_call_into_a_reloaded_component, run_dropped_nested_call, run_dropped_reload,
-    run_dropped_session_holder, run_dropped_sessions_in_flight, run_dropped_stream_transfer,
-    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
+    run_dropped_session_holder, run_dropped_sessions_in_flight,
+    run_dropped_stream_reader_after_reload, run_dropped_stream_transfer, run_failed_relinks,
+    run_failed_reloads, run_forced_break_and_heal,
     run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
     run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
     run_many_parked_async_calls, run_many_parked_async_calls_then_unload,
@@ -456,6 +457,14 @@ fn stored_next_run_after_outer_drop_and_unload() {
 #[test]
 fn stream_survives_or_aborts_across_forced_unload() {
     block_on(run_stream_across_forced_unload(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn dropped_stream_reader_frees_the_replaced_version() {
+    block_on(run_dropped_stream_reader_after_reload(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

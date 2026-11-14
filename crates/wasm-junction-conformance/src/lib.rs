@@ -75,7 +75,9 @@ pub use runner::{
     run_session_refusals_drop_at_issuer, run_session_signing, run_streams, run_typed_handles,
 };
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
-pub use stream_lifecycle::run_stream_across_forced_unload;
+pub use stream_lifecycle::{
+    run_dropped_stream_reader_after_reload, run_stream_across_forced_unload,
+};
 pub use trace::{
     EXPECTED_CHAIN_RELINK_TRACE, EXPECTED_PINNED_RELOAD_TRACE, EXPECTED_RELINK_TRACE,
     EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,

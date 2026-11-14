@@ -260,3 +260,56 @@ pub async fn run_stream_across_forced_unload(
         ))),
     }
 }
+
+/// Reads part of a journal a component streams to the host, reloads the component, then drops
+/// the reader.
+///
+/// The guest must stop writing the journal and return, and the replaced version must then be
+/// freed.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the guest writes the whole journal or fails, or the
+/// replaced version stays alive.
+pub async fn run_dropped_stream_reader_after_reload(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    const SIZE: u32 = 256 * 1024;
+    let (engine, streams, host) = journal_app(engine).await?;
+    let mut journal = Journal::open(&streams, &host, SIZE).await?;
+    if journal.read_until(READ_FIRST).await?.is_some() {
+        return Err(FixtureError::new(
+            "the journal ended before the component was reloaded",
+        ));
+    }
+    streams
+        .reload(journal_component()?)
+        .await
+        .map_err(FixtureError::source)?;
+    journal.reader = None;
+    host.grant(usize::MAX);
+    let written = journal.returned().await.map_err(FixtureError::source)?;
+    match written.as_slice() {
+        [Val::U32(written)] if *written < SIZE => {}
+        other => {
+            return Err(FixtureError::new(format!(
+                "the guest kept writing to a dropped reader: {other:?}"
+            )));
+        }
+    }
+    streams
+        .call(
+            STREAM_PROBE,
+            "echo-bytes",
+            vec![Val::Bytes(b"note".to_vec())],
+        )
+        .await
+        .map_err(FixtureError::source)?;
+    if engine.is_alive(0) {
+        Err(FixtureError::new(
+            "the replaced version is still held after its journal's reader was dropped",
+        ))
+    } else {
+        Ok(())
+    }
+}
