@@ -421,6 +421,31 @@ pub mod __engine {
 #[cfg(feature = "wasi")]
 pub mod wasi;
 
+/// The Wasmtime engine, which runs components on native targets.
+///
+/// [`AppBuilder::build`] uses it with its defaults.
+///
+/// ```
+/// use wasm_junction::wasmtime::WasmtimeEngine;
+///
+/// let engine = WasmtimeEngine::new()?;
+/// # let _ = engine;
+/// # Ok::<(), wasm_junction::EngineError>(())
+/// ```
+#[cfg(all(feature = "wasmtime", not(target_family = "wasm")))]
+pub mod wasmtime {
+    pub use wasm_junction_wasmtime::WasmtimeEngine;
+}
+
+/// The jco engine, which runs components in the browser.
+///
+/// [`AppBuilder::build`] uses it with its defaults, such as its limit on calls in flight,
+/// [`JcoEngine::max_calls_in_flight`](jco::JcoEngine::max_calls_in_flight).
+#[cfg(all(feature = "jco", target_family = "wasm", target_os = "unknown"))]
+pub mod jco {
+    pub use wasm_junction_jco::JcoEngine;
+}
+
 pub use app::{
     App, AppBuilder, BuildError, InterfaceHandle, LifecycleError, Load, Loaded, LookupError,
     Reload, Unload,
