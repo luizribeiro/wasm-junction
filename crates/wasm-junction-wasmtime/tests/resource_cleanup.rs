@@ -74,7 +74,7 @@ struct Session(u32);
 impl FailingDropHost {
     fn app(&self) -> (App, Loaded) {
         let app = App::builder()
-            .engine(WasmtimeEngine::new().unwrap())
+            .__custom_engine(WasmtimeEngine::new().unwrap())
             .build()
             .unwrap();
         let component = Component::from_bytes(resource_component()).unwrap();

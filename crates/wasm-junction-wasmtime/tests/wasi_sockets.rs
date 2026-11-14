@@ -27,7 +27,7 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
 
 fn load(sockets: bool) -> Loaded {
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     block_on(
@@ -59,7 +59,7 @@ fn sockets_and_name_lookup_are_denied_by_default() {
 #[cfg(feature = "wasi-http")]
 fn http_link_does_not_enable_raw_sockets() {
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = block_on(
@@ -147,7 +147,7 @@ fn tcp_and_udp_streams_open_and_close_invocation_channels() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RecordSocketChannels {
             calls: calls.clone(),
             events: events.clone(),

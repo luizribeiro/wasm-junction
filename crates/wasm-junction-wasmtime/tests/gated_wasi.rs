@@ -455,7 +455,7 @@ impl Middleware for RewritePollable {
 
 fn checked_app(middleware: impl Middleware + 'static) -> (Loaded, tokio::runtime::Runtime) {
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
@@ -734,7 +734,7 @@ fn refused_stream_drop_does_not_emit_channel_close() {
 fn wasi_resources_carry_their_invocation() {
     let seen = Arc::new(Mutex::new(None));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RecordResourceScope(seen.clone()))
         .build()
         .unwrap();
@@ -812,7 +812,7 @@ fn refused_write_is_a_guest_stream_error() {
 fn rewritten_write_bytes_reach_wasmtime_wasi() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RewriteOversizedWrite)
         .middleware(RecordWriteBytes(seen.clone()))
         .build()
@@ -911,7 +911,7 @@ fn unscoped_error_handle_is_refused() {
 fn pollable_drop_is_a_call_and_an_event() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RecordPollableDrop(seen.clone()))
         .build()
         .unwrap();
@@ -942,7 +942,7 @@ fn stdout_getter_opens_one_channel_and_drop_closes_it() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RecordChannels {
             calls: calls.clone(),
             events: events.clone(),
@@ -987,7 +987,7 @@ fn wasi_narrowing_relink_in_flight_vs_next_call() {
     let socket_gate =
         ConsentGate::new("wasi:sockets/tcp-create-socket@0.2.12", "create-tcp-socket");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(file_gate.clone())
         .middleware(socket_gate.clone())
         .build()
@@ -1107,7 +1107,7 @@ fn assert_in_flight_socket_succeeded(values: &Vals) {
 fn every_function_in_each_gated_wit_interface_has_a_gate() {
     let seen = Arc::new(Mutex::new(BTreeSet::new()));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RecordGates(seen.clone()))
         .build()
         .unwrap();

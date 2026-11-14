@@ -19,7 +19,7 @@ const SAMPLES: usize = 5;
 
 fn main() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let greeter = block_on(

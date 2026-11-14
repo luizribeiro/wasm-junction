@@ -35,7 +35,7 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
 
 fn load(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
@@ -50,7 +50,7 @@ fn load(middleware: impl Middleware + 'static) -> Loaded {
 #[test]
 fn http_imports_are_missing_without_the_http_provider() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let error = block_on(
@@ -73,7 +73,7 @@ fn http_imports_are_missing_without_the_http_provider() {
 #[test]
 fn http_grant_across_reload() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let loaded = block_on(
@@ -270,7 +270,7 @@ impl Middleware for ObservePolicyHeader {
 fn p2_header_edits_reach_later_middleware_and_the_wire() {
     let observed = Arc::new(Mutex::new(false));
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(AddPolicyHeader)
         .middleware(ObservePolicyHeader(observed.clone()))
         .build()
@@ -601,7 +601,7 @@ impl Middleware for RefuseHttpVersions {
 fn one_middleware_refuses_both_http_versions() {
     let seen = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(RefuseHttpVersions(seen.clone()))
         .build()
         .unwrap();

@@ -70,7 +70,7 @@ fn middleware_can_filter_destinations_and_observe_stream_context() {
     let port = LoopbackPeer::tcp_echo().port;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(SocketPolicy {
             blocked_port: 1,
             calls: calls.clone(),

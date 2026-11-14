@@ -72,7 +72,7 @@ impl Middleware for RewriteHandle {
 
 fn assert_invalid_handle(export: &str, target: &'static str, replacement: InvalidHandle) {
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RewriteHandle {
             target,
             replacement,

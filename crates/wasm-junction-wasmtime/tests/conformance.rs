@@ -221,7 +221,7 @@ impl Provider for UncalledProvider {
 #[test]
 fn real_component_signature_mismatch_is_refused_at_load() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let provided = provided_with_signatures(
@@ -547,7 +547,7 @@ fn call_completes_while_reload_compiles_on_a_current_thread_runtime() {
         .build()
         .unwrap();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let greeter = runtime
@@ -658,7 +658,7 @@ fn repeated_reloads_with_calls_pinned_to_each() {
             let third_host = ReloadHost::default();
             let trace = Trace::default();
             let app = App::builder()
-                .engine(engine.clone())
+                .__custom_engine(engine.clone())
                 .middleware(trace.clone())
                 .build()
                 .unwrap();
@@ -771,7 +771,7 @@ fn guests_cannot_use_resource_handles_they_do_not_hold() {
 fn completed_invocation_cleans_up_retained_host_resources() {
     let host = ResourceHost::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
@@ -789,7 +789,7 @@ fn completed_invocation_cleans_up_retained_host_resources() {
 fn resources_cross_guest_exports_as_borrows_and_owned_values() {
     let host = ResourceHost::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
@@ -855,7 +855,7 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
 fn in_flight_resource_calls_never_reach_a_reused_name() {
     let gate = ConsentGate::new(RESOURCE_HOST, "[constructor]session");
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(gate.clone())
         .build()
         .unwrap();
@@ -898,7 +898,7 @@ fn in_flight_resource_calls_never_reach_a_reused_name() {
 fn guest_created_resources_return_normally() {
     let host = ResourceHost::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
@@ -947,7 +947,7 @@ impl Provider for DuplicateResourceResults {
 #[test]
 fn duplicate_owned_resource_results_are_refused() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
@@ -987,7 +987,7 @@ impl Provider for WrongResourceResult {
 #[test]
 fn provider_resource_results_match_the_import_signature() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = Component::from_bytes(resource_component()).unwrap();
@@ -1084,7 +1084,7 @@ impl Middleware for EnvironmentBehavior {
 #[cfg(feature = "wasi")]
 fn wasi_imports_are_missing_without_the_provider() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = Component::from_bytes(WASI_COMPONENT).unwrap();
@@ -1102,7 +1102,7 @@ fn wasi_imports_are_missing_without_the_provider() {
 #[cfg(feature = "wasi")]
 fn component_wasi_link_executes_without_an_app_wide_provider() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let linked = block_on(
@@ -1125,7 +1125,7 @@ fn component_wasi_link_executes_without_an_app_wide_provider() {
 #[cfg(feature = "wasi")]
 fn cloned_wasi_providers_have_independent_configuration() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let provider = wasm_junction::wasi::provider();
@@ -1157,7 +1157,7 @@ fn cloned_wasi_providers_have_independent_configuration() {
 #[cfg(feature = "wasi")]
 fn wasi_links_are_isolated_empty_by_default_and_live() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let provider = wasm_junction::wasi::provider();
@@ -1218,7 +1218,7 @@ fn relinking_does_not_change_an_in_flight_invocation() {
         barrier: Arc::new(Barrier::new(2)),
     };
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(pause.clone())
         .build()
         .unwrap();
@@ -1271,7 +1271,7 @@ fn unloaded_wasi_caller_rejects_reused_name_settings() {
         barrier: Arc::new(Barrier::new(2)),
     };
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(pause.clone())
         .build()
         .unwrap();
@@ -1307,7 +1307,7 @@ fn unloaded_wasi_caller_rejects_reused_name_settings() {
 fn wasi_relink_captured_per_hop() {
     let gate = ConsentGate::new(ROUTE_GATE, "wait");
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(gate.clone())
         .build()
         .unwrap();
@@ -1372,7 +1372,7 @@ fn wasi_relink_captured_per_hop() {
 fn environment_gate_traces_refuses_and_rewrites() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(EnvironmentBehavior(calls.clone()))
         .build()
         .unwrap();
@@ -1479,7 +1479,7 @@ fn wit_error_provider_refusal_and_guest_trap_remain_distinct() {
 #[test]
 fn common_guest_traps_have_portable_codes() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = block_on(app.load(
@@ -1639,7 +1639,7 @@ fn nested_routed_call_can_await_on_a_current_thread_tokio_runtime() {
         .build()
         .unwrap();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(AwaitRoutedCall)
         .build()
         .unwrap();
@@ -1677,7 +1677,7 @@ fn refusal_in_a_routed_callee_stops_its_later_import() {
     let refusals = Arc::new(AtomicUsize::new(0));
     let host = RoutedHost::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(RefuseDecoration(refusals.clone()))
         .build()
         .unwrap();
@@ -1703,7 +1703,7 @@ fn cyclic_routed_calls_stop_at_the_depth_limit() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let cycle_back = CycleBack::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .max_call_depth(3)
         .middleware(RecordCalls(calls.clone()))
         .build()
@@ -1738,7 +1738,7 @@ fn wasi_gate_can_await_on_a_current_thread_tokio_runtime() {
         .unwrap();
     let awaits = Arc::new(AtomicUsize::new(0));
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(AwaitTokioTimer(awaits.clone()))
         .build()
         .unwrap();
@@ -1779,7 +1779,7 @@ fn guest_thread_sleep_uses_a_gated_pollable() {
         .build()
         .unwrap();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime
@@ -1822,7 +1822,7 @@ fn middleware_can_await_a_timer_during_a_plain_import() {
     let waited = Arc::new(AtomicBool::new(false));
     let host = FixtureHost::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(AwaitTimer(waited.clone()))
         .build()
         .unwrap();

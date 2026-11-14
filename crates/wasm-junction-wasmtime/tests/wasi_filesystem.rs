@@ -45,7 +45,7 @@ impl Drop for TestDirectory {
 
 fn app(provider: WasiProvider) -> (Loaded, tokio::runtime::Runtime) {
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -117,7 +117,7 @@ fn observed_app(
     provider: WasiProvider,
 ) -> (Loaded, tokio::runtime::Runtime) {
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(ObserveFilesystem { refuse_open, seen })
         .build()
         .unwrap();
@@ -156,7 +156,7 @@ impl Middleware for RebuildFilesystemCall {
 fn rebuilding_a_wasi_call_without_engine_facts_is_refused() {
     let directory = TestDirectory::new("filesystem-rebuilt-call");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RebuildFilesystemCall)
         .build()
         .unwrap();
@@ -211,7 +211,7 @@ fn preopens_default_empty_and_live_configuration_is_readable() {
 fn reload_can_add_filesystem_imports_with_a_fresh_wasi_provider() {
     let directory = TestDirectory::with_contents("filesystem-reload", "reloaded note");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -294,7 +294,7 @@ impl SnapshotFixture {
     fn new() -> Self {
         let gate = ConsentGate::new(RELOAD_EXPORT, "read");
         let app = App::builder()
-            .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+            .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
             .middleware(gate.clone())
             .build()
             .unwrap();
@@ -384,7 +384,7 @@ fn in_flight_file_read_never_uses_a_reused_name_preopen() {
     let bob = TestDirectory::with_contents("reuse-bob", "bob's note");
     let gate = ConsentGate::new("wasi:filesystem/preopens@0.2.12", "get-directories");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(gate.clone())
         .build()
         .unwrap();
@@ -445,7 +445,7 @@ fn identical_components_keep_separate_environment_and_preopens() {
     let first_directory = TestDirectory::with_contents("isolation-first", "first note");
     let second_directory = TestDirectory::with_contents("isolation-second", "second note");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -490,7 +490,7 @@ fn identical_components_keep_separate_environment_and_preopens() {
 fn reload_keeps_wasi_configuration_and_unload_drops_it() {
     let directory = TestDirectory::with_contents("lifecycle", "retained note");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -737,7 +737,7 @@ fn filesystem_streams_open_and_close_invocation_channels() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RecordChannels {
             calls: calls.clone(),
             events: events.clone(),
@@ -834,7 +834,7 @@ impl Middleware for RewriteHandle {
 fn assert_invalid_handle(export: &str, target: &'static str, replacement: InvalidHandle) {
     let directory = TestDirectory::new(export);
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(RewriteHandle {
             target,
             replacement,

@@ -114,7 +114,7 @@ fn host_streams_reach_the_guest_and_close_on_early_drop() {
         .block_on(async {
             let host = StreamHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -203,7 +203,7 @@ fn open_guest_stream_is_aborted_when_its_store_ends() {
         .block_on(async {
             let host = RetainHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -238,7 +238,7 @@ fn string_streams_cross_imports_and_exports_in_order() {
         .block_on(async {
             let host = ValueStreamHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -304,7 +304,7 @@ fn nested_value_streams_round_trip_and_middleware_filters_items() {
         .block_on(async {
             let host = ValueStreamHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -393,7 +393,7 @@ fn resource_stream_items_are_checked_as_invocation_handles() {
         .block_on(async {
             let host = ResourceHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -445,7 +445,7 @@ fn later_invalid_resource_stream_item_cleans_earlier_items() {
         .block_on(async {
             let host = InvalidResourceStreamHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -475,7 +475,7 @@ fn guest_resource_conversion_failure_aborts_the_host_stream() {
         .block_on(async {
             let host = InvalidResourceStreamHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -518,7 +518,7 @@ fn unsupported_stream_items_are_refused_at_load_without_poisoning_the_app() {
         .block_on(async {
             let host = StreamHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let provider = host.provided();
@@ -624,7 +624,7 @@ fn poisoned_invocation_blocks_further_stream_effects() {
         .block_on(async {
             let host = PoisonHost::default();
             let app = App::builder()
-                .engine(WasmtimeEngine::new().unwrap())
+                .__custom_engine(WasmtimeEngine::new().unwrap())
                 .build()
                 .unwrap();
             let component = app
@@ -663,7 +663,7 @@ fn guest_reads_the_first_chunk_before_requesting_the_second() {
         .unwrap();
     let host = StreamHost::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime

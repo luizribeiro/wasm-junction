@@ -146,7 +146,7 @@ fn poll_until<F: Future>(
 fn summaries_finishing_while_their_answer_arrives_on_another_thread_end_once() {
     let ends = Ends::default();
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(ends.clone())
         .middleware(AnsweredElsewhere)
         .build()
@@ -205,7 +205,7 @@ fn calls_dropped_on_many_threads_after_their_session_opened_each_drop_it_once() 
     let ends = Ends::default();
     let keys = SessionKeys::new("key-1");
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(ends.clone())
         .middleware(HoldOpened)
         .build()

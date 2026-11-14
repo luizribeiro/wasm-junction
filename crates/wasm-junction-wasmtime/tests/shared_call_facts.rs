@@ -148,7 +148,7 @@ impl Drop for NotesDirectory {
 
 fn loaded(notes: &NotesDirectory, policy: impl Middleware + 'static) -> (App, agent::Agent) {
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .middleware(policy)
         .build()
         .unwrap();
@@ -230,7 +230,7 @@ fn routed_components_use_only_their_own_wasi_configuration() {
     let agent_directory = ConfigDirectory::new("caller", "caller note");
     let notes_directory = ConfigDirectory::new("callee", "callee note");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let notes_tools = block_on(

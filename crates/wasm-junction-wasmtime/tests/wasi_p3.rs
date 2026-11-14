@@ -68,7 +68,7 @@ fn block_on<F: IntoFuture>(future: F) -> F::Output {
 #[cfg(not(feature = "wasi-p3"))]
 fn p3_imports_are_missing_when_the_feature_is_disabled() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = Component::from_bytes(COMPONENT).unwrap();
@@ -116,7 +116,7 @@ impl Middleware for WaitBehavior {
 #[cfg(feature = "wasi-p3")]
 fn p3_app(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
@@ -144,7 +144,7 @@ impl Middleware for Pass {
 #[cfg(feature = "wasi-p3")]
 fn filesystem_app(middleware: impl Middleware + 'static, directory: &TestDirectory) -> Loaded {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
@@ -170,7 +170,7 @@ fn wasi_narrowing_relink_in_flight_vs_next_call() {
     );
     let socket_gate = ConsentGate::new("wasi:sockets/types@0.3.0", "[static]tcp-socket.create");
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(file_gate.clone())
         .middleware(socket_gate.clone())
         .build()
@@ -273,7 +273,7 @@ fn assert_in_flight_socket_succeeded(values: &Vals) {
 #[cfg(feature = "wasi-p3")]
 fn sockets_app(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
@@ -1021,7 +1021,7 @@ fn dropping_directory_listing_stops_its_pump_and_preserves_the_next_call() {
 #[cfg(feature = "wasi-p3")]
 fn preview_3_environment_and_arguments_match_preview_2() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let provider = wasm_junction::wasi::provider()
@@ -1709,7 +1709,7 @@ fn p3_wit_functions() -> BTreeSet<(String, String)> {
 #[cfg(feature = "wasi-p3")]
 fn ungated_p3_interfaces_remain_missing() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
 

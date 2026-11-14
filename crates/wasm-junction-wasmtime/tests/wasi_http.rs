@@ -48,7 +48,7 @@ async fn connection_closes(server: &HttpServer) -> bool {
 
 fn load(middleware: impl Middleware + 'static) -> Loaded {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(middleware)
         .build()
         .unwrap();
@@ -581,7 +581,7 @@ fn trailer_future_cannot_be_reused_after_its_invocation() {
 #[test]
 fn http_imports_are_missing_without_the_http_provider() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let error = block_on(
@@ -598,7 +598,7 @@ fn http_imports_are_missing_without_the_http_provider() {
 #[test]
 fn http_grant_across_reload() {
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let loaded = block_on(
@@ -678,7 +678,7 @@ fn http_agent(app: &App) -> Loaded {
 fn gated_app() -> (App, ConsentGate) {
     let gate = ConsentGate::new("wasi:http/types@0.3.0", "[static]fields.from-list");
     let app = App::builder()
-        .engine(WasmtimeEngine::new().unwrap())
+        .__custom_engine(WasmtimeEngine::new().unwrap())
         .middleware(gate.clone())
         .build()
         .unwrap();

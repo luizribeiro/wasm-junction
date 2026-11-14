@@ -91,7 +91,7 @@ fn main() {
     let ungated = Ungated::new();
     let gated = runtime.block_on(async {
         let app = App::builder()
-            .engine(WasmtimeEngine::new().unwrap())
+            .__custom_engine(WasmtimeEngine::new().unwrap())
             .build()
             .unwrap();
         app.load(

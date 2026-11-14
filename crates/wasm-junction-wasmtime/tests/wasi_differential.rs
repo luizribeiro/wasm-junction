@@ -343,7 +343,7 @@ fn gated_and_plain_wasi_match_for_standard_interfaces() {
         .build()
         .unwrap();
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime
@@ -379,7 +379,7 @@ fn gated_and_plain_filesystems_match_on_temporary_directories() {
         .build()
         .unwrap();
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime
@@ -416,7 +416,7 @@ fn gated_and_plain_tcp_and_udp_sockets_match() {
     let gated_peers = (LoopbackPeer::tcp_echo(), LoopbackPeer::udp_echo());
     let plain_peers = (LoopbackPeer::tcp_echo(), LoopbackPeer::udp_echo());
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime
@@ -448,7 +448,7 @@ fn gated_and_plain_wasi_match_for_preview_3_interfaces() {
         .build()
         .unwrap();
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime
@@ -484,7 +484,7 @@ fn gated_and_plain_preview_2_outgoing_http_match() {
     let gated_server = support::HttpServer::start(b"differential-p2");
     let plain_server = support::HttpServer::start(b"differential-p2");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime
@@ -526,7 +526,7 @@ fn gated_and_plain_outgoing_http_match() {
     let gated_server = support::HttpServer::start(b"differential");
     let plain_server = support::HttpServer::start(b"differential");
     let app = App::builder()
-        .engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
+        .__custom_engine(wasm_junction_wasmtime::WasmtimeEngine::new().unwrap())
         .build()
         .unwrap();
     let component = runtime

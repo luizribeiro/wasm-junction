@@ -37,7 +37,7 @@ impl Middleware for Counting {
 }
 
 pub(crate) async fn loaded(middleware: Option<Counting>) -> Loaded {
-    let builder = App::builder().engine(WasmtimeEngine::new().unwrap());
+    let builder = App::builder().__custom_engine(WasmtimeEngine::new().unwrap());
     let app = add_middleware(builder, middleware).build().unwrap();
     app.load(
         "dispatch",
