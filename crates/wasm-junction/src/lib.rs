@@ -218,6 +218,33 @@
 //! component links or live typed handles depend on the component, unless you choose
 //! [`Reload::force`] or [`Unload::force`].
 //!
+//! # Engines
+//!
+//! [`AppBuilder::build`] picks the engine for the target, so the same application code runs in
+//! both places:
+//!
+//! - natively, [Wasmtime](https://wasmtime.dev) runs components, with WASI;
+//! - on `wasm32-unknown-unknown`, [jco](https://github.com/bytecodealliance/jco) runs them in
+//!   the browser: Chromium, Firefox and Safari 27 or newer, which have JavaScript Promise
+//!   Integration. It provides no WASI and refuses WASI links at load time.
+//!
+//! In the browser, at most 32 calls run at once by default. A call over the limit fails at once
+//! with [`CallErrorKind::Unavailable`], after its middleware ran and before the guest runs. The
+//! [`wasm-junction-jco`] documentation explains the limit.
+//!
+//! [`wasm-junction-jco`]: https://docs.rs/wasm-junction-jco
+//!
+//! | Feature     | Default | Enables                                                             |
+//! | ----------- | ------- | ------------------------------------------------------------------- |
+//! | `wasmtime`  | yes     | The Wasmtime engine on native targets.                              |
+//! | `jco`       | yes     | The jco engine on `wasm32-unknown-unknown`.                         |
+//! | `wasi`      | yes     | WASI Preview 2 on Wasmtime, linked with [`wasi::provider()`].       |
+//! | `wasi-p3`   | no      | WASI Preview 3 interfaces on Wasmtime. Implies `wasi`.              |
+//! | `wasi-http` | no      | Outgoing HTTP, linked with [`wasi::http::provider()`]. Implies `wasi`. |
+//!
+//! Without an engine for the target, [`AppBuilder::build`] fails with
+//! [`BuildError::MissingEngine`].
+//!
 #![cfg_attr(feature = "wasi", doc = "[`wasi::provider()`]: crate::wasi::provider")]
 #![cfg_attr(
     not(feature = "wasi"),
