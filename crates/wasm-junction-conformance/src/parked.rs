@@ -25,41 +25,65 @@ struct HeldState {
     journal: Vec<String>,
 }
 
-/// Parks every decoration of [`HELD`] text until released, as a review queue would, and journals
-/// parked decorations that were dropped and how each invocation ended.
-#[derive(Clone, Default)]
-struct HeldDecorations(Arc<Mutex<HeldState>>);
+/// Parks every call it holds until released, as a review queue would, and journals held calls
+/// that were dropped and how each invocation ended.
+#[derive(Clone)]
+pub(crate) struct HeldCalls {
+    state: Arc<Mutex<HeldState>>,
+    label: &'static str,
+    holds: fn(&Call) -> bool,
+}
 
-/// One parked decoration, which journals being dropped before its release.
-struct Parked(HeldDecorations);
+/// One parked call, which journals being dropped before its release.
+struct Parked(HeldCalls);
 
 impl Drop for Parked {
     fn drop(&mut self) {
         let mut state = self.0.lock();
         state.parked -= 1;
         if !state.released {
-            state.journal.push("decoration dropped".to_owned());
+            state.journal.push(format!("{} dropped", self.0.label));
         }
     }
 }
 
-impl HeldDecorations {
+impl HeldCalls {
+    /// Holds the calls `holds` selects, journaling each one dropped as a dropped `label`.
+    pub(crate) fn new(label: &'static str, holds: fn(&Call) -> bool) -> Self {
+        Self {
+            state: Arc::default(),
+            label,
+            holds,
+        }
+    }
+
+    /// Holds every decoration of [`HELD`] text.
+    fn decorations() -> Self {
+        Self::new("decoration", |call| {
+            call.interface() == DECORATION
+                && call
+                    .args()
+                    .get("text")
+                    .is_ok_and(|text| text == &Val::from(HELD))
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, HeldState> {
-        match self.0.lock() {
+        match self.state.lock() {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         }
     }
 
-    fn parked(&self) -> usize {
+    pub(crate) fn parked(&self) -> usize {
         self.lock().parked
     }
 
-    fn journal(&self) -> Vec<String> {
+    pub(crate) fn journal(&self) -> Vec<String> {
         self.lock().journal.clone()
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         let wakers = {
             let mut state = self.lock();
             state.released = true;
@@ -87,9 +111,9 @@ impl HeldDecorations {
     }
 }
 
-impl Middleware for HeldDecorations {
+impl Middleware for HeldCalls {
     async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
-        if call.interface() == DECORATION && call.args().get("text")? == &Val::from(HELD) {
+        if (self.holds)(&call) {
             let _parked = self.park();
             self.until_released().await;
         }
@@ -108,14 +132,18 @@ impl Middleware for HeldDecorations {
     }
 }
 
-async fn routed_app(
+/// Loads a writer linked to a translator that decorates through `host`, with each of `held` as
+/// middleware.
+pub(crate) async fn routed_app(
     engine: impl Engine + 'static,
-    held: &HeldDecorations,
+    held: &[&HeldCalls],
     host: &RoutedHost,
 ) -> Result<(Loaded, Loaded), FixtureError> {
-    let app = App::builder()
-        .engine(engine)
-        .middleware(held.clone())
+    let app = held
+        .iter()
+        .fold(App::builder().engine(engine), |builder, held| {
+            builder.middleware((*held).clone())
+        })
         .build()
         .map_err(FixtureError::source)?;
     let translator = app
@@ -137,7 +165,7 @@ async fn routed_app(
     Ok((writer, translator))
 }
 
-fn expect_journal(held: &HeldDecorations, expected: &[&str]) -> Result<(), FixtureError> {
+pub(crate) fn expect_journal(held: &HeldCalls, expected: &[&str]) -> Result<(), FixtureError> {
     let journal = held.journal();
     if journal == expected {
         Ok(())
@@ -159,9 +187,9 @@ fn expect_journal(held: &HeldDecorations, expected: &[&str]) -> Result<(), Fixtu
 /// Returns [`FixtureError`] if setup fails, the cleanup happens in another order, or the
 /// provider decorates the dropped text.
 pub async fn run_dropped_nested_call(engine: impl Engine + 'static) -> Result<(), FixtureError> {
-    let held = HeldDecorations::default();
+    let held = HeldCalls::decorations();
     let host = RoutedHost::default();
-    let (writer, _translator) = routed_app(engine, &held, &host).await?;
+    let (writer, _translator) = routed_app(engine, &[&held], &host).await?;
     {
         let call = writer.call(WRITER, "write", vec![Val::from(HELD)]);
         let mut call = std::pin::pin!(call);
@@ -187,13 +215,12 @@ pub async fn run_dropped_nested_call(engine: impl Engine + 'static) -> Result<()
     Ok(())
 }
 
-type PendingCall<'a> = Pin<Box<dyn Future<Output = Result<Vals, CallError>> + 'a>>;
+pub(crate) type PendingCall<'a> = Pin<Box<dyn Future<Output = Result<Vals, CallError>> + 'a>>;
 
-/// Polls every call until `parked` decorations wait, failing if any call completes.
-async fn park_all(
+/// Polls every call until `parked` holds, failing if any call completes.
+pub(crate) async fn park_all(
     calls: &mut [PendingCall<'_>],
-    held: &HeldDecorations,
-    parked: usize,
+    parked: impl Fn() -> bool,
 ) -> Result<(), FixtureError> {
     poll_fn(|context| {
         for call in calls.iter_mut() {
@@ -203,7 +230,7 @@ async fn park_all(
                 ))));
             }
         }
-        if held.parked() == parked {
+        if parked() {
             Poll::Ready(Ok(()))
         } else {
             Poll::Pending
@@ -218,15 +245,15 @@ async fn run_many_parked_calls(
 ) -> Result<(), FixtureError> {
     const PARKED: usize = 8;
     const COMPLETED: usize = 4;
-    let held = HeldDecorations::default();
+    let held = HeldCalls::decorations();
     let host = RoutedHost::default();
-    let (_writer, translator) = routed_app(engine, &held, &host).await?;
+    let (_writer, translator) = routed_app(engine, &[&held], &host).await?;
     let mut parked = (0..PARKED)
         .map(|_| -> PendingCall<'_> {
             Box::pin(translator.call(TRANSLATOR, function, vec![Val::from(HELD)]))
         })
         .collect::<Vec<_>>();
-    park_all(&mut parked, &held, PARKED).await?;
+    park_all(&mut parked, || held.parked() == PARKED).await?;
 
     for _ in 0..COMPLETED {
         translator
