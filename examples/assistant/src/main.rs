@@ -5,6 +5,7 @@
 
 mod bindings;
 mod console;
+mod credential;
 mod path;
 mod policy;
 mod settings;
@@ -17,6 +18,7 @@ use std::path::Path;
 
 use bindings::agent::{Agent, Message, Role};
 use console::Console;
+use credential::ModelCredential;
 use policy::{Policy, PolicyMiddleware};
 use settings::Settings;
 use tokio::sync::mpsc;
@@ -65,7 +67,10 @@ async fn repl(
         verbose,
     )
     .with_consent(consent);
-    let app = configure(AppBuilder::default().middleware(middleware)).build()?;
+    let credential = ModelCredential::new("agent", settings.endpoint().clone(), settings.api_key());
+    let app = configure(AppBuilder::default().middleware(middleware))
+        .middleware(credential)
+        .build()?;
     let notes_tools = app
         .load("notes-tools", Component::from_bytes(NOTES_TOOLS)?)
         .link(settings.wasi(policy.environment("notes-tools"))?.preopen(

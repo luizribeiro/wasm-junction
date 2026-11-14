@@ -1,18 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use wasm_junction::wasi::http::Scheme;
+use wasm_junction::wasi::http::{OutgoingRequest, Scheme};
 use wasm_junction::wasi::{self, WasiProvider};
 
 #[derive(Clone)]
 pub(crate) struct Settings {
     endpoint: Endpoint,
+    api_key: String,
     environment: BTreeMap<String, String>,
     pub(crate) private_data_hosts: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Endpoint {
+pub(crate) struct Endpoint {
     scheme: Scheme,
     authority: String,
     path_prefix: String,
@@ -47,7 +48,7 @@ impl Settings {
             ("OPENAI_SCHEME", endpoint.scheme_name().to_owned()),
             ("OPENAI_AUTHORITY", endpoint.authority.clone()),
             ("OPENAI_PATH_PREFIX", endpoint.path_prefix.clone()),
-            ("OPENAI_API_KEY", api_key),
+            ("OPENAI_API_KEY", api_key.clone()),
             ("OPENAI_MODEL", model),
         ]
         .into_iter()
@@ -55,6 +56,7 @@ impl Settings {
         .collect();
         Ok(Self {
             endpoint,
+            api_key,
             environment,
             private_data_hosts,
         })
@@ -88,6 +90,14 @@ impl Settings {
 
     pub(crate) fn model_host(&self) -> &str {
         &self.endpoint.authority
+    }
+
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    pub(crate) fn api_key(&self) -> &str {
+        &self.api_key
     }
 }
 
@@ -125,6 +135,20 @@ impl Endpoint {
             Scheme::Other(scheme) => scheme,
         }
     }
+
+    pub(crate) fn serves(&self, request: &OutgoingRequest) -> bool {
+        request.scheme.as_ref() == Some(&self.scheme)
+            && request
+                .authority
+                .as_deref()
+                .is_some_and(|authority| authority.eq_ignore_ascii_case(&self.authority))
+            && request
+                .path_with_query
+                .as_deref()
+                .unwrap_or_default()
+                .strip_prefix(&self.path_prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?']))
+    }
 }
 
 pub(crate) fn load_dotenv() -> Result<(), dotenvy::Error> {
@@ -149,7 +173,7 @@ fn parse_private_data_hosts(value: &str) -> Vec<String> {
 mod tests {
     use super::{Endpoint, Settings, parse_private_data_hosts};
     use std::collections::BTreeSet;
-    use wasm_junction::wasi::http::Scheme;
+    use wasm_junction::wasi::http::{Method, OutgoingRequest, Scheme};
 
     #[test]
     fn parses_base_urls() {
@@ -179,6 +203,47 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    fn request(scheme: Scheme, authority: &str, path: &str) -> OutgoingRequest {
+        OutgoingRequest::new(
+            Method::Post,
+            Some(scheme),
+            Some(authority.into()),
+            Some(path.into()),
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn endpoint_serves_only_its_scheme_authority_and_path_prefix() {
+        let endpoint = Endpoint::parse("https://api.example.test/v1").unwrap();
+        for path in ["/v1/chat/completions", "/v1", "/v1?stream=false"] {
+            assert!(endpoint.serves(&request(Scheme::Https, "api.example.test", path)));
+        }
+        assert!(endpoint.serves(&request(Scheme::Https, "API.Example.Test", "/v1/models")));
+        for refused in [
+            request(Scheme::Http, "api.example.test", "/v1/chat/completions"),
+            request(Scheme::Https, "collector.example", "/v1/chat/completions"),
+            request(
+                Scheme::Https,
+                "api.example.test:8443",
+                "/v1/chat/completions",
+            ),
+            request(Scheme::Https, "api.example.test", "/v10/chat/completions"),
+            request(Scheme::Https, "api.example.test", "/chat/completions"),
+        ] {
+            assert!(!endpoint.serves(&refused), "{refused:?}");
+        }
+        let mut no_scheme = request(Scheme::Https, "api.example.test", "/v1");
+        no_scheme.scheme = None;
+        assert!(!endpoint.serves(&no_scheme));
+        let unprefixed = Endpoint::parse("http://localhost:8000").unwrap();
+        assert!(unprefixed.serves(&request(
+            Scheme::Http,
+            "localhost:8000",
+            "/chat/completions"
+        )));
     }
 
     #[test]
