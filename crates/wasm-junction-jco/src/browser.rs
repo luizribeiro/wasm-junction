@@ -734,6 +734,9 @@ impl Bridge {
     }
 
     async fn cleanup(&self) -> Result<(), CallError> {
+        self.call
+            .imports
+            .abort(&js_sys::Error::new("the call ended before this import").into());
         self.call.abort_streams(&self.resources);
         self.release_guest_streams();
         let mut failures = self.finish_closing_streams().await;

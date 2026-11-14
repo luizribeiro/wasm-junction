@@ -30,17 +30,18 @@ use wasm_junction::{
     Response, Signature, TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
-    CYCLE_A, CYCLE_B, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost, LifecycleStressShape,
-    NAMED_VALUE_STREAM_PROBE, PoisonHost, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter,
-    ReloadHost, ResourceHost, RetainHost, RoutedFixture, RoutedHost, STREAM_PROBE, SUMMARIZER,
-    StreamHost, TRANSLATOR, TRAP_PROBE, Trace, VALUE_STREAM_PROBE, ValueStreamHost, WRITER,
-    component, cycle_a_component, cycle_b_component, dispatch_component,
-    named_value_stream_component, reload_v1_component, reload_v2_component, reload_v3_component,
-    resource_component, resource_stream_component, run_chain_relink_then_unload,
-    run_component_link_signature_mismatch, run_consumer_reload_signature_mismatch, run_cycle,
-    run_default, run_dropped_call, run_dropped_nested_call, run_dropped_reload,
-    run_dropped_session_holder, run_dropped_sessions_in_flight, run_dropped_stream_transfer,
-    run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
+    ABANDONER, CYCLE_A, CYCLE_B, ConsentGate, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost,
+    LifecycleStressShape, NAMED_VALUE_STREAM_PROBE, NOTES, PoisonHost, RESOURCE_CLIENT,
+    RESOURCE_HOST, ReadJournal, ReloadGreeter, ReloadHost, ResourceHost, RetainHost, RoutedFixture,
+    RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR, TRAP_PROBE, Trace,
+    VALUE_STREAM_PROBE, ValueStreamHost, WRITER, abandoner_component, component, cycle_a_component,
+    cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
+    reload_v2_component, reload_v3_component, resource_component, resource_stream_component,
+    run_chain_relink_then_unload, run_component_link_signature_mismatch,
+    run_consumer_reload_signature_mismatch, run_cycle, run_default, run_dropped_call,
+    run_dropped_nested_call, run_dropped_reload, run_dropped_session_holder,
+    run_dropped_sessions_in_flight, run_dropped_stream_transfer, run_failed_relinks,
+    run_failed_reloads, run_forced_break_and_heal, run_guest_abandoned_import,
     run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_many_parked_async_calls,
     run_many_parked_sync_calls, run_name_reuse_during_call, run_pinned_caller_imports,
     run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
@@ -881,6 +882,60 @@ async fn many_parked_sync_calls_drop_while_others_complete() {
 #[wasm_bindgen_test]
 async fn many_parked_async_calls_drop_while_others_complete() {
     run_many_parked_async_calls(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+#[ignore = "jco tells the host nothing when a guest cancels an import, so the import runs until \
+            its call ends; see an_import_the_guest_cancels_runs_until_its_call_ends"]
+async fn an_import_the_guest_cancels_is_dropped_before_the_guest_carries_on() {
+    run_guest_abandoned_import(JcoEngine::new()).await.unwrap();
+}
+
+/// jco's `subtask.cancel` only marks a cancelled host import's task, so the host cannot tell
+/// that the guest gave up on it. The import keeps running, its middleware included, until its
+/// call ends and drops it with the call's other pending imports.
+#[wasm_bindgen_test]
+async fn an_import_the_guest_cancels_runs_until_its_call_ends() {
+    let journal = ReadJournal::default();
+    let gate = ConsentGate::new(NOTES, "read");
+    let host = FixtureHost::default();
+    let app = App::builder()
+        .engine(JcoEngine::new())
+        .middleware(journal.clone())
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    let abandoner = app
+        .load(
+            "abandoner",
+            Component::from_bytes(abandoner_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
+        .unwrap();
+    gate.park_next().unwrap();
+
+    let output = abandoner
+        .call(
+            ABANDONER,
+            "read-or-give-up",
+            vec![Val::from("daily"), Val::from("weekly")],
+        )
+        .await
+        .unwrap();
+    gate.release();
+
+    assert_eq!(output, [Val::from("gave up; Daily")]);
+    assert_eq!(
+        journal.entries(),
+        [
+            "read daily started",
+            "read weekly started",
+            "read weekly returned",
+            "read daily dropped",
+        ]
+    );
+    assert_eq!(host.reads(), 1);
 }
 
 #[wasm_bindgen_test]
