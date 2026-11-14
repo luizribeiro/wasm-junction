@@ -331,7 +331,7 @@ impl CompiledComponent for BrowserCompiled {
                 future_to_promise(async move {
                     bridge.read_host_stream(id).await.map_err(|error| {
                         bridge.remember(error.clone());
-                        js_sys::Error::new(&error.to_string()).into()
+                        rejection(&error).into()
                     })
                 })
             })
@@ -485,20 +485,17 @@ impl CallState {
     /// Records the call's first failure, then aborts its streams and its pending imports, whose
     /// guest promises reject with the failure; later failures are ignored.
     fn remember(&self, resources: &ResourceTracker, error: CallError) {
-        let reason = js_sys::Error::new(&error.to_string());
-        let first = {
+        let reason = {
             let mut stored = self.failure.borrow_mut();
             if stored.is_some() {
-                false
-            } else {
-                *stored = Some(error);
-                true
+                return;
             }
+            let reason = rejection(&error);
+            *stored = Some(error);
+            reason
         };
-        if first {
-            self.abort_streams(resources);
-            self.imports.abort(&reason);
-        }
+        self.abort_streams(resources);
+        self.imports.abort(&reason);
     }
 
     fn abort_streams(&self, resources: &ResourceTracker) {
@@ -624,7 +621,7 @@ impl Bridge {
                 Ok(JsResult::Return(value)) => resolve.call1(&JsValue::UNDEFINED, &value),
                 Ok(JsResult::Throw(value)) => reject.call1(&JsValue::UNDEFINED, &value),
                 Err(error) => {
-                    let reason = js_sys::Error::new(&error.to_string());
+                    let reason = rejection(&error);
                     bridge.remember(error);
                     reject.call1(&JsValue::UNDEFINED, &reason)
                 }
@@ -792,13 +789,13 @@ impl Bridge {
         }
         let resource = self.resources.take(interface, name, id).map_err(|error| {
             self.remember(error.clone());
-            js_sys::Error::new(&error.to_string())
+            rejection(&error)
         })?;
         self.imports
             .drop_resource(self.context.clone(), self.component.clone(), resource)
             .map_err(|error| {
                 self.remember(error.clone());
-                js_sys::Error::new(&error.to_string()).into()
+                rejection(&error).into()
             })
     }
 
@@ -906,6 +903,11 @@ fn resource_functions(functions: &[crate::types::ResourceFunction]) -> Array {
             ))
         })
         .collect()
+}
+
+/// The JavaScript error a guest's promise rejects with when `error` stops its call.
+fn rejection(error: &CallError) -> js_sys::Error {
+    js_sys::Error::new(&error.to_string())
 }
 
 fn js_error(value: &JsValue) -> String {
