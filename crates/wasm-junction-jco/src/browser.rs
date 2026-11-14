@@ -1445,4 +1445,62 @@ mod tests {
                 .contains("pump failed")
         );
     }
+
+    /// A timer that fires once after a delay unless dropped first, waking the worker when it
+    /// does.
+    struct WakeUp(JsValue);
+
+    impl WakeUp {
+        fn after(milliseconds: f64) -> Self {
+            let id = global_function("setTimeout")
+                .call2(
+                    &JsValue::UNDEFINED,
+                    &js_sys::Function::new_no_args(""),
+                    &milliseconds.into(),
+                )
+                .unwrap();
+            Self(id)
+        }
+    }
+
+    impl Drop for WakeUp {
+        fn drop(&mut self) {
+            global_function("clearTimeout")
+                .call1(&JsValue::UNDEFINED, &self.0)
+                .unwrap();
+        }
+    }
+
+    fn global_function(name: &str) -> js_sys::Function {
+        Reflect::get(&js_sys::global(), &name.into())
+            .unwrap()
+            .unchecked_into()
+    }
+
+    /// A compile left waiting for another task to wake the worker would wait for the pending
+    /// [`WakeUp`], about a second; without one it would never finish.
+    ///
+    /// The timer starts just before each compile, so a stalled compile takes at least the full
+    /// wake-up delay. The limit sits just under it, which still catches every stall while
+    /// leaving a heavily loaded machine most of a second for an ordinary compile.
+    #[wasm_bindgen_test]
+    async fn compiles_finish_without_waiting_for_another_task() {
+        const COMPILES: usize = 5000;
+        const WAKE_UP_MILLISECONDS: f64 = 1000.0;
+        const LIMIT_MILLISECONDS: f64 = 900.0;
+        let names = Array::of1(&"notes.core.wasm".into());
+        let modules = Array::of1(&Uint8Array::from(b"\0asm\x01\0\0\0".as_slice()));
+        for compile in 0..COMPILES {
+            let _wake_up = WakeUp::after(WAKE_UP_MILLISECONDS);
+            let started = js_sys::Date::now();
+            compile_component("export {};", &names, &modules, &Array::new())
+                .await
+                .unwrap();
+            let took = js_sys::Date::now() - started;
+            assert!(
+                took < LIMIT_MILLISECONDS,
+                "compile {compile} of {COMPILES} took {took} ms"
+            );
+        }
+    }
 }

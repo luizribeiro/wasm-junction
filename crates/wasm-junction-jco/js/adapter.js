@@ -32,6 +32,7 @@
 const RESOURCE_MARKER = "$wasm-junction-resource";
 const STREAM_MARKER = "$wasm-junction-stream";
 const STREAM_ID = Symbol.for("wasm-junction:stream-id");
+const WAKE_MILLISECONDS = 10;
 
 /**
  * @param {string} source
@@ -44,7 +45,9 @@ export async function compileComponent(source, names, modules, resources = []) {
   const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
   try {
     const namespace = /** @type {ComponentNamespace} */ (await import(url));
-    const compiled = await Promise.all(modules.map(module => WebAssembly.compile(module)));
+    const compiled = await keepingAwake(
+      Promise.all(modules.map(module => WebAssembly.compile(module))),
+    );
     return {
       namespace,
       modules: new Map(names.map((name, index) => [name, compiled[index]])),
@@ -52,6 +55,24 @@ export async function compileComponent(source, names, modules, resources = []) {
     };
   } finally {
     URL.revokeObjectURL(url);
+  }
+}
+
+/**
+ * Waits for `promise` with a timer running. WebKit can leave a worker asleep after an
+ * asynchronous compile finishes, so the compile's promise settles only once another task wakes
+ * the worker, which may never happen; the timer is such a task.
+ *
+ * @template T
+ * @param {Promise<T>} promise
+ * @returns {Promise<T>}
+ */
+async function keepingAwake(promise) {
+  const wake = setInterval(() => {}, WAKE_MILLISECONDS);
+  try {
+    return await promise;
+  } finally {
+    clearInterval(wake);
   }
 }
 
