@@ -5,6 +5,33 @@ use std::process::Command;
 const WASM_TARGETS: [&str; 2] = ["wasm32-unknown-unknown", "wasm32-wasip2"];
 
 fn tree(target: &str, no_default_features: bool, features: Option<&str>) -> String {
+    cargo_tree(
+        target,
+        &["--edges", "normal"],
+        no_default_features,
+        features,
+    )
+}
+
+fn wasmtime_feature_tree(
+    target: &str,
+    no_default_features: bool,
+    features: Option<&str>,
+) -> String {
+    cargo_tree(
+        target,
+        &["--edges", "features", "--invert", "wasmtime"],
+        no_default_features,
+        features,
+    )
+}
+
+fn cargo_tree(
+    target: &str,
+    view: &[&str],
+    no_default_features: bool,
+    features: Option<&str>,
+) -> String {
     let manifest = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
     let mut command = Command::new(env!("CARGO"));
     command.args([
@@ -15,11 +42,10 @@ fn tree(target: &str, no_default_features: bool, features: Option<&str>) -> Stri
         env!("CARGO_PKG_NAME"),
         "--target",
         target,
-        "--edges",
-        "normal",
         "--prefix",
         "none",
     ]);
+    command.args(view);
     if no_default_features {
         command.arg("--no-default-features");
     }
@@ -109,4 +135,23 @@ fn wasi_http_dependency_follows_the_feature() {
         with.lines()
             .any(|line| line.starts_with("wasmtime-wasi-http "))
     );
+}
+
+fn enables_parallel_compilation(tree: &str) -> bool {
+    tree.lines()
+        .any(|line| line.starts_with("wasmtime feature \"parallel-compilation\""))
+}
+
+#[test]
+fn wasmtime_parallel_compilation_follows_the_feature() {
+    let target = env!("WASM_JUNCTION_TARGET");
+
+    assert!(enables_parallel_compilation(&wasmtime_feature_tree(
+        target, false, None
+    )));
+    assert!(!enables_parallel_compilation(&wasmtime_feature_tree(
+        target,
+        true,
+        Some("wasmtime,wasi")
+    )));
 }

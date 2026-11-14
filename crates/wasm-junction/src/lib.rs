@@ -234,13 +234,21 @@
 //!
 //! [`wasm-junction-jco`]: https://docs.rs/wasm-junction-jco
 //!
-//! | Feature     | Default | Enables                                                             |
-//! | ----------- | ------- | ------------------------------------------------------------------- |
-//! | `wasmtime`  | yes     | The Wasmtime engine on native targets.                              |
-//! | `jco`       | yes     | The jco engine on `wasm32-unknown-unknown`.                         |
-//! | `wasi`      | yes     | WASI Preview 2 on Wasmtime, linked with [`wasi::provider()`].       |
-//! | `wasi-p3`   | no      | WASI Preview 3 interfaces on Wasmtime. Implies `wasi`.              |
-//! | `wasi-http` | no      | Outgoing HTTP, linked with [`wasi::http::provider()`]. Implies `wasi`. |
+//! | Feature                | Default | Enables                                                                |
+//! | ---------------------- | ------- | ---------------------------------------------------------------------- |
+//! | `wasmtime`             | yes     | The Wasmtime engine on native targets.                                 |
+//! | `parallel-compilation` | yes     | Wasmtime compiles on every core. Turn it off for steadier CPU use.     |
+//! | `jco`                  | yes     | The jco engine on `wasm32-unknown-unknown`.                            |
+//! | `wasi`                 | yes     | WASI Preview 2 on Wasmtime, linked with [`wasi::provider()`].          |
+//! | `wasi-p3`              | no      | WASI Preview 3 interfaces on Wasmtime. Implies `wasi`.                 |
+//! | `wasi-http`            | no      | Outgoing HTTP, linked with [`wasi::http::provider()`]. Implies `wasi`. |
+//!
+//! To turn off `parallel-compilation`, turn off the default features and list the ones you keep:
+//!
+//! ```toml
+//! [dependencies]
+//! wasm-junction = { version = "0.1", default-features = false, features = ["wasmtime", "jco", "wasi"] }
+//! ```
 //!
 //! Without an engine for the target, [`AppBuilder::build`] fails with
 //! [`BuildError::MissingEngine`].
