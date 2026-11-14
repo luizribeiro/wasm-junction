@@ -49,8 +49,8 @@ use wasm_junction_conformance::{
     run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
     run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
     run_session_refused_after_opening, run_session_signing, run_stored_next_after_outer_drop,
-    run_stored_next_after_outer_drop_and_unload, run_typed_handles, sample_note,
-    translator_component, trap_component, writer_component,
+    run_stored_next_after_outer_drop_and_unload, run_stream_across_forced_unload,
+    run_typed_handles, sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -448,6 +448,14 @@ fn stored_next_run_after_outer_drop() {
 #[test]
 fn stored_next_run_after_outer_drop_and_unload() {
     block_on(run_stored_next_after_outer_drop_and_unload(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn stream_survives_or_aborts_across_forced_unload() {
+    block_on(run_stream_across_forced_unload(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

@@ -84,6 +84,22 @@ impl bindings::exports::example::streams::probe::Guest for Component {
         reader
     }
 
+    async fn journal(size: u32) -> u32 {
+        let (mut writer, reader) = bindings::wit_stream::new();
+        host::audit(reader).await;
+        let mut offset = 0;
+        while offset < size {
+            host::checkpoint().await;
+            let end = size.min(offset + JOURNAL_CHUNK);
+            let unwritten = writer.write_all(journal_bytes(offset..end)).await;
+            if !unwritten.is_empty() {
+                break;
+            }
+            offset = end;
+        }
+        offset
+    }
+
     async fn poison_streams() {
         let host_stream = host::chunks();
         let (mut writer, reader) = bindings::wit_stream::new();
@@ -92,6 +108,14 @@ impl bindings::exports::example::streams::probe::Guest for Component {
         let _ = host_stream.collect().await;
         host::advance();
     }
+}
+
+const JOURNAL_CHUNK: u32 = 4096;
+
+/// The journal's bytes at `offsets`, a repeating pattern so a reader can tell a gap or a
+/// truncation from the end.
+fn journal_bytes(offsets: std::ops::Range<u32>) -> Vec<u8> {
+    offsets.map(|offset| (offset % 251) as u8).collect()
 }
 
 fn text(bytes: Vec<u8>) -> String {

@@ -23,6 +23,7 @@ interface probe {
   return-host: func() -> stream<u8>;
   return-guest: func() -> stream<u8>;
   poison-streams: async func();
+  journal: async func(size: u32) -> u32;
 }
 
 world streams {
