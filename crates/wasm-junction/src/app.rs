@@ -2004,8 +2004,8 @@ impl Loaded {
     /// A generated host-provider replacement applies to the next matching import call. Each host
     /// import resolves its link when it is made, so a later import within an already running guest
     /// call can observe it. WASI settings are instead captured when a call into the component
-    /// starts, so relinking a [`crate::wasi::WasiProvider`] affects the next call into the
-    /// component. Middleware continues to observe every call through either replacement.
+    /// starts, so relinking a WASI provider affects the next call into the component. Middleware
+    /// continues to observe every call through either replacement.
     /// Relinking cancels nothing: an import already in middleware keeps the link it resolved, so
     /// to revoke access at once, keep the revocation in middleware state that a parked call checks
     /// again when it is released.
