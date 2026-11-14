@@ -130,7 +130,7 @@ fn transpile_component(bytes: &[u8]) -> Result<TranspiledComponent, EngineError>
             })?;
             let generated_source = repair_char_lowering(&generated_source)?;
             let generated_source = preserve_stream_identity(&generated_source)?;
-            source = Some(guard_failed_imports(&generated_source)?);
+            source = Some(rethrow_failed_imports(&generated_source)?);
         } else if extension.is_some_and(|extension| extension.eq_ignore_ascii_case("wasm")) {
             modules.push((name, bytes));
         }
@@ -217,41 +217,40 @@ fn preserve_stream_identity(source: &str) -> Result<String, EngineError> {
         ))
 }
 
-fn guard_failed_imports(source: &str) -> Result<String, EngineError> {
-    const HEADER: &str = "export function instantiate(getCoreModule, imports, instantiateCore = WebAssembly.instantiate) {";
-    const STATE: &str =
-        "const wasmJunctionImportState = imports['wasm-junction:internal/import-state'];";
-    const GUARD: &str = "if (wasmJunctionImportState.poisoned) {\n\
-         throw new WebAssembly.RuntimeError('component import called after an earlier import failed');\n\
-         }";
-    const DECLARATIONS: [&str; 2] = [
-        "async function _lowerImport(args) {",
-        "function _lowerImportBackwardsCompat(args) {",
-    ];
-    let uses_imports = source.contains("imports[") || source.contains("imports.");
-    if !uses_imports {
-        return Ok(source.to_owned());
+/// Makes a failed host import throw at the guest's call site.
+///
+/// jco settles a failed import that returns no `result` by cancelling the import's task, and the
+/// promise it hands the guest never settles, so the guest would stay suspended forever. Throwing
+/// instead traps the guest at that import.
+fn rethrow_failed_imports(source: &str) -> Result<String, EngineError> {
+    const FAILURE: &str = "[Instruction::CallInterface] error during async call";
+    const CANCEL: &str = "task.reject(err);";
+    const SETTLE: &str = "return task.completionPromise();";
+    const MAX_HANDLER_LENGTH: usize = 512;
+    let unrecognized =
+        || EngineError::new("jco generated an unrecognized host import failure handler");
+    let handlers = source.matches(FAILURE).count();
+    let mut patched = 0;
+    let mut output = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find(FAILURE) {
+        let handler = start + FAILURE.len();
+        let settle = rest[handler..]
+            .find(SETTLE)
+            .filter(|&settle| {
+                settle < MAX_HANDLER_LENGTH && rest[handler..handler + settle].contains(CANCEL)
+            })
+            .ok_or_else(unrecognized)?;
+        output.push_str(&rest[..handler + settle]);
+        output.push_str("throw err;");
+        rest = &rest[handler + settle + SETTLE.len()..];
+        patched += 1;
     }
-    if !DECLARATIONS
-        .iter()
-        .any(|declaration| source.contains(declaration))
-    {
-        return Err(EngineError::new(
-            "jco generated imports without a recognized lowering function",
-        ));
+    if patched != handlers {
+        return Err(unrecognized());
     }
-    if !source.contains(HEADER) {
-        return Err(EngineError::new(
-            "jco generated an unrecognized instantiation function",
-        ));
-    }
-    let mut source = source.replacen(HEADER, &format!("{HEADER}\n  {STATE}"), 1);
-    for declaration in DECLARATIONS {
-        if source.contains(declaration) {
-            source = source.replace(declaration, &format!("{declaration}\n    {GUARD}"));
-        }
-    }
-    Ok(source)
+    output.push_str(rest);
+    Ok(output)
 }
 
 fn repair_char_lowering(source: &str) -> Result<String, EngineError> {
@@ -369,8 +368,7 @@ mod tests {
             .source;
         assert!(source.contains("WebAssembly.Suspending"));
         assert!(source.contains("WebAssembly.promising"));
-        assert!(source.contains("wasmJunctionImportState.poisoned"));
-        assert!(source.contains("component import called after an earlier import failed"));
+        assert!(rethrows_every_failed_import(&source));
         assert!(source.contains("invalid WIT char"));
         assert!(source.contains("codePoint >= 0xD800 && codePoint <= 0xDFFF"));
         assert!(!source.contains("i32ToChar(ctx.vals[0])"));
@@ -460,23 +458,88 @@ mod tests {
         assert_eq!(preserve_stream_identity(source).unwrap(), source);
     }
 
+    const FAILED_IMPORT: &str = "} catch (err) {\n\
+        _debugLog('[Instruction::CallInterface] error during async call', {\n\
+        taskID: task.id(),\n\
+        err,\n\
+        });\n\
+        task.reject(err);\n\
+        task.exit();\n\
+        return task.completionPromise();\n\
+        }";
+
     #[test]
-    fn refuses_imports_with_an_unrecognized_lowerer() {
-        let source = "export function instantiate(getCoreModule, imports, instantiateCore = WebAssembly.instantiate) {\n\
-                      const read = imports['example:notes/notes'].read;\n\
-                      function renamedLowering(args) { return read(args); }\n\
-                      }";
-        let error = guard_failed_imports(source).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "jco generated imports without a recognized lowering function"
+    fn a_failed_host_import_throws_at_its_call_site() {
+        let source = format!("{FAILED_IMPORT}\n{FAILED_IMPORT}\nreturn task.completionPromise();");
+
+        let source = rethrow_failed_imports(&source).unwrap();
+
+        assert_eq!(source.matches("task.exit();\nthrow err;").count(), 2);
+        assert!(source.ends_with("\nreturn task.completionPromise();"));
+    }
+
+    #[test]
+    fn a_failed_host_import_is_patched_whatever_logs_its_failure() {
+        let source = FAILED_IMPORT.replace("_debugLog(", "debugTrace(");
+
+        let source = rethrow_failed_imports(&source).unwrap();
+
+        assert!(source.contains("task.exit();\nthrow err;"));
+    }
+
+    /// The failure handler that `js-component-bindgen` generates today for a host import returning
+    /// no `result`; this test fails when the dependency changes it, so the patch is checked again.
+    #[test]
+    fn todays_generated_host_import_failure_handler_is_patched() {
+        const HANDLER: &str = "\
+      _debugLog('[Instruction::CallInterface] error during async call', {
+        taskID: task.id(),
+        subtaskID: task.getParentSubtask()?.id(),
+        err,
+      });
+      getOrCreateAsyncState(0).markTrapped(err);
+      task.setErrored(err);
+      task.reject(err);
+      task.exit();
+      return task.completionPromise();";
+        let source = transpile_component(wasm_junction_conformance::component())
+            .unwrap()
+            .source;
+
+        assert!(
+            source.contains(&HANDLER.replace("return task.completionPromise();", "throw err;"))
         );
     }
 
     #[test]
-    fn leaves_source_without_imports_untouched() {
-        let source = "export function instantiate(getCoreModule, imports, instantiateCore = WebAssembly.instantiate) { return {}; }";
-        assert_eq!(guard_failed_imports(source).unwrap(), source);
+    fn refuses_an_unrecognized_host_import_failure_handler() {
+        let source = FAILED_IMPORT.replace("task.reject(err);", "");
+
+        let error = rethrow_failed_imports(&source).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "jco generated an unrecognized host import failure handler"
+        );
+    }
+
+    #[test]
+    fn leaves_source_without_host_import_failures_untouched() {
+        let source = "export function instantiate() { return task.completionPromise(); }";
+        assert_eq!(rethrow_failed_imports(source).unwrap(), source);
+    }
+
+    fn rethrows_every_failed_import(source: &str) -> bool {
+        let handlers = source
+            .split("[Instruction::CallInterface] error during async call")
+            .skip(1)
+            .collect::<Vec<_>>();
+        !handlers.is_empty()
+            && handlers.iter().all(|handler| {
+                let end = handler.find("\n    }").unwrap_or(handler.len());
+                handler[..end].contains("throw err;")
+                    && !handler[..end].contains("completionPromise")
+            })
     }
 
     fn is_static_import(line: &str) -> bool {

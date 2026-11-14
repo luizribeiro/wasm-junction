@@ -27,19 +27,11 @@
  * @typedef {{ read: ReadStream, close: CloseStream }} StreamFunctions
  * @typedef {[string, string]} ResourceFunction
  * @typedef {[string, string, string, string | undefined, ResourceFunction[], ResourceFunction[]]} ResourceDefinition
- * @typedef {{ poisoned: boolean }} ImportState
  */
 
 const RESOURCE_MARKER = "$wasm-junction-resource";
 const STREAM_MARKER = "$wasm-junction-stream";
 const STREAM_ID = Symbol.for("wasm-junction:stream-id");
-const IMPORT_FAILURE = Symbol("wasm-junction-import-failure");
-const IMPORT_STATE = "wasm-junction:internal/import-state";
-
-/** @param {unknown} value @returns {object} */
-export function poison(value) {
-  return { [IMPORT_FAILURE]: value };
-}
 
 /**
  * @param {string} source
@@ -125,17 +117,9 @@ async function run(
 ) {
   /** @type {Promise<void>[]} */
   const drops = [];
-  const state = { poisoned: false };
   const streams = { read: readStream, close: closeStream };
-  const classes = makeResourceClasses(
-    runtime.resources,
-    dispatch,
-    dropResource,
-    drops,
-    state,
-    streams,
-  );
-  const instance = await instantiate(runtime, makeImports(dispatch, classes, state, streams));
+  const classes = makeResourceClasses(runtime.resources, dispatch, dropResource, drops, streams);
+  const instance = await instantiate(runtime, makeImports(dispatch, classes, streams));
   const shortName = interfaceName
     .slice(interfaceName.lastIndexOf("/") + 1)
     .split("@")[0]
@@ -148,7 +132,7 @@ async function run(
   try {
     return dematerialize(
       await exports[jsName](
-        ...args.map(value => materialize(value, classes, state, readStream, closeStream)),
+        ...args.map(value => materialize(value, classes, readStream, closeStream)),
       ),
     );
   } finally {
@@ -230,17 +214,15 @@ function instantiate(runtime, imports) {
 /**
  * @param {Dispatch} dispatch
  * @param {Map<string, Map<string, Function>>} classes
- * @param {ImportState} state
  * @param {StreamFunctions} streams
  * @returns {WebAssembly.Imports}
  */
-function makeImports(dispatch, classes, state, streams) {
+function makeImports(dispatch, classes, streams) {
   /** @type {Map<string, WebAssembly.ModuleImports>} */
   const interfaces = new Map();
   return new Proxy(/** @type {WebAssembly.Imports} */ ({}), {
     get(_target, interfaceName) {
       if (typeof interfaceName !== "string" || interfaceName === "then") return undefined;
-      if (interfaceName === IMPORT_STATE) return state;
       let interfaceImports = interfaces.get(interfaceName);
       if (!interfaceImports) {
         interfaceImports = new Proxy(/** @type {WebAssembly.ModuleImports} */ ({}), {
@@ -252,7 +234,7 @@ function makeImports(dispatch, classes, state, streams) {
             const witName = functionName.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`);
             /** @type {ComponentFunction} */
             const importedFunction = (...args) =>
-              callImport(state, dispatch, classes, interfaceName, witName, args, streams);
+              callImport(dispatch, classes, interfaceName, witName, args, streams);
             return importedFunction;
           },
         });
@@ -268,10 +250,9 @@ function makeImports(dispatch, classes, state, streams) {
  * @param {Dispatch} dispatch
  * @param {DropResource} dropResource
  * @param {Promise<void>[]} drops
- * @param {ImportState} state
  * @param {StreamFunctions} streams
  */
-function makeResourceClasses(definitions, dispatch, dropResource, drops, state, streams) {
+function makeResourceClasses(definitions, dispatch, dropResource, drops, streams) {
   /** @type {Map<string, Map<string, Function>>} */
   const interfaces = new Map();
   for (const [
@@ -285,12 +266,11 @@ function makeResourceClasses(definitions, dispatch, dropResource, drops, state, 
     /** @param {...unknown} args */
     function Resource(...args) {
       if (!constructorName) throw new TypeError(`${className} has no constructor`);
-      return callImport(state, dispatch, interfaces, interfaceName, constructorName, args, streams);
+      return callImport(dispatch, interfaces, interfaceName, constructorName, args, streams);
     }
     Object.defineProperty(Resource.prototype, Symbol.dispose, {
       /** @this {{id?: number}} */
       value() {
-        if (state.poisoned) return;
         const id = this.id;
         if (typeof id !== "number" || !Number.isInteger(id)) {
           throw new TypeError(`${className} resource is no longer valid`);
@@ -303,15 +283,7 @@ function makeResourceClasses(definitions, dispatch, dropResource, drops, state, 
     for (const [witName, jsName] of methods) {
       /** @this {unknown} @param {...unknown} args */
       const method = function (...args) {
-        return callImport(
-          state,
-          dispatch,
-          interfaces,
-          interfaceName,
-          witName,
-          [this, ...args],
-          streams,
-        );
+        return callImport(dispatch, interfaces, interfaceName, witName, [this, ...args], streams);
       };
       Object.defineProperty(Resource.prototype, jsName, {
         value: method,
@@ -320,7 +292,7 @@ function makeResourceClasses(definitions, dispatch, dropResource, drops, state, 
     for (const [witName, jsName] of statics) {
       /** @type {ComponentFunction} */
       const staticFunction = (...args) =>
-        callImport(state, dispatch, interfaces, interfaceName, witName, args, streams);
+        callImport(dispatch, interfaces, interfaceName, witName, args, streams);
       Object.defineProperty(Resource, jsName, {
         value: staticFunction,
       });
@@ -337,7 +309,6 @@ function makeResourceClasses(definitions, dispatch, dropResource, drops, state, 
 }
 
 /**
- * @param {ImportState} state
  * @param {Dispatch} dispatch
  * @param {Map<string, Map<string, Function>>} classes
  * @param {string} interfaceName
@@ -346,20 +317,14 @@ function makeResourceClasses(definitions, dispatch, dropResource, drops, state, 
  * @param {StreamFunctions} streams
  * @returns {Promise<unknown>}
  */
-function callImport(state, dispatch, classes, interfaceName, functionName, args, streams) {
+function callImport(dispatch, classes, interfaceName, functionName, args, streams) {
   return dispatch(
     interfaceName,
     functionName,
     args.map(value => dematerialize(value)),
   ).then(
-    value => {
-      if (value && typeof value === "object" && IMPORT_FAILURE in value) {
-        state.poisoned = true;
-        return materialize(value[IMPORT_FAILURE], classes, state, streams.read, streams.close);
-      }
-      return materialize(value, classes, state, streams.read, streams.close);
-    },
-    error => Promise.reject(materialize(error, classes, state, streams.read, streams.close)),
+    value => materialize(value, classes, streams.read, streams.close),
+    error => Promise.reject(materialize(error, classes, streams.read, streams.close)),
   );
 }
 
@@ -375,21 +340,20 @@ function resourceClasses(classes, interfaceName) {
 /**
  * @param {unknown} value
  * @param {Map<string, Map<string, Function>>} classes
- * @param {ImportState} state
  * @param {ReadStream} readStream
  * @param {CloseStream} closeStream
  * @returns {any}
  */
-function materialize(value, classes, state, readStream, closeStream) {
+function materialize(value, classes, readStream, closeStream) {
   if (!value || typeof value !== "object" || value instanceof Uint8Array) return value;
   if (Array.isArray(value)) {
-    return value.map(item => materialize(item, classes, state, readStream, closeStream));
+    return value.map(item => materialize(item, classes, readStream, closeStream));
   }
   const object = /** @type {Record<string, any>} */ (value);
   if (STREAM_MARKER in object) {
     const [kind, id] = object[STREAM_MARKER];
     if (kind !== "host") throw new TypeError(`unexpected ${kind} stream from Rust`);
-    return hostStream(id, classes, state, readStream, closeStream);
+    return hostStream(id, classes, readStream, closeStream);
   }
   if (RESOURCE_MARKER in object) {
     const [interfaceName, resourceName, id] = object[RESOURCE_MARKER];
@@ -400,7 +364,7 @@ function materialize(value, classes, state, readStream, closeStream) {
     return resource;
   }
   for (const key of Object.keys(object)) {
-    object[key] = materialize(object[key], classes, state, readStream, closeStream);
+    object[key] = materialize(object[key], classes, readStream, closeStream);
   }
   return object;
 }
@@ -408,19 +372,17 @@ function materialize(value, classes, state, readStream, closeStream) {
 /**
  * @param {bigint} id
  * @param {Map<string, Map<string, Function>>} classes
- * @param {ImportState} state
  * @param {ReadStream} readStream
  * @param {CloseStream} closeStream
  * @returns {any}
  */
-function hostStream(id, classes, state, readStream, closeStream) {
+function hostStream(id, classes, readStream, closeStream) {
   /** @type {any[]} */
   let pending = [];
   let ended = false;
   const iterator = {
     async next() {
       if (pending.length > 0) return { done: false, value: pending.shift() };
-      if (state.poisoned) throw new WebAssembly.RuntimeError("stream read after import failure");
       const chunk = await readStream(id);
       if (chunk === null) {
         ended = true;
@@ -429,7 +391,7 @@ function hostStream(id, classes, state, readStream, closeStream) {
       pending =
         chunk instanceof Uint8Array
           ? [...chunk]
-          : chunk.map(item => materialize(item, classes, state, readStream, closeStream));
+          : chunk.map(item => materialize(item, classes, readStream, closeStream));
       return { done: false, value: pending.shift() };
     },
     async return() {

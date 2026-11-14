@@ -51,7 +51,7 @@ impl HostStream {
                 .read()
                 .await
                 .map_err(|error| CallError::trap(error.to_string()))?
-                .map(|values| lower_sequence(values, item, ResourceRetention::Track(resources)))
+                .map(|values| lower_sequence(values, item, resources))
                 .transpose(),
         }
     }
@@ -181,16 +181,9 @@ impl ResourceTracker {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ResourceRetention<'a> {
-    Track(&'a ResourceTracker),
-    Ignore,
-}
-
 pub(crate) enum JsResult {
     Return(JsValue),
     Throw(JsValue),
-    Poison(JsValue),
 }
 
 #[cfg(test)]
@@ -209,7 +202,7 @@ pub(crate) fn lower_args_tracked(
     values
         .into_iter()
         .zip(&signature.params)
-        .map(|(value, expected)| lower(value, expected, ResourceRetention::Track(resources)))
+        .map(|(value, expected)| lower(value, expected, resources))
         .collect()
 }
 
@@ -253,87 +246,6 @@ pub(crate) fn lower_result(values: &Vals, signature: &FunctionType) -> Result<Js
     lower_result_tracked(values, signature, &ResourceTracker::default())
 }
 
-pub(crate) fn default_result(signature: &FunctionType) -> Result<JsResult, CallError> {
-    let Some(result) = &signature.result else {
-        return Ok(JsResult::Poison(JsValue::UNDEFINED));
-    };
-    let result = match result {
-        ValueType::Result { ok, .. } => match ok.as_deref() {
-            Some(ok) => lower(default_value(ok)?, ok, ResourceRetention::Ignore)?,
-            None => JsValue::UNDEFINED,
-        },
-        result => lower(default_value(result)?, result, ResourceRetention::Ignore)?,
-    };
-    Ok(JsResult::Poison(result))
-}
-
-fn default_value(ty: &ValueType) -> Result<Val, CallError> {
-    Ok(match ty {
-        ValueType::Bool => Val::Bool(false),
-        ValueType::S8 => Val::S8(0),
-        ValueType::U8 => Val::U8(0),
-        ValueType::S16 => Val::S16(0),
-        ValueType::U16 => Val::U16(0),
-        ValueType::S32 => Val::S32(0),
-        ValueType::U32 => Val::U32(0),
-        ValueType::S64 => Val::S64(0),
-        ValueType::U64 => Val::U64(0),
-        ValueType::F32 => Val::F32(0.0),
-        ValueType::F64 => Val::F64(0.0),
-        ValueType::Char => Val::Char('\0'),
-        ValueType::String => Val::String(String::new()),
-        ValueType::List(element) if **element == ValueType::U8 => Val::Bytes(Vec::new()),
-        ValueType::List(_) => Val::List(Vec::new()),
-        ValueType::Tuple(types) => {
-            Val::Tuple(types.iter().map(default_value).collect::<Result<_, _>>()?)
-        }
-        ValueType::Record(fields) => Val::Record(
-            fields
-                .iter()
-                .map(|field| Ok((field.name.clone(), default_value(&field.ty)?)))
-                .collect::<Result<_, CallError>>()?,
-        ),
-        ValueType::Variant(cases) => {
-            let case = cases
-                .first()
-                .ok_or_else(|| CallError::trap("variant has no cases"))?;
-            Val::Variant {
-                case: case.name.clone(),
-                value: case
-                    .ty
-                    .as_ref()
-                    .map(default_value)
-                    .transpose()?
-                    .map(Box::new),
-            }
-        }
-        ValueType::Enum(cases) => Val::Enum(
-            cases
-                .first()
-                .ok_or_else(|| CallError::trap("enum has no cases"))?
-                .clone(),
-        ),
-        ValueType::Flags(_) => Val::Flags(Vec::new()),
-        ValueType::Option(_) => Val::Option(None),
-        ValueType::Result { ok, .. } => Val::Result(Ok(ok
-            .as_deref()
-            .map(default_value)
-            .transpose()?
-            .map(Box::new))),
-        ValueType::Stream(_) | ValueType::Future | ValueType::Unsupported(_) => {
-            return Err(unsupported(ty.name()));
-        }
-        ValueType::Resource(resource) => Val::Resource(match resource.ownership {
-            ResourceOwnership::Own => {
-                Resource::__owned(resource.interface.clone(), resource.name.clone(), u32::MAX)
-            }
-            ResourceOwnership::Borrow => {
-                Resource::__borrowed(resource.interface.clone(), resource.name.clone(), u32::MAX)
-            }
-        }),
-    })
-}
-
 pub(crate) fn lower_result_tracked(
     values: &Vals,
     signature: &FunctionType,
@@ -353,9 +265,7 @@ pub(crate) fn lower_result_tracked(
                 JsResult::Return(payload)
             })
         }
-        ([value], Some(ty)) => {
-            lower(value.clone(), ty, ResourceRetention::Track(resources)).map(JsResult::Return)
-        }
+        ([value], Some(ty)) => lower(value.clone(), ty, resources).map(JsResult::Return),
         _ => Err(CallError::trap("imported result count mismatch")),
     }
 }
@@ -417,7 +327,7 @@ fn lower_optional_payload(
     resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     match (value, ty) {
-        (Some(value), Some(ty)) => lower(value.clone(), ty, ResourceRetention::Track(resources)),
+        (Some(value), Some(ty)) => lower(value.clone(), ty, resources),
         (None, None) => Ok(JsValue::UNDEFINED),
         _ => Err(CallError::trap("wrong payload for top-level WIT result")),
     }
@@ -435,7 +345,7 @@ fn lift_optional_payload(
 fn lower(
     value: Val,
     expected: &ValueType,
-    resources: ResourceRetention<'_>,
+    resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     let value = match (value, expected) {
         (Val::Bool(value), ValueType::Bool) => JsValue::from_bool(value),
@@ -498,9 +408,6 @@ fn lower(
             if handle.is_byte_stream() != (**item == ValueType::U8) {
                 return Err(wrong_val_type(expected, &Val::Stream(handle)));
             }
-            let ResourceRetention::Track(resources) = resources else {
-                return Err(CallError::trap("cannot synthesize a stream"));
-            };
             let id = handle.id();
             let stream = if **item == ValueType::U8 {
                 HostStream::Bytes(
@@ -675,7 +582,7 @@ fn stream_identity(value: &JsValue, expected: &ValueType) -> Result<(String, u64
 fn lower_sequence(
     values: Vec<Val>,
     element: &ValueType,
-    resources: ResourceRetention<'_>,
+    resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     values
         .into_iter()
@@ -714,7 +621,7 @@ fn lower_record(
     mut values: Vec<(String, Val)>,
     fields: &[crate::types::FieldType],
     expected: &ValueType,
-    resources: ResourceRetention<'_>,
+    resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     for field in fields {
         if !values.iter().any(|(name, _)| name == &field.name) {
@@ -816,7 +723,7 @@ fn lower_variant(
     value: Option<Box<Val>>,
     cases: &[crate::types::CaseType],
     expected: &ValueType,
-    resources: ResourceRetention<'_>,
+    resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     let actual = Val::Variant {
         case: case.clone(),
@@ -947,7 +854,7 @@ fn lower_option(
     value: Option<Box<Val>>,
     payload: &ValueType,
     expected: &ValueType,
-    resources: ResourceRetention<'_>,
+    resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     match (value, maybe_null(payload)) {
         (None, false) => Ok(JsValue::UNDEFINED),
@@ -1011,7 +918,7 @@ fn lower_nested_result(
     ok: Option<&ValueType>,
     err: Option<&ValueType>,
     expected: &ValueType,
-    resources: ResourceRetention<'_>,
+    resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     let (tag, value, ty) = match value {
         Ok(value) => ("ok", value, ok),
@@ -1063,7 +970,7 @@ fn lift_nested_result(
 fn lower_resource(
     resource: Resource,
     expected: &ResourceType,
-    resources: ResourceRetention<'_>,
+    resources: &ResourceTracker,
 ) -> Result<JsValue, CallError> {
     validate_resource_lowering(
         &resource,
@@ -1071,9 +978,7 @@ fn lower_resource(
         &expected.name,
         expected.ownership,
     )?;
-    if let ResourceRetention::Track(resources) = resources {
-        resources.retain(resource.clone())?;
-    }
+    resources.retain(resource.clone())?;
     let descriptor = Array::of3(
         &JsValue::from_str(resource.interface()),
         &JsValue::from_str(resource.name()),
@@ -1757,28 +1662,6 @@ mod tests {
         let error =
             lower_args_tracked(vec![Val::Resource(borrowed)], &signature, &resources).unwrap_err();
         assert!(error.to_string().contains("requires Own"), "{error}");
-    }
-
-    #[wasm_bindgen_test]
-    fn supplies_a_valid_placeholder_for_a_failed_import() {
-        let JsResult::Poison(value) = default_result(&FunctionType {
-            params: Vec::new(),
-            result: Some(ValueType::Tuple(vec![ValueType::U32, ValueType::String])),
-        })
-        .unwrap() else {
-            panic!("placeholder unexpectedly threw")
-        };
-        assert_eq!(
-            lift_result(
-                value,
-                &FunctionType {
-                    params: Vec::new(),
-                    result: Some(ValueType::Tuple(vec![ValueType::U32, ValueType::String])),
-                }
-            )
-            .unwrap(),
-            [Val::Tuple(vec![Val::U32(0), Val::from("")])]
-        );
     }
 
     fn lift_error(value: &JsValue, expected: ValueType) -> String {

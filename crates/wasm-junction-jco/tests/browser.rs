@@ -1351,7 +1351,7 @@ async fn open_guest_stream_is_aborted_when_its_store_ends() {
 }
 
 #[wasm_bindgen_test]
-async fn poisoned_invocation_blocks_further_stream_effects() {
+async fn a_failed_import_stops_the_guest_before_its_stream_effects() {
     let host = PoisonHost::default();
     let app = App::builder().engine(JcoEngine::new()).build().unwrap();
     let streams = app

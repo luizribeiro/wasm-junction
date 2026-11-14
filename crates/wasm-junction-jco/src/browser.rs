@@ -17,8 +17,8 @@ use wasm_junction_core::{
 
 use crate::types::{Signatures, ValueType};
 use crate::values::{
-    JsResult, ResourceTracker, default_result, lift_args_tracked, lift_result_error_tracked,
-    lift_result_tracked, lift_stream_chunk, lower_args_tracked, lower_result_tracked,
+    JsResult, ResourceTracker, lift_args_tracked, lift_result_error_tracked, lift_result_tracked,
+    lift_stream_chunk, lower_args_tracked, lower_result_tracked,
 };
 use crate::{TranspiledComponent, transpile_component};
 
@@ -44,8 +44,6 @@ extern "C" {
         close_stream: &js_sys::Function,
         settled: &js_sys::Function,
     ) -> Result<JsValue, JsValue>;
-
-    fn poison(value: JsValue) -> JsValue;
 
     #[wasm_bindgen(js_name = isInstantiationOutOfMemory)]
     fn is_instantiation_out_of_memory(value: &JsValue) -> bool;
@@ -320,7 +318,6 @@ impl CompiledComponent for BrowserCompiled {
                         match bridge.dispatch(&interface, &function, &args).await {
                             Ok(JsResult::Return(value)) => Ok(value),
                             Ok(JsResult::Throw(value)) => Err(value),
-                            Ok(JsResult::Poison(value)) => Ok(poison(value)),
                             Err(error) => {
                                 bridge.remember(error.clone());
                                 Err(js_sys::Error::new(&error.to_string()).into())
@@ -736,7 +733,9 @@ impl Bridge {
             .import(interface, function)
             .map_err(CallError::unavailable)?;
         if self.import_error.borrow().is_some() {
-            return default_result(signature);
+            return Err(CallError::trap(
+                "component import called after an earlier import failed",
+            ));
         }
         let args = lift_args_tracked(args, signature, &self.resources)?;
         let result = self
@@ -748,20 +747,8 @@ impl Bridge {
                 Arc::from(function),
                 args,
             )
-            .await;
-        match result {
-            Ok(result) => match lower_result_tracked(&result, signature, &self.resources) {
-                Ok(result) => Ok(result),
-                Err(error) => {
-                    self.remember(error);
-                    default_result(signature)
-                }
-            },
-            Err(error) => {
-                self.remember(error);
-                default_result(signature)
-            }
-        }
+            .await?;
+        lower_result_tracked(&result, signature, &self.resources)
     }
 
     fn drop_resource(&self, interface: &str, name: &str, id: u32) -> Result<(), JsValue> {
@@ -969,10 +956,7 @@ mod tests {
             guest_streams: Rc::default(),
         };
         let args = Array::of1(&JsValue::from_str("Ada"));
-        assert!(matches!(
-            bridge.dispatch(HOST, "read", &args).await.unwrap(),
-            JsResult::Poison(_)
-        ));
+        assert!(bridge.dispatch(HOST, "read", &args).await.is_err());
         bridge.drop_resource(HOST, "session", 7).unwrap();
         assert_eq!(dispatcher.0.get(), 0);
     }
