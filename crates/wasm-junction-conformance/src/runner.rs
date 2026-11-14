@@ -2894,7 +2894,7 @@ fn expect_refused(result: Result<Vals, CallError>) -> Result<(), FixtureError> {
     }
 }
 
-fn reload_component(bytes: &'static [u8]) -> Result<Component, FixtureError> {
+pub(crate) fn reload_component(bytes: &'static [u8]) -> Result<Component, FixtureError> {
     Component::from_bytes(bytes).map_err(FixtureError::source)
 }
 

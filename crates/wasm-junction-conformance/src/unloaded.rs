@@ -1,4 +1,5 @@
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
 use std::task::Poll;
 
 use wasm_junction::__engine::Engine;
@@ -6,12 +7,16 @@ use wasm_junction::{CallError, Caller, Loaded, Val, Vals};
 
 use crate::instantiations::CountedEngine;
 use crate::parked::{HELD, HeldCalls, PendingCall, expect_journal, park_all, routed_app};
-use crate::runner::{expect_unavailable, expect_values};
-use crate::{FixtureError, RoutedHost, TRANSLATOR, WRITER};
+use crate::runner::{expect_unavailable, expect_values, reload_component};
+use crate::{
+    FixtureError, ReloadHost, RoutedHost, TRANSLATOR, WRITER, reload_breaking_component,
+    translator_v2_component,
+};
 
 const DRAFT: &str = "draft";
 /// The translator is compiled first, then the writer, then any replacement translator.
 const LOADED_TRANSLATOR: usize = 0;
+const REPLACEMENT: usize = 2;
 
 /// Where a parked call to the translator comes from.
 #[derive(Clone, Copy)]
@@ -270,4 +275,103 @@ async fn unload_with_many_parked(
     }
     parking.expect_instantiations(LOADED_TRANSLATOR, INSIDE)?;
     parking.expect_freed(LOADED_TRANSLATOR)
+}
+
+/// Parks a host call and a writer's hop to a translator in middleware, reloads the translator,
+/// then releases both.
+///
+/// Both must run the new version, which they reach only after the reload, and the replaced
+/// version must never run and be freed.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, a call runs the replaced version, or the replaced
+/// version stays alive.
+pub async fn run_reload_while_parked_before_instantiation(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let (parking, held, results) = reload_while_parked(engine, |translator| {
+        Box::pin(async move {
+            translator
+                .reload(reload_component(translator_v2_component())?)
+                .await
+                .map_err(FixtureError::source)
+        })
+    })
+    .await?;
+    for result in results {
+        expect_values(result, "v2:host: draft")?;
+    }
+    parking.expect_instantiations(REPLACEMENT, 2)?;
+    expect_journal(
+        &held,
+        &[
+            "end translator Returned",
+            "end translator Returned",
+            "end writer Returned",
+        ],
+    )
+}
+
+/// Parks a host call and a writer's hop to a translator in middleware, force-reloads the
+/// translator with a version that no longer exports it, then releases both.
+///
+/// Both must fail Unavailable naming the missing export, and neither version may run.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, a call runs either version or ends any other way, or
+/// the replaced version stays alive.
+pub async fn run_forced_reload_while_parked_before_instantiation(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let (parking, held, results) = reload_while_parked(engine, |translator| {
+        Box::pin(async move {
+            translator
+                .reload(reload_component(reload_breaking_component())?)
+                .link(ReloadHost::default().provided())
+                .force()
+                .await
+                .map_err(FixtureError::source)
+        })
+    })
+    .await?;
+    for result in results {
+        expect_unavailable(result, &["`translator` no longer exports", TRANSLATOR])?;
+    }
+    parking.expect_instantiations(REPLACEMENT, 0)?;
+    let unavailable = "Failed(Unavailable)";
+    expect_journal(
+        &held,
+        &[
+            &format!("end translator {unavailable}"),
+            &format!("end translator {unavailable}"),
+            &format!("end writer {unavailable}"),
+        ],
+    )
+}
+
+type Change<'a> = Pin<Box<dyn Future<Output = Result<(), FixtureError>> + 'a>>;
+
+/// Parks a host call and a writer's hop to the translator, applies `change` to it, then
+/// releases and finishes both calls, checking the replaced version never ran and was freed.
+async fn reload_while_parked<E: Engine + 'static>(
+    engine: E,
+    change: impl for<'a> FnOnce(&'a Loaded) -> Change<'a>,
+) -> Result<(Parking<E>, HeldCalls, Vec<Result<Vals, CallError>>), FixtureError> {
+    let held = HeldCalls::new("translation", |call| call.interface() == TRANSLATOR);
+    let parking = Parking::new(engine, &[&held]).await?;
+    let results = {
+        let mut calls = vec![
+            Route::Host.call(&parking, DRAFT),
+            Route::Writer.call(&parking, DRAFT),
+        ];
+        park_all(&mut calls, || held.parked() == 2).await?;
+        change(&parking.translator).await?;
+        held.release();
+        finish_all(calls).await
+    };
+    parking.expect_instantiations(LOADED_TRANSLATOR, 0)?;
+    parking.expect_freed(LOADED_TRANSLATOR)?;
+    Ok((parking, held, results))
 }

@@ -36,18 +36,20 @@ use wasm_junction_conformance::{
     run_consent_gate, run_consumer_reload_signature_mismatch, run_cycle, run_dropped_call,
     run_dropped_nested_call, run_dropped_reload, run_dropped_session_holder,
     run_dropped_sessions_in_flight, run_dropped_stream_transfer, run_failed_relinks,
-    run_failed_reloads, run_forced_break_and_heal, run_guest_abandoned_import,
+    run_failed_reloads, run_forced_break_and_heal,
+    run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
     run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
     run_many_parked_async_calls, run_many_parked_async_calls_then_unload,
     run_many_parked_sync_calls, run_many_parked_sync_calls_then_unload, run_name_reuse_during_call,
     run_parked_hop_to_unloaded_component, run_parked_host_call_to_unloaded_component,
     run_pinned_caller_imports, run_pinned_import_signature, run_relink, run_relink_refusal,
     run_relink_signature_validation, run_reload, run_reload_all_atomicity,
-    run_reload_between_imports, run_reload_function_shape_change, run_rerouted_result_type,
-    run_resource_refusal, run_resources, run_rewritten_result, run_routed,
-    run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
-    run_session_refusals_drop_at_issuer, run_session_refused_after_opening, run_session_signing,
-    run_typed_handles, sample_note, translator_component, trap_component, writer_component,
+    run_reload_between_imports, run_reload_function_shape_change,
+    run_reload_while_parked_before_instantiation, run_rerouted_result_type, run_resource_refusal,
+    run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
+    run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
+    run_session_refused_after_opening, run_session_signing, run_typed_handles, sample_note,
+    translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -405,6 +407,22 @@ fn many_parked_sync_calls_then_force_unload() {
 #[test]
 fn many_parked_async_calls_then_force_unload() {
     block_on(run_many_parked_async_calls_then_unload(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn reload_while_call_parked_before_instantiation() {
+    block_on(run_reload_while_parked_before_instantiation(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn forced_reload_while_call_parked_before_instantiation() {
+    block_on(run_forced_reload_while_parked_before_instantiation(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

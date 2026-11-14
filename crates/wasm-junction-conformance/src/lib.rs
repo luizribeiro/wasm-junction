@@ -80,8 +80,9 @@ pub use trace::{
     EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, Trace,
 };
 pub use unloaded::{
-    run_many_parked_async_calls_then_unload, run_many_parked_sync_calls_then_unload,
-    run_parked_hop_to_unloaded_component, run_parked_host_call_to_unloaded_component,
+    run_forced_reload_while_parked_before_instantiation, run_many_parked_async_calls_then_unload,
+    run_many_parked_sync_calls_then_unload, run_parked_hop_to_unloaded_component,
+    run_parked_host_call_to_unloaded_component, run_reload_while_parked_before_instantiation,
 };
 pub use value_stream_host::ValueStreamHost;
 
