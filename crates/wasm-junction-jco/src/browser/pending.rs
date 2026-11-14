@@ -9,7 +9,8 @@ use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::spawn_local;
 use wasm_junction_core::CleanupPanics;
 
-/// The imports a call's guest is waiting on.
+/// The imports a call's guest is waiting on, and its reads of host streams, which it waits on the
+/// same way.
 ///
 /// Each import runs as its own task, so the guest can wait on several at once. Aborting drops
 /// every import still running, with its middleware stopped at whatever `.await` it reached, and

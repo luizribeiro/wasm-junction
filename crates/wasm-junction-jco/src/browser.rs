@@ -326,16 +326,9 @@ impl CompiledComponent for BrowserCompiled {
                 },
             )
                 as Box<dyn Fn(String, String, u32) -> js_sys::Promise>);
-            let read_callback = Closure::wrap(Box::new(move |id: u64| {
-                let bridge = read_bridge.clone();
-                future_to_promise(async move {
-                    bridge.read_host_stream(id).await.map_err(|error| {
-                        bridge.remember(error.clone());
-                        rejection(&error).into()
-                    })
-                })
-            })
-                as Box<dyn Fn(u64) -> js_sys::Promise>);
+            let read_callback =
+                Closure::wrap(Box::new(move |id: u64| read_bridge.start_host_read(id))
+                    as Box<dyn Fn(u64) -> js_sys::Promise>);
             let close_callback = Closure::wrap(Box::new(move |id: u64| {
                 let bridge = close_bridge.clone();
                 future_to_promise(async move {
@@ -415,10 +408,10 @@ fn settled_result(
 
 /// Stops and cleans up a call dropped before its cleanup finished.
 ///
-/// Its imports are dropped, and its guest, rejected at the imports it waits on, never reaches the
-/// host again. Its streams are aborted, and the owned handles its guest still holds are dropped at
-/// their issuers, each step running past a panic in another. Finishing the guest's side of its
-/// streams waits for the guest, so it runs as a task of its own.
+/// Its imports and host stream reads are dropped, and its guest, rejected at the imports it waits
+/// on, is refused anything it tries after. Its streams are aborted, and the owned handles its
+/// guest still holds are dropped at their issuers, each step running past a panic in another.
+/// Finishing the guest's side of its streams waits for the guest, so it runs as a task of its own.
 struct StopIfDropped(Option<Bridge>);
 
 impl StopIfDropped {
@@ -608,50 +601,88 @@ impl Bridge {
         self.call.remember(&self.resources, error);
     }
 
-    /// Dispatches an import as a task of this call, returning the promise its guest waits on.
-    fn start_import(&self, interface: String, function: String, args: Array) -> js_sys::Promise {
+    /// Records `error` as the call's failure and returns what the guest's promise rejects with.
+    fn fail(&self, error: CallError) -> JsValue {
+        let reason = rejection(&error);
+        self.remember(error);
+        reason.into()
+    }
+
+    /// Runs `task` as one of the call's pending tasks, returning the promise its guest waits on.
+    fn start_task(
+        &self,
+        task: impl Future<Output = Result<JsValue, JsValue>> + 'static,
+        aborted: Aborted,
+    ) -> js_sys::Promise {
         let mut settle = None;
         let promise = js_sys::Promise::new(&mut |resolve, reject| settle = Some((resolve, reject)));
         let Some((resolve, reject)) = settle else {
             return promise;
         };
-        let bridge = self.clone();
-        self.call.imports.start(reject.clone(), async move {
-            let settled = match bridge.dispatch(&interface, &function, &args).await {
-                Ok(JsResult::Return(value)) => resolve.call1(&JsValue::UNDEFINED, &value),
-                Ok(JsResult::Throw(value)) => reject.call1(&JsValue::UNDEFINED, &value),
-                Err(error) => {
-                    let reason = rejection(&error);
-                    bridge.remember(error);
-                    reject.call1(&JsValue::UNDEFINED, &reason)
-                }
+        let abort = match aborted {
+            Aborted::Rejects => reject.clone(),
+            Aborted::EndsTheStream => {
+                JsValue::from(resolve.bind1(&JsValue::UNDEFINED, &JsValue::NULL)).unchecked_into()
+            }
+        };
+        self.call.imports.start(abort, async move {
+            let settled = match task.await {
+                Ok(value) => resolve.call1(&JsValue::UNDEFINED, &value),
+                Err(reason) => reject.call1(&JsValue::UNDEFINED, &reason),
             };
             drop(settled);
         });
         promise
     }
 
+    /// Dispatches an import as a task of this call, returning the promise its guest waits on.
+    fn start_import(&self, interface: String, function: String, args: Array) -> js_sys::Promise {
+        let bridge = self.clone();
+        self.start_task(
+            async move {
+                match bridge.dispatch(&interface, &function, &args).await {
+                    Ok(JsResult::Return(value)) => Ok(value),
+                    Ok(JsResult::Throw(value)) => Err(value),
+                    Err(error) => Err(bridge.fail(error)),
+                }
+            },
+            Aborted::Rejects,
+        )
+    }
+
+    /// Reads a host stream for the guest as a task of this call.
+    fn start_host_read(&self, id: u64) -> js_sys::Promise {
+        let bridge = self.clone();
+        self.start_task(
+            async move {
+                bridge
+                    .read_host_stream(id)
+                    .await
+                    .map_err(|error| bridge.fail(error))
+            },
+            Aborted::EndsTheStream,
+        )
+    }
+
     async fn read_host_stream(&self, id: u64) -> Result<JsValue, CallError> {
-        if self.call.has_failed() {
-            return Err(CallError::trap("stream read after import failure"));
-        }
         let Some(input) = self.resources.checkout_host(id) else {
             return Err(CallError::trap(format!("unknown host stream `{id}`")));
         };
-        let mut input = input;
+        let mut reading = HostRead {
+            resources: &self.resources,
+            id,
+            input: Some(input),
+        };
+        let Some(input) = reading.input.as_mut() else {
+            return Ok(JsValue::NULL);
+        };
         match input.read(&self.resources).await {
             Ok(Some(values)) => {
-                self.resources.restore_host(id, input);
+                reading.restore();
                 Ok(values)
             }
-            Ok(None) => {
-                self.resources.finish_host(id);
-                Ok(JsValue::NULL)
-            }
-            Err(error) => {
-                self.resources.finish_host(id);
-                Err(error)
-            }
+            Ok(None) => Ok(JsValue::NULL),
+            Err(error) => Err(error),
         }
     }
 
@@ -782,16 +813,13 @@ impl Bridge {
         if self.call.has_failed() {
             return Ok(());
         }
-        let resource = self.resources.take(interface, name, id).map_err(|error| {
-            self.remember(error.clone());
-            rejection(&error)
-        })?;
+        let resource = self
+            .resources
+            .take(interface, name, id)
+            .map_err(|error| self.fail(error))?;
         self.imports
             .drop_resource(self.context.clone(), self.component.clone(), resource)
-            .map_err(|error| {
-                self.remember(error.clone());
-                rejection(&error).into()
-            })
+            .map_err(|error| self.fail(error))
     }
 
     /// Reports the call's guest streams closed and moves them to the ones being closed.
@@ -898,6 +926,40 @@ fn resource_functions(functions: &[crate::types::ResourceFunction]) -> Array {
             ))
         })
         .collect()
+}
+
+/// What the guest's promise for a pending task settles to when its call stops the task.
+#[derive(Clone, Copy)]
+enum Aborted {
+    Rejects,
+    /// jco does not pass a failed host stream read on to the guest, which would wait for the
+    /// stream forever, so an aborted read ends the stream instead.
+    EndsTheStream,
+}
+
+/// A host stream checked out for one read. Unless the read puts it back, the stream is reported
+/// closed and its reader closed, including when its call drops the read midway.
+struct HostRead<'a> {
+    resources: &'a ResourceTracker,
+    id: u64,
+    input: Option<crate::values::HostStream>,
+}
+
+impl HostRead<'_> {
+    fn restore(mut self) {
+        if let Some(input) = self.input.take() {
+            self.resources.restore_host(self.id, input);
+        }
+    }
+}
+
+impl Drop for HostRead<'_> {
+    fn drop(&mut self) {
+        if let Some(input) = self.input.take() {
+            self.resources.finish_host(self.id);
+            input.close_reader();
+        }
+    }
 }
 
 /// The JavaScript error a guest's promise rejects with when `error` stops its call.

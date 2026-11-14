@@ -26,14 +26,14 @@ use wasm_junction::__engine::{
 use wasm_junction::__private::{Handle, Provider, provided, provided_with_signatures};
 use wasm_junction::{
     App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, EngineError,
-    InputStream, InterfaceHandle, LifecycleError, Loaded, Middleware, Next, OutputStream, Resource,
-    Response, Signature, TrapCode, Val, ValType, Vals,
+    InputStream, InterfaceHandle, LifecycleError, Loaded, Middleware, Next, OutputStream,
+    OutputStreamWriter, Resource, Response, Signature, TrapCode, Val, ValType, Vals,
 };
 use wasm_junction_conformance::{
     ABANDONER, CYCLE_A, CYCLE_B, ConsentGate, DECORATION, DISPATCH_RUNNER, Fixture, FixtureHost,
     LifecycleStressShape, NAMED_VALUE_STREAM_PROBE, NOTES, PoisonHost, RESOURCE_CLIENT,
     RESOURCE_HOST, ReadJournal, ReloadGreeter, ReloadHost, ResourceHost, RetainHost, RoutedFixture,
-    RoutedHost, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR, TRAP_PROBE, Trace,
+    RoutedHost, STREAM_HOST, STREAM_PROBE, SUMMARIZER, StreamHost, TRANSLATOR, TRAP_PROBE, Trace,
     VALUE_STREAM_PROBE, ValueStreamHost, WRITER, abandoner_component, component, cycle_a_component,
     cycle_b_component, dispatch_component, named_value_stream_component, reload_v1_component,
     reload_v2_component, reload_v3_component, resource_component, resource_stream_component,
@@ -2160,6 +2160,171 @@ async fn consent_granted_after_a_drop_reaches_neither_the_provider_nor_the_guest
     assert_eq!(hold.forwarded(), 0);
     assert_eq!(host.reads(), 0);
     assert_eq!(host.normalizations(), 1);
+}
+
+#[wasm_bindgen_test]
+async fn a_call_dropped_while_its_guest_reads_a_host_stream_stops_the_read() {
+    let host = PoisonHost::default();
+    let app = App::builder().engine(calls_in_flight(1)).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(host.clone().provided())
+        .await
+        .unwrap();
+    {
+        let reading = streams.call(STREAM_PROBE, "incremental", Vec::new());
+        let mut reading = std::pin::pin!(reading);
+        let mut settle = JsFuture::from(delay(50));
+        poll_fn(|context| {
+            assert!(reading.as_mut().poll(context).is_pending());
+            if host.advances() == 1 && Pin::new(&mut settle).poll(context).is_ready() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    let echo = || {
+        streams.call(
+            STREAM_PROBE,
+            "echo-bytes",
+            vec![Val::Bytes(b"note".to_vec())],
+        )
+    };
+    let mut attempts = 0;
+    while let Err(error) = echo().await {
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        attempts += 1;
+        assert!(attempts < 100, "the dropped guest never stopped reading");
+        JsFuture::from(delay(10)).await.unwrap();
+    }
+    let source = host.take_source().unwrap();
+    assert_eq!(
+        source.write(b"late").await.unwrap_err().to_string(),
+        "stream reader is closed"
+    );
+}
+
+#[derive(Default)]
+struct UnfinishedState {
+    writer: Option<OutputStreamWriter>,
+    audits: usize,
+    advances: usize,
+    aborts_on_advance: bool,
+}
+
+/// Serves `chunks` as a stream that sends one chunk and never finishes, accepts every `poison`,
+/// and counts `advance`; when armed, `advance` aborts the stream instead, as a failed source
+/// would.
+#[derive(Clone, Default)]
+struct UnfinishedChunks(Arc<Mutex<UnfinishedState>>);
+
+impl Provider for UnfinishedChunks {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move {
+            match call.function() {
+                "chunks" => {
+                    let (writer, stream) = OutputStream::channel();
+                    writer.write(b"first".to_vec()).await?;
+                    self.0.lock().unwrap().writer = Some(writer);
+                    Ok(call.respond_with(Some(stream.into()))?)
+                }
+                "poison" => {
+                    self.0.lock().unwrap().audits += 1;
+                    Ok(call.respond_with(None)?)
+                }
+                "advance" => {
+                    let mut state = self.0.lock().unwrap();
+                    if state.aborts_on_advance {
+                        if let Some(writer) = state.writer.take() {
+                            writer.abort();
+                        }
+                    } else {
+                        state.advances += 1;
+                    }
+                    Ok(call.respond_with(None)?)
+                }
+                function => Err(CallError::unavailable(format!("no `{function}`"))),
+            }
+        })
+    }
+}
+
+#[wasm_bindgen_test]
+async fn a_guest_reading_to_the_end_after_its_call_dropped_reaches_no_provider() {
+    let host = UnfinishedChunks::default();
+    let app = App::builder().engine(calls_in_flight(1)).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(provided(STREAM_HOST, host.clone()))
+        .await
+        .unwrap();
+    {
+        let reading = streams.call(STREAM_PROBE, "poison-streams", Vec::new());
+        let mut reading = std::pin::pin!(reading);
+        let mut settle = JsFuture::from(delay(50));
+        poll_fn(|context| {
+            assert!(reading.as_mut().poll(context).is_pending());
+            if host.0.lock().unwrap().audits == 1 && Pin::new(&mut settle).poll(context).is_ready()
+            {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+
+    let mut attempts = 0;
+    while let Err(error) = streams
+        .call(
+            STREAM_PROBE,
+            "echo-bytes",
+            vec![Val::Bytes(b"note".to_vec())],
+        )
+        .await
+    {
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        attempts += 1;
+        assert!(attempts < 100, "the dropped guest never settled");
+        JsFuture::from(delay(10)).await.unwrap();
+    }
+    assert_eq!(host.0.lock().unwrap().advances, 0);
+}
+
+#[wasm_bindgen_test]
+async fn a_host_stream_whose_provider_fails_fails_its_call() {
+    let host = UnfinishedChunks::default();
+    host.0.lock().unwrap().aborts_on_advance = true;
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(provided(STREAM_HOST, host.clone()))
+        .await
+        .unwrap();
+
+    let error = streams
+        .call(STREAM_PROBE, "incremental", Vec::new())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.kind(), CallErrorKind::Trap);
+    assert!(error.to_string().contains("aborted"), "{error}");
 }
 
 #[wasm_bindgen_test]
