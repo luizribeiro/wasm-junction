@@ -229,8 +229,10 @@ impl App {
     /// Every import must have exactly one link, and middleware observes calls across every link.
     ///
     /// ```
+    /// # #[cfg(feature = "wasi")]
     /// use wasm_junction::{App, Component, LifecycleError, Loaded, wasi};
     ///
+    /// # #[cfg(feature = "wasi")]
     /// # async fn load(app: &App, component: Component) -> Result<Loaded, LifecycleError> {
     /// app.load("plugin", component)
     ///     .link(wasi::provider().env("MODE", "preview"))
