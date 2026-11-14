@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use wasm_junction::__engine::{CompiledComponent, Engine};
-use wasm_junction::{BoxFuture, EngineError};
+use wasm_junction::{BoxFuture, CallError, CallErrorKind, EngineError};
 use wasm_junction_jco::JcoEngine;
 
 #[derive(Clone)]
@@ -43,4 +43,11 @@ impl Engine for TrackingEngine {
             Ok(compiled)
         })
     }
+}
+
+/// Chromium frees the memory of finished calls late, so a burst can get this refusal even under
+/// the limit; any other error, and any trap, still fails a stress run.
+pub(crate) fn ran_out_of_memory(error: &CallError) -> bool {
+    error.kind() == CallErrorKind::Unavailable
+        && error.message().contains("ran out of WebAssembly memory")
 }

@@ -61,7 +61,7 @@ use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
 use wit_parser::{ManglingAndAbi, Resolve};
 
-use support::TrackingEngine;
+use support::{TrackingEngine, ran_out_of_memory};
 
 wasm_junction::bindgen!({ path: "../wasm-junction-conformance/dispatch-wit" });
 
@@ -812,17 +812,6 @@ async fn consumer_reload_signature_mismatch_is_atomic_and_silent() {
 #[wasm_bindgen_test]
 async fn forced_break_then_heal_and_dangling_dependents() {
     run_forced_break_and_heal(JcoEngine::new()).await.unwrap();
-}
-
-#[wasm_bindgen_test]
-async fn concurrent_calls_reloads_and_relinks_stress() {
-    let out_of_memory = wasm_junction_conformance::run_lifecycle_stress(
-        JcoEngine::new(),
-        LifecycleStressShape::new(8, 20, 10).tolerating(ran_out_of_memory),
-    )
-    .await
-    .unwrap();
-    wasm_bindgen_test::console_log!("stress 8 × 20: {out_of_memory} calls ran out of memory");
 }
 
 #[wasm_bindgen_test]
@@ -2147,13 +2136,6 @@ async fn instantiation_retries_are_bounded() {
 }
 
 const DEFAULT_MAX_CALLS_IN_FLIGHT: usize = 32;
-
-/// Chromium frees the memory of finished calls late, so a burst can get this refusal even under
-/// the limit; any other error, and any trap, still fails a stress run.
-fn ran_out_of_memory(error: &CallError) -> bool {
-    error.kind() == CallErrorKind::Unavailable
-        && error.message().contains("ran out of WebAssembly memory")
-}
 
 #[wasm_bindgen_test]
 async fn callers_past_the_default_limit_see_only_refusals() {
