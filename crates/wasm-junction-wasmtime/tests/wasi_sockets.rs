@@ -2,15 +2,17 @@
 
 #![cfg(feature = "wasi")]
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, UdpSocket};
+#[path = "support/loopback.rs"]
+mod loopback;
+
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
 
 use wasm_junction::{
     App, Call, CallError, ChannelDirection, Component, Event, InvocationId, Loaded, Middleware,
     Next, Response, Val,
 };
+
+use loopback::LoopbackPeer;
 
 const COMPONENT: &[u8] = wasm_junction_test_guests::WASI_TEST;
 const EXPORT: &str = "test:wasi/environment@0.1.0";
@@ -47,31 +49,6 @@ fn assert_sockets_denied(app: &Loaded) {
     );
 }
 
-fn tcp_echo_server() -> (u16, JoinHandle<Vec<u8>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let thread = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut bytes = [0; 3];
-        stream.read_exact(&mut bytes).unwrap();
-        stream.write_all(&bytes).unwrap();
-        bytes.to_vec()
-    });
-    (port, thread)
-}
-
-fn udp_echo_server() -> (u16, JoinHandle<Vec<u8>>) {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = socket.local_addr().unwrap().port();
-    let thread = thread::spawn(move || {
-        let mut bytes = [0; 3];
-        let (length, peer) = socket.recv_from(&mut bytes).unwrap();
-        socket.send_to(&bytes[..length], peer).unwrap();
-        bytes[..length].to_vec()
-    });
-    (port, thread)
-}
-
 #[test]
 fn sockets_and_name_lookup_are_denied_by_default() {
     let app = load(false);
@@ -100,8 +77,8 @@ fn http_link_does_not_enable_raw_sockets() {
 
 #[test]
 fn enabled_tcp_and_udp_sockets_reach_loopback_peers() {
-    let (tcp_port, tcp_thread) = tcp_echo_server();
-    let (udp_port, udp_thread) = udp_echo_server();
+    let tcp_port = LoopbackPeer::tcp_echo().port;
+    let udp_port = LoopbackPeer::udp_echo().port;
     let app = load(true);
 
     for (function, port, expected) in [("tcp-echo", tcp_port, "tcp"), ("udp-echo", udp_port, "udp")]
@@ -112,8 +89,6 @@ fn enabled_tcp_and_udp_sockets_reach_loopback_peers() {
             [Val::Result(Ok(Some(Box::new(Val::from(expected)))))]
         );
     }
-    assert_eq!(tcp_thread.join().unwrap(), b"tcp");
-    assert_eq!(udp_thread.join().unwrap(), b"udp");
 }
 
 type ChannelEvent = (bool, InvocationId, u64, ChannelDirection);
@@ -167,8 +142,8 @@ impl Middleware for RecordSocketChannels {
 
 #[test]
 fn tcp_and_udp_streams_open_and_close_invocation_channels() {
-    let (tcp_port, tcp_thread) = tcp_echo_server();
-    let (udp_port, udp_thread) = udp_echo_server();
+    let tcp_port = LoopbackPeer::tcp_echo().port;
+    let udp_port = LoopbackPeer::udp_echo().port;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let events = Arc::new(Mutex::new(Vec::new()));
     let app = App::builder()
@@ -195,8 +170,6 @@ fn tcp_and_udp_streams_open_and_close_invocation_channels() {
             .block_on(component.call(EXPORT, function, vec![Val::U16(port)]))
             .unwrap();
     }
-    tcp_thread.join().unwrap();
-    udp_thread.join().unwrap();
 
     let calls = calls.lock().unwrap();
     let events = events.lock().unwrap();
