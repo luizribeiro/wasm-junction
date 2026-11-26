@@ -338,7 +338,9 @@ function makeResourceClasses(definitions, dispatch, dropResource, drops, streams
  * @param {StreamFunctions} streams
  * @returns {Promise<unknown>}
  */
-function callImport(dispatch, classes, interfaceName, functionName, args, streams) {
+async function callImport(dispatch, classes, interfaceName, functionName, args, streams) {
+  // jco defers discarded host values to a microtask; finish those drops before the next provider.
+  await Promise.resolve();
   return dispatch(
     interfaceName,
     functionName,

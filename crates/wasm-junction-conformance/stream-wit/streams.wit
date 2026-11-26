@@ -17,6 +17,7 @@ interface probe {
   optional: async func() -> string;
   echo-optional: async func(bytes: option<stream<u8>>) -> option<stream<u8>>;
   leave-open: async func();
+  leave-empty-open: async func();
   incremental: async func() -> string;
   drop-early: async func();
   accept: async func(bytes: stream<u8>) -> string;

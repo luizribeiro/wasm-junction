@@ -442,6 +442,49 @@ async fn open_guest_stream_is_aborted_when_its_store_ends() {
     );
 }
 
+#[derive(Clone, Default)]
+struct RetainEmptyStream(Arc<Mutex<Option<InputStream>>>);
+
+impl Provider for RetainEmptyStream {
+    fn call<'a>(
+        &'a self,
+        _context: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(async move {
+            *self.0.lock().unwrap() =
+                Some(InputStream::try_from(call.args().get("lines")?.clone())?);
+            Ok(call.respond_with(None)?)
+        })
+    }
+}
+
+#[wasm_bindgen_test]
+async fn an_empty_guest_stream_closes_without_waiting_for_another_write() {
+    let host = RetainEmptyStream::default();
+    let app = App::builder().engine(JcoEngine::new()).build().unwrap();
+    let streams = app
+        .load(
+            "streams",
+            Component::from_bytes(stream_component()).unwrap(),
+        )
+        .link(provided(
+            wasm_junction_conformance::STREAM_HOST,
+            host.clone(),
+        ))
+        .await
+        .unwrap();
+    streams
+        .call(STREAM_PROBE, "leave-empty-open", Vec::new())
+        .await
+        .unwrap();
+    let mut input = host.0.lock().unwrap().take().unwrap();
+    assert_eq!(
+        input.read().await.unwrap_err().to_string(),
+        "stream was aborted when its invocation ended"
+    );
+}
+
 #[wasm_bindgen_test]
 async fn a_failed_import_stops_the_guest_before_its_stream_effects() {
     let host = PoisonHost::default();

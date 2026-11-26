@@ -55,6 +55,12 @@ impl bindings::exports::example::streams::probe::Guest for Component {
         host::audit(reader).await;
     }
 
+    async fn leave_empty_open() {
+        let (writer, reader) = bindings::wit_stream::new();
+        core::mem::forget(writer);
+        host::audit(reader).await;
+    }
+
     async fn incremental() -> String {
         let mut stream = host::chunks();
         let (_, mut bytes) = stream.read(Vec::with_capacity(64)).await;

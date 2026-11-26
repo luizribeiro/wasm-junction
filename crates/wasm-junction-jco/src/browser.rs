@@ -502,14 +502,20 @@ impl CallState {
     }
 
     fn abort_streams(&self, resources: &ResourceTracker) {
+        Self::close_host_streams(resources);
+        let streams = self.guest_streams.borrow();
+        let closing = self.closing.borrow();
+        for stream in streams.values().chain(closing.iter()) {
+            stream.writer.abort();
+            stream.pump.cancel();
+        }
+    }
+
+    fn close_host_streams(resources: &ResourceTracker) {
         for id in resources.host_ids() {
             if let Some(input) = resources.take_host(id) {
                 input.close_reader();
             }
-        }
-        for stream in self.guest_streams.borrow().values() {
-            stream.writer.abort();
-            stream.pump.cancel();
         }
     }
 }
@@ -775,7 +781,8 @@ impl Bridge {
         self.call
             .imports
             .abort(&js_sys::Error::new("the call ended before this import").into());
-        self.call.abort_streams(&self.resources);
+        CallState::close_host_streams(&self.resources);
+        // Closing the generated stream settles copied reads after its instance lock is released.
         self.release_guest_streams();
         let mut failures = self.finish_closing_streams().await;
         let mut panics = CleanupPanics::default();
@@ -898,8 +905,11 @@ async fn finish_guest_streams(streams: Vec<ActiveGuestStream>) -> Vec<String> {
     for stream in streams {
         if let Err(error) = close_guest_stream(&stream.stream).await {
             failures.push(js_error(&error));
+            stream.writer.abort();
+            stream.pump.cancel();
         }
         stream.pump.wait().await;
+        stream.writer.abort();
     }
     failures
 }
@@ -1254,7 +1264,7 @@ mod tests {
         )
     )]
     #[wasm_bindgen_test]
-    async fn cleanup_ends_a_pump_blocked_in_a_guest_read() {
+    async fn cancellation_ends_a_pump_blocked_in_a_guest_read() {
         let dispatcher = Arc::new(CountingDispatcher::default());
         let bridge = Bridge {
             imports: dispatcher,
@@ -1313,10 +1323,123 @@ mod tests {
         assert!(pump.is_reading());
         let active = Rc::downgrade(&bridge.call.guest_streams);
 
+        bridge.remember(CallError::cancelled("the call was cancelled"));
         bridge.cleanup().await.unwrap();
         assert!(closed.get());
         drop(bridge);
         assert!(active.upgrade().is_none());
+    }
+
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(
+            clippy::arc_with_non_send_sync,
+            reason = "the test dispatcher stays on the browser thread"
+        )
+    )]
+    #[wasm_bindgen_test]
+    async fn normal_close_preserves_copied_data_and_reports_close_failure() {
+        for (copied, close_error) in [
+            (None, false),
+            (Some(b"copied".as_slice()), false),
+            (None, true),
+        ] {
+            let bridge = Bridge {
+                imports: Arc::new(CountingDispatcher::default()),
+                context: InvocationContext::default(),
+                component: Arc::from("streams"),
+                signatures: Signatures::for_test_import(
+                    HOST,
+                    "read",
+                    FunctionType {
+                        params: Vec::new(),
+                        result: None,
+                    },
+                ),
+                call: CallState::default(),
+                resources: ResourceTracker::default(),
+            };
+            let stream = Object::new();
+            let pending = Rc::new(RefCell::new(None::<js_sys::Function>));
+            let closed = Rc::new(Cell::new(false));
+            let read_pending = pending.clone();
+            let read_closed = closed.clone();
+            let read = Closure::wrap(Box::new(move |_options: JsValue| {
+                if read_closed.get() {
+                    return Promise::resolve(&stream_result(None));
+                }
+                Promise::new(&mut |resolve, _reject| *read_pending.borrow_mut() = Some(resolve))
+            }) as Box<dyn FnMut(JsValue) -> Promise>);
+            Reflect::set(&stream, &"read".into(), read.as_ref()).unwrap();
+            let close = Closure::wrap(Box::new(move || {
+                if close_error {
+                    return Promise::reject(&js_sys::Error::new("close failed"));
+                }
+                closed.set(true);
+                pending
+                    .borrow_mut()
+                    .take()
+                    .unwrap()
+                    .call1(&JsValue::UNDEFINED, &stream_result(copied))
+                    .unwrap();
+                Promise::resolve(&JsValue::UNDEFINED)
+            }) as Box<dyn FnMut() -> Promise>);
+            Reflect::set(&stream, &"return".into(), close.as_ref()).unwrap();
+            let handle = Bridge::open_guest_stream(
+                stream.into(),
+                ValueType::U8,
+                bridge.resources.clone(),
+                bridge.call.clone(),
+            );
+            let mut input =
+                wasm_junction_core::InputStream::<u8>::from_handle(handle.clone()).unwrap();
+            bridge.resources.register_guest(handle);
+            let pump = bridge
+                .call
+                .guest_streams
+                .borrow()
+                .values()
+                .next()
+                .unwrap()
+                .pump
+                .clone();
+            for _ in 0..10 {
+                if pump.is_reading() {
+                    break;
+                }
+                JsFuture::from(Promise::resolve(&JsValue::UNDEFINED))
+                    .await
+                    .unwrap();
+            }
+            assert!(pump.is_reading());
+            let cleanup = bridge.cleanup().await;
+            if close_error {
+                assert!(cleanup.unwrap_err().to_string().contains("close failed"));
+            } else {
+                cleanup.unwrap();
+            }
+            if let Some(copied) = copied {
+                assert_eq!(input.read().await.unwrap(), Some(copied.to_vec()));
+            }
+            assert_eq!(
+                input.read().await.unwrap_err().to_string(),
+                "stream was aborted when its invocation ended"
+            );
+        }
+    }
+
+    fn stream_result(bytes: Option<&[u8]>) -> JsValue {
+        let result = Object::new();
+        Reflect::set(
+            &result,
+            &"done".into(),
+            &JsValue::from_bool(bytes.is_none()),
+        )
+        .unwrap();
+        if let Some(bytes) = bytes {
+            Reflect::set(&result, &"value".into(), &Uint8Array::from(bytes)).unwrap();
+        }
+        result.into()
     }
 
     #[cfg_attr(

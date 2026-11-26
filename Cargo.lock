@@ -915,9 +915,9 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "js-component-bindgen"
-version = "2.13.0"
+version = "2.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb19698f4f0cdd1ed926ba08394307675fdc0272ac32eab317c433fd5b1612b8"
+checksum = "f845910bd634201c7d87611077d057821a005c44a9b0db57057a603e0661e4ee"
 dependencies = [
  "anyhow",
  "base64",
@@ -926,6 +926,7 @@ dependencies = [
  "log",
  "semver",
  "wasm-encoder 0.259.0",
+ "wasm-metadata 0.259.0",
  "wasmparser 0.259.0",
  "wasmtime-environ 49.0.3",
  "wit-bindgen-core",
