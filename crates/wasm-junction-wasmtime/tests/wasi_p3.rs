@@ -970,7 +970,8 @@ fn refused_directory_read_returns_access_and_the_next_call_works() {
 }
 
 #[test]
-#[cfg(all(feature = "wasi-p3", unix))]
+// macOS rejects this filename before the guest can read the directory.
+#[cfg(all(feature = "wasi-p3", unix, not(target_os = "macos")))]
 fn directory_stream_failure_reaches_the_guest() {
     use std::os::unix::ffi::OsStringExt;
 
