@@ -105,7 +105,7 @@ impl<T: StreamValue> StreamConsumer<StoreData> for Consumer<T> {
         finish: bool,
     ) -> Poll<Result<StreamResult, wasmtime::Error>> {
         let this = self.get_mut();
-        let mut items = Vec::with_capacity(source.remaining(store.as_context_mut()));
+        let mut items = Vec::with_capacity(source.remaining(store.as_context_mut())?);
         source.read(store.as_context_mut(), &mut items)?;
         let mut values = Vec::with_capacity(items.len());
         for item in items {

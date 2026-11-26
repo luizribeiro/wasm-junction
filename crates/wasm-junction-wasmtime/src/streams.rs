@@ -10,7 +10,7 @@ use wasm_junction_core::{
 };
 use wasmtime::component::{
     Destination, Source, StreamAny, StreamConsumer, StreamProducer, StreamReader, StreamResult,
-    VecBuffer,
+    VecBuffer, WriteBuffer,
 };
 use wasmtime::{AsContextMut, StoreContextMut};
 
@@ -173,7 +173,7 @@ impl StreamProducer<StoreData> for CoreProducer {
             this.close();
             return Poll::Ready(Ok(StreamResult::Cancelled));
         }
-        if destination.remaining(store.as_context_mut()) == Some(0) {
+        if destination.remaining(store.as_context_mut())? == Some(0) {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
         let polled = {
@@ -201,17 +201,30 @@ impl StreamProducer<StoreData> for CoreProducer {
         }
     }
 
-    fn try_into(mut me: Pin<Box<Self>>, ty: TypeId) -> Result<Box<dyn Any>, Pin<Box<Self>>> {
-        if ty != TypeId::of::<StreamHandle>() {
-            return Err(me);
-        }
-        let Some(input) = me.as_mut().get_mut().input.take() else {
-            return Err(me);
+    fn try_into(
+        mut me: Pin<Box<Self>>,
+        buffer: Self::Buffer,
+        ty: TypeId,
+    ) -> Result<Box<dyn Any>, (Pin<Box<Self>>, Self::Buffer)> {
+        let Some(handle) = recover_input(&mut me.as_mut().get_mut().input, buffer.remaining(), ty)
+        else {
+            return Err((me, buffer));
         };
-        let handle = input.into_handle();
         me.as_mut().get_mut().close();
         Ok(Box::new(handle))
     }
+}
+
+fn recover_input<T: 'static, U>(
+    input: &mut Option<InputStream<T>>,
+    buffered: &[U],
+    ty: TypeId,
+) -> Option<StreamHandle> {
+    // A core handle cannot retain items already removed into Wasmtime's buffer.
+    if ty != TypeId::of::<StreamHandle>() || !buffered.is_empty() {
+        return None;
+    }
+    input.take().map(InputStream::into_handle)
 }
 
 struct CoreConsumer {
@@ -293,7 +306,7 @@ impl StreamConsumer<StoreData> for CoreConsumer {
     ) -> Poll<Result<StreamResult, wasmtime::Error>> {
         let this = self.get_mut();
         let mut source = source.as_direct(store);
-        let bytes = source.remaining().to_vec();
+        let bytes = source.remaining()?.to_vec();
         source.mark_read(bytes.len());
         if !bytes.is_empty() {
             let polled = {
@@ -319,5 +332,71 @@ impl StreamConsumer<StoreData> for CoreConsumer {
         } else {
             Poll::Ready(Ok(StreamResult::Completed))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoreProducer;
+    use crate::engine::StoreData;
+    use std::any::TypeId;
+    use std::fmt::Debug;
+    use wasm_junction_core::{InputStream, InvocationId, OutputStream, StreamHandle, Val};
+    use wasmtime::component::{StreamProducer, VecBuffer, WriteBuffer};
+
+    pub(super) fn assert_buffered_recovery<P>(
+        producer: P,
+        mut buffer: P::Buffer,
+        expected: &[P::Item],
+        handle: &StreamHandle,
+    ) where
+        P: StreamProducer<StoreData>,
+        P::Item: Debug + PartialEq,
+    {
+        let mut producer = Box::pin(producer);
+        for target in [TypeId::of::<()>(), TypeId::of::<StreamHandle>()] {
+            let Err(rejected) = P::try_into(producer, buffer, target) else {
+                panic!("recovery discarded pending items");
+            };
+            (producer, buffer) = rejected;
+            assert_eq!(buffer.remaining(), expected);
+            assert!(InputStream::<Val>::__from_handle_with(handle.clone(), Ok).is_err());
+        }
+        drop(buffer);
+        producer = match P::try_into(producer, P::Buffer::default(), TypeId::of::<()>()) {
+            Err((producer, buffer)) => {
+                assert!(buffer.remaining().is_empty());
+                producer
+            }
+            Ok(_) => panic!("recovery accepted a different target type"),
+        };
+        assert!(InputStream::<Val>::__from_handle_with(handle.clone(), Ok).is_err());
+        let Ok(recovered) =
+            P::try_into(producer, P::Buffer::default(), TypeId::of::<StreamHandle>())
+        else {
+            panic!("empty buffer prevented recovery");
+        };
+        let recovered = *recovered.downcast::<StreamHandle>().unwrap();
+        assert_eq!(recovered, *handle);
+        assert!(InputStream::<Val>::__from_handle_with(recovered, Ok).is_ok());
+    }
+
+    #[test]
+    fn byte_producer_recovery_preserves_pending_items_and_reader_ownership() {
+        let handle = StreamHandle::from(OutputStream::from_bytes(b"next"));
+        let producer = CoreProducer {
+            input: Some(InputStream::<u8>::from_handle(handle.clone()).unwrap()),
+            id: handle.id(),
+            invocation: InvocationId::__UNASSIGNED,
+            imports: crate::stream_values::test_store().data().imports.clone(),
+            direction: None,
+            closed: false,
+        };
+        assert_buffered_recovery(
+            producer,
+            VecBuffer::from(b"pending".to_vec()),
+            b"pending",
+            &handle,
+        );
     }
 }

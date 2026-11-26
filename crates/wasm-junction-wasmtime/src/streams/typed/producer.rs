@@ -8,10 +8,11 @@ use wasm_junction_core::{
 };
 use wasmtime::component::{
     Destination, StreamAny, StreamProducer, StreamReader, StreamResult, Type, VecBuffer,
+    WriteBuffer,
 };
 use wasmtime::{AsContextMut, StoreContextMut};
 
-use super::super::{close_channel, invocation_id};
+use super::super::{close_channel, invocation_id, recover_input};
 use super::restore_owned_resources;
 use crate::engine::StoreData;
 use crate::stream_values::StreamValue;
@@ -103,7 +104,7 @@ impl<T: StreamValue> StreamProducer<StoreData> for Producer<T> {
             this.close();
             return Poll::Ready(Ok(StreamResult::Cancelled));
         }
-        if destination.remaining(store.as_context_mut()) == Some(0) {
+        if destination.remaining(store.as_context_mut())? == Some(0) {
             return Poll::Ready(Ok(StreamResult::Completed));
         }
         let polled = {
@@ -145,15 +146,45 @@ impl<T: StreamValue> StreamProducer<StoreData> for Producer<T> {
         }
     }
 
-    fn try_into(mut me: Pin<Box<Self>>, ty: TypeId) -> Result<Box<dyn Any>, Pin<Box<Self>>> {
-        if ty != TypeId::of::<StreamHandle>() {
-            return Err(me);
-        }
-        let Some(input) = me.as_mut().get_mut().input.take() else {
-            return Err(me);
+    fn try_into(
+        mut me: Pin<Box<Self>>,
+        buffer: Self::Buffer,
+        ty: TypeId,
+    ) -> Result<Box<dyn Any>, (Pin<Box<Self>>, Self::Buffer)> {
+        let Some(handle) = recover_input(&mut me.as_mut().get_mut().input, buffer.remaining(), ty)
+        else {
+            return Err((me, buffer));
         };
-        let handle = input.into_handle();
         me.as_mut().get_mut().close();
         Ok(Box::new(handle))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Producer;
+    use crate::streams::tests::assert_buffered_recovery;
+    use wasm_junction_core::{InputStream, InvocationId, OutputStream, StreamHandle, Val};
+    use wasmtime::component::VecBuffer;
+
+    #[test]
+    fn value_producer_recovery_preserves_pending_items_and_reader_ownership() {
+        let handle = StreamHandle::from(OutputStream::from_items(["next".to_owned()]));
+        let producer = Producer::<String> {
+            input: Some(InputStream::<Val>::__from_handle_with(handle.clone(), Ok).unwrap()),
+            item_type: None,
+            id: handle.id(),
+            invocation: InvocationId::__UNASSIGNED,
+            imports: crate::stream_values::test_store().data().imports.clone(),
+            closed: false,
+            marker: std::marker::PhantomData,
+        };
+        let buffered = vec!["pending".to_owned()];
+        assert_buffered_recovery(
+            producer,
+            VecBuffer::from(buffered.clone()),
+            &buffered,
+            &handle,
+        );
     }
 }

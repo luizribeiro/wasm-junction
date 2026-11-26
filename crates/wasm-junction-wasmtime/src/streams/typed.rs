@@ -174,7 +174,7 @@ fn recover_reader<T: 'static>(
             reader.close(store.as_context_mut())?;
             Err(wasmtime::Error::new(
                 wasm_junction_core::CallError::refused(
-                    "guest-created streams cannot be returned because the Wasmtime store ends with each call",
+                    "guest-created or partially consumed streams cannot be returned because the Wasmtime store ends with each call",
                 ),
             ))
         }

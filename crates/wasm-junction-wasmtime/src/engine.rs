@@ -873,12 +873,6 @@ mod tests {
         }
     }
 
-    impl wasmtime::component::AccessorTask<u32> for ParkedImport {
-        async fn run(self, _accessor: &wasmtime::component::Accessor<u32>) -> wasmtime::Result<()> {
-            std::future::pending().await
-        }
-    }
-
     #[test]
     fn a_dropped_run_concurrent_leaves_host_data_usable_and_parked_tasks_in_the_store() {
         let mut config = Config::new();
@@ -888,7 +882,12 @@ mod tests {
         let parked = ParkedImport(dropped.clone());
         {
             let mut run = std::pin::pin!(store.run_concurrent(async move |accessor| {
-                accessor.spawn(parked).unwrap();
+                accessor
+                    .spawn(async move |_accessor| {
+                        let _parked = parked;
+                        std::future::pending().await
+                    })
+                    .unwrap();
                 std::future::pending::<()>().await;
             }));
             let waker = Waker::noop();

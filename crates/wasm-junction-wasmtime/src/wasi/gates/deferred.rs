@@ -4,7 +4,7 @@ use std::task::{Context, Poll};
 use tokio::sync::oneshot;
 use wasmtime::AsContextMut;
 use wasmtime::component::{
-    Accessor, AccessorTask, ComponentType, FutureConsumer, FutureReader, Lift, Lower, Source,
+    Accessor, ComponentType, FutureConsumer, FutureReader, Lift, Lower, Source,
 };
 
 use super::{
@@ -54,7 +54,7 @@ struct Gate<E> {
     completion: oneshot::Sender<Completion<E>>,
 }
 
-impl<E: ComponentType + Lift + Send + 'static> AccessorTask<StoreData> for Gate<E> {
+impl<E: ComponentType + Lift + Send + 'static> Gate<E> {
     async fn run(self, accessor: &Accessor<StoreData>) -> wasmtime::Result<()> {
         let outcome = trampoline::gate_concurrent_with_facts(
             accessor,
@@ -103,7 +103,7 @@ pub(super) fn spawn<E: ComponentType + Lift + Lower + Send + Sync + 'static>(
             .await
             .map_err(|_| wasmtime::Error::msg("gate ended without a result"))?
     })?;
-    store.as_context_mut().spawn(Gate {
+    let gate = Gate {
         interface,
         function,
         args,
@@ -111,6 +111,9 @@ pub(super) fn spawn<E: ComponentType + Lift + Lower + Send + Sync + 'static>(
         real,
         denied,
         completion,
-    })?;
+    };
+    store
+        .as_context_mut()
+        .spawn(async move |accessor| gate.run(accessor).await)?;
     Ok(future)
 }
