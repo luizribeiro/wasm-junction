@@ -569,51 +569,18 @@ impl App {
         args: Vals,
         context: InvocationContext,
     ) -> Result<Vals, CallError> {
-        self.check_call_depth(&context)?;
         let context = context.with_invocation_id(self.next_invocation_id()?);
-        let (imports, wasi, signature) = {
-            let components = self.lock_components();
-            let loaded = components
-                .get(component)
-                .filter(|loaded| binding.matches(&loaded.identity))
-                .ok_or_else(|| {
-                    CallError::unavailable(format!("component `{component}` was unloaded"))
-                })?;
-            let resolved = loaded.export_name(interface).ok_or_else(|| {
-                CallError::unavailable(format!(
-                    "component `{component}` does not export `{interface}`"
-                ))
-            })?;
-            let signature = loaded
-                .generation
-                .compiled
-                .export_signature(&resolved, &function)
-                .ok_or_else(|| {
-                    if binding.expected_signature().is_some() {
-                        CallError::unavailable(format!(
-                            "component `{component}` no longer exports function `{resolved}.{function}`"
-                        ))
-                    } else {
-                        CallError::refused(format!(
-                            "unknown component export `{resolved}.{function}`"
-                        ))
-                    }
-                })?;
-            if binding.expected_signature().is_some_and(|expected| {
-                !Arc::ptr_eq(expected, &signature)
-                    && expected
-                        .mismatch(&signature, interfaces_compatible)
-                        .is_some()
-            }) {
-                return Err(CallError::unavailable(format!(
-                    "function `{resolved}.{function}` changed signature after reload"
-                )));
-            }
-            (
-                GenerationImports::new(self, loaded),
-                wasi_settings(loaded),
-                signature,
-            )
+        let in_flight = InFlight::new(
+            self.clone(),
+            CallContext::new(Caller::Host, context.clone()),
+            &args,
+        );
+        let export = self
+            .check_call_depth(&context)
+            .and_then(|()| self.export_to_call(component, binding, interface, &function));
+        let (imports, wasi, signature) = match export {
+            Ok(export) => export,
+            Err(error) => return in_flight.settle(Err(error)),
         };
         let component_name = imports.component.clone();
         let context = context.with_wasi(wasi);
@@ -623,13 +590,67 @@ impl App {
         );
         let invocation = context.invocation_id();
         let liveness = context.liveness().clone();
-        self.dispatch(
-            Arc::new(ComponentTarget::new(imports, context, false)),
+        let target = ComponentTarget::new(imports, context, false)
+            .delivering_to(in_flight.delivery().clone());
+        self.dispatch_settled(
+            Arc::new(target),
             call,
             liveness,
             invocation,
+            Some(in_flight),
         )
         .await
+    }
+
+    /// Looks up the loaded version of `component` that a host call to `function` runs on, with
+    /// the function's signature.
+    fn export_to_call(
+        &self,
+        component: &str,
+        binding: ExportBinding<'_>,
+        interface: &str,
+        function: &str,
+    ) -> Result<(GenerationImports, Arc<WasiSettings>, Arc<Signature>), CallError> {
+        let components = self.lock_components();
+        let loaded = components
+            .get(component)
+            .filter(|loaded| binding.matches(&loaded.identity))
+            .ok_or_else(|| {
+                CallError::unavailable(format!("component `{component}` was unloaded"))
+            })?;
+        let resolved = loaded.export_name(interface).ok_or_else(|| {
+            CallError::unavailable(format!(
+                "component `{component}` does not export `{interface}`"
+            ))
+        })?;
+        let signature = loaded
+            .generation
+            .compiled
+            .export_signature(&resolved, function)
+            .ok_or_else(|| {
+                if binding.expected_signature().is_some() {
+                    CallError::unavailable(format!(
+                        "component `{component}` no longer exports function `{resolved}.{function}`"
+                    ))
+                } else {
+                    CallError::refused(format!("unknown component export `{resolved}.{function}`"))
+                }
+            })?;
+        if binding.expected_signature().is_some_and(|expected| {
+            !Arc::ptr_eq(expected, &signature)
+                && expected
+                    .mismatch(&signature, interfaces_compatible)
+                    .is_some()
+        }) {
+            return Err(CallError::unavailable(format!(
+                "function `{resolved}.{function}` changed signature after reload"
+            )));
+        }
+        Ok((
+            GenerationImports::new(self, loaded),
+            wasi_settings(loaded),
+            signature,
+        ))
     }
 
     #[cfg_attr(
@@ -649,7 +670,7 @@ impl App {
     ) -> Result<Vals, CallError> {
         let context = self.ensure_invocation_id(context)?;
         let cx = CallContext::new(Caller::Component(caller.component.clone()), context.clone());
-        let in_flight = InFlight::new(self, cx, &args);
+        let in_flight = InFlight::new(self.clone(), cx, &args);
         let result = self
             .route_import(
                 caller,
@@ -915,6 +936,19 @@ impl App {
         liveness: Liveness,
         invocation: Option<InvocationId>,
     ) -> Dispatched {
+        self.dispatch_settled(target, call, liveness, invocation, None)
+    }
+
+    /// Runs `call` through the middleware chain to `target`, and settles the handles `in_flight`
+    /// tracks before the invocation ends, so middleware sees their drops within it.
+    fn dispatch_settled(
+        &self,
+        target: Arc<dyn CallTarget>,
+        call: Call,
+        liveness: Liveness,
+        invocation: Option<InvocationId>,
+        in_flight: Option<InFlight>,
+    ) -> Dispatched {
         let invocation = invocation.map(|invocation| {
             let component = call.shared_callee();
             self.emit(&Event::InvocationStart {
@@ -923,11 +957,15 @@ impl App {
             });
             (invocation, component)
         });
+        let running =
+            crate::Next::new(self.0.middleware.clone(), target, liveness.clone()).run(call);
+        let running = match in_flight {
+            Some(in_flight) => Box::pin(async move { in_flight.settle(running.await) }),
+            None => running,
+        };
         Dispatched {
             app: self.clone(),
-            running: Some(
-                crate::Next::new(self.0.middleware.clone(), target, liveness.clone()).run(call),
-            ),
+            running: Some(running),
             liveness,
             invocation,
         }
@@ -1382,6 +1420,7 @@ struct ComponentTarget {
     dispatched_generation: Arc<()>,
     context: InvocationContext,
     component_boundary: bool,
+    delivery: Option<Delivery>,
 }
 
 impl ComponentTarget {
@@ -1399,7 +1438,14 @@ impl ComponentTarget {
             dispatched_generation: callee.generation,
             context,
             component_boundary,
+            delivery: None,
         }
+    }
+
+    /// Records in `delivery` when the call reaches the component and the handles it returns.
+    fn delivering_to(mut self, delivery: Delivery) -> Self {
+        self.delivery = Some(delivery);
+        self
     }
 
     /// Looks up the version `call` runs on, refusing a call that version can no longer serve.
@@ -1504,6 +1550,7 @@ impl CallTarget for ComponentTarget {
             });
         }
         let reached = self.reached(&call);
+        let delivery = self.delivery.clone();
         Box::pin(async move {
             let Reached {
                 imports,
@@ -1513,6 +1560,9 @@ impl CallTarget for ComponentTarget {
             let compiled = imports.compiled.clone();
             let signature = call.shared_signature();
             let (_, function, args) = call.into_target_parts();
+            if let Some(delivery) = &delivery {
+                delivery.mark();
+            }
             let mut result = compiled
                 .call(
                     Arc::new(imports),
@@ -1523,6 +1573,9 @@ impl CallTarget for ComponentTarget {
                     args,
                 )
                 .await?;
+            if let Some(delivery) = &delivery {
+                delivery.record_returned(&result);
+            }
             if component_boundary && !values_are_plain(&result) {
                 return Err(CallError::refused(
                     "only plain values can cross between components",
@@ -1940,6 +1993,10 @@ impl Loaded {
     }
 
     /// Calls an exported function without generated bindings.
+    ///
+    /// An owned resource handle in `args` belongs to the call. If the call fails or is dropped
+    /// before it reaches the component, for example because middleware answered without calling
+    /// `next`, the handle is dropped at its issuer.
     ///
     /// # Errors
     ///

@@ -32,8 +32,8 @@ use wasm_junction_conformance::{
     run_middleware_calling_the_app_while_a_call_waits, run_provider_continuing_its_invocation,
     run_provider_starting_a_fresh_invocation, run_rerouted_result_type, run_resource_refusal,
     run_resources, run_rewritten_result, run_routed, run_session_refusals_drop_at_issuer,
-    run_session_refused_after_opening, run_session_signing, sample_note, sample_summary,
-    translator_component, trap_component, writer_component,
+    run_session_refused_after_opening, run_session_signing, run_settled_export_handles,
+    sample_note, sample_summary, translator_component, trap_component, writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -361,6 +361,11 @@ async fn hosts_can_lend_owned_resources_to_another_component() {
     run_host_owned_resource_lending(JcoEngine::new())
         .await
         .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn export_handles_middleware_strands_are_dropped_within_the_call() {
+    run_settled_export_handles(JcoEngine::new()).await.unwrap();
 }
 
 #[wasm_bindgen_test]

@@ -88,6 +88,10 @@ impl Response {
         Self::checked(signature, F::__encode_output(output))
     }
 
+    pub(crate) fn values(&self) -> &[Val] {
+        &self.values
+    }
+
     pub(crate) fn values_mut(&mut self) -> &mut [Val] {
         &mut self.values
     }

@@ -13,6 +13,7 @@ mod reload;
 mod resources;
 mod rewrite;
 mod runner;
+mod settlement;
 mod stream_host;
 mod stream_lifecycle;
 mod trace;
@@ -76,6 +77,7 @@ pub use runner::{
     run_resources, run_routed, run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
     run_session_refusals_drop_at_issuer, run_session_signing, run_streams, run_typed_handles,
 };
+pub use settlement::run_settled_export_handles;
 pub use stream_host::{PoisonHost, RetainHost, StreamHost};
 pub use stream_lifecycle::{
     ForcedUnloadEnd, run_dropped_stream_reader_after_reload, run_stream_across_forced_unload,

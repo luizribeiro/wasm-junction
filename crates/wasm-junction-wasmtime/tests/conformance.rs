@@ -54,9 +54,10 @@ use wasm_junction_conformance::{
     run_reload_while_parked_before_instantiation, run_rerouted_result_type, run_resource_refusal,
     run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
     run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
-    run_session_refused_after_opening, run_session_signing, run_stored_next_after_outer_drop,
-    run_stored_next_after_outer_drop_and_unload, run_stream_across_forced_unload,
-    run_typed_handles, sample_note, translator_component, trap_component, writer_component,
+    run_session_refused_after_opening, run_session_signing, run_settled_export_handles,
+    run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload,
+    run_stream_across_forced_unload, run_typed_handles, sample_note, translator_component,
+    trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -795,6 +796,11 @@ fn repeated_reloads_with_calls_pinned_to_each() {
 #[test]
 fn host_resource_calls_cross_middleware_and_the_engine() {
     block_on(run_resources(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn export_handles_middleware_strands_are_dropped_within_the_call() {
+    block_on(run_settled_export_handles(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

@@ -6,9 +6,9 @@ use wasm_junction_core::{CleanupPanics, InvocationContext, ResourceIssuer, Strea
 use super::nested::{find_leaf, try_for_each_leaf_mut};
 use super::{App, lock_or_recover};
 use crate::provider::HostProvider;
-use crate::{CallContext, CallError, Caller, Resource, Val, ValType, Vals};
+use crate::{CallContext, CallError, Caller, Resource, Response, Val, ValType, Vals};
 
-/// What became of an imported call's owned handles on their way to a host provider and back.
+/// What became of a call's owned handles on their way to its callee and back.
 #[derive(Clone, Default)]
 pub(super) struct Delivery(Arc<Mutex<Handoff>>);
 
@@ -19,7 +19,7 @@ struct Handoff {
 }
 
 impl Delivery {
-    /// Records that the call reached its provider, which then owns the call's handles.
+    /// Records that the call reached its callee, which then owns the call's handles.
     pub(super) fn mark(&self) {
         lock_or_recover(&self.0).reached_provider = true;
     }
@@ -28,8 +28,8 @@ impl Delivery {
         lock_or_recover(&self.0).reached_provider
     }
 
-    /// Records the owned handles in a provider's result, which no one owns until the result
-    /// reaches the guest.
+    /// Records the owned handles in a callee's result, which no one owns until the result
+    /// reaches the caller.
     pub(super) fn record_returned(&self, values: &[Val]) {
         let returned = Val::__owned_resources(values);
         lock_or_recover(&self.0).returned.extend(returned);
@@ -50,29 +50,47 @@ impl Delivery {
     }
 }
 
-/// The owned handles of one imported call, until it settles.
+/// The owned handles of one call, until it settles: an import on its way to a provider, or a
+/// host call on its way to a component's export.
 ///
-/// A handle the guest passed belongs to the provider once the call reaches it, and the framework
-/// never drops it after that, even if the provider's future is dropped. Until then, and for every
-/// handle the provider returns, the call is responsible:
+/// A handle the caller passed belongs to the callee once the call reaches it, and the framework
+/// never drops it after that, even if the callee's future is dropped. Until then, and for every
+/// handle the callee returns, the call is responsible:
 ///
-/// - if the call fails, or is dropped before it settles, the guest's handles that never reached
-///   the provider and every handle the provider returned are dropped at their issuers;
+/// - if the call fails, or is dropped before it settles, the caller's handles that never reached
+///   the callee and every handle the callee returned are dropped at their issuers;
 /// - if the call returns, the handles missing from the final result are dropped at their
-///   issuers: those the provider returned, when middleware retried the call or replaced its
-///   response, and the guest's handles, when middleware answered without reaching the provider.
+///   issuers: those the callee returned, when middleware retried the call or replaced its
+///   response, and the caller's handles, when middleware answered without reaching the callee.
 ///
 /// Each handle is dropped once. A drop that panics leaves the others to run.
-pub(super) struct InFlight<'a> {
-    app: &'a App,
+pub(super) struct InFlight {
+    app: App,
     cx: CallContext,
     arguments: Vec<Resource>,
     delivery: Delivery,
     settled: bool,
 }
 
-impl<'a> InFlight<'a> {
-    pub(super) fn new(app: &'a App, cx: CallContext, args: &[Val]) -> Self {
+/// A call's result, whose owned handles reach the caller.
+pub(super) trait Settled {
+    fn values(&self) -> &[Val];
+}
+
+impl Settled for Vals {
+    fn values(&self) -> &[Val] {
+        self
+    }
+}
+
+impl Settled for Response {
+    fn values(&self) -> &[Val] {
+        Response::values(self)
+    }
+}
+
+impl InFlight {
+    pub(super) fn new(app: App, cx: CallContext, args: &[Val]) -> Self {
         Self {
             app,
             cx,
@@ -87,11 +105,14 @@ impl<'a> InFlight<'a> {
     }
 
     /// Passes a returned result on, or releases the stranded handles of a failed one.
-    pub(super) fn settle(mut self, result: Result<Vals, CallError>) -> Result<Vals, CallError> {
+    pub(super) fn settle<R: Settled>(
+        mut self,
+        result: Result<R, CallError>,
+    ) -> Result<R, CallError> {
         self.settled = true;
         match result {
             Ok(values) => {
-                let delivered = Val::__owned_resources(&values);
+                let delivered = Val::__owned_resources(values.values());
                 let discarded = self
                     .stranded()
                     .into_iter()
@@ -126,7 +147,7 @@ impl<'a> InFlight<'a> {
     }
 }
 
-impl Drop for InFlight<'_> {
+impl Drop for InFlight {
     fn drop(&mut self) {
         if !self.settled {
             let stranded = self.stranded();
