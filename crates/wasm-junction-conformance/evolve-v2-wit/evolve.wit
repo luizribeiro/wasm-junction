@@ -8,12 +8,14 @@ interface notes {
 
   open: func(name: string) -> note;
   read: func(name: string) -> string;
+  archive: func(note: note) -> string;
   count: func() -> u32;
 }
 
 interface plugin {
   summarize: func(name: string) -> string;
   headline: func(name: string) -> string;
+  archive: func(name: string) -> string;
   outline: func(name: string) -> string;
 }
 

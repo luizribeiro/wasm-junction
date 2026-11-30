@@ -8,7 +8,7 @@ mod bindings {
     });
 }
 
-use bindings::example::evolve::notes::{open, read};
+use bindings::example::evolve::notes::{archive, open, read};
 
 struct Component;
 
@@ -20,6 +20,10 @@ impl bindings::exports::example::evolve::plugin::Guest for Component {
     fn headline(name: String) -> String {
         let note = open(&name);
         format!("{}: {}", note.title(), note.body())
+    }
+
+    fn archive(name: String) -> String {
+        archive(open(&name))
     }
 
     fn outline(name: String) -> String {

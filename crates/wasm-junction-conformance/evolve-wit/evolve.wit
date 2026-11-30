@@ -7,11 +7,13 @@ interface notes {
 
   open: func(name: string) -> note;
   read: func(name: string) -> string;
+  archive: func(note: note) -> string;
 }
 
 interface plugin {
   summarize: func(name: string) -> string;
   headline: func(name: string) -> string;
+  archive: func(name: string) -> string;
 }
 
 world summariser {

@@ -59,6 +59,15 @@ impl NoteShelf {
         self.record(format!("title {}", note.name));
         note.name.to_uppercase()
     }
+
+    fn archive(&self, note: &ShelvedNote) -> String {
+        self.record(format!("archive {}", note.name));
+        format!("archived {}", note.name)
+    }
+
+    fn drop_note(&self, note: &ShelvedNote) {
+        self.record(format!("drop {}", note.name));
+    }
 }
 
 impl older::notes::Host for NoteShelf {
@@ -72,8 +81,17 @@ impl older::notes::Host for NoteShelf {
         Ok(NoteShelf::read(self, &name))
     }
 
+    fn archive(&self, _cx: &CallContext, note: ShelvedNote) -> Result<String, CallError> {
+        Ok(NoteShelf::archive(self, &note))
+    }
+
     fn note_title(&self, _cx: &CallContext, note: &ShelvedNote) -> Result<String, CallError> {
         Ok(self.title(note))
+    }
+
+    fn drop_note(&self, _cx: &CallContext, note: ShelvedNote) -> Result<(), CallError> {
+        NoteShelf::drop_note(self, &note);
+        Ok(())
     }
 }
 
@@ -88,6 +106,10 @@ impl newer::notes::Host for NoteShelf {
         Ok(NoteShelf::read(self, &name))
     }
 
+    fn archive(&self, _cx: &CallContext, note: ShelvedNote) -> Result<String, CallError> {
+        Ok(NoteShelf::archive(self, &note))
+    }
+
     fn count(&self, _cx: &CallContext) -> Result<u32, CallError> {
         self.record("count".to_owned());
         Ok(3)
@@ -100,6 +122,11 @@ impl newer::notes::Host for NoteShelf {
     fn note_body(&self, _cx: &CallContext, note: &ShelvedNote) -> Result<String, CallError> {
         self.record(format!("body {}", note.name));
         Ok("eggs, milk".to_owned())
+    }
+
+    fn drop_note(&self, _cx: &CallContext, note: ShelvedNote) -> Result<(), CallError> {
+        NoteShelf::drop_note(self, &note);
+        Ok(())
     }
 }
 
