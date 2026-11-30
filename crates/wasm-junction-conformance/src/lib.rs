@@ -344,6 +344,12 @@ pub fn relink_summariser_v2_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/relink-summariser-v2.wasm"))
 }
 
+/// Returns a summariser built against `example:evolve@0.5.0`.
+#[must_use]
+pub fn evolve_summariser_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/evolve-summariser.wasm"))
+}
+
 /// Returns the signer that holds a host session across a gate.
 #[must_use]
 pub fn session_signer_component() -> &'static [u8] {
@@ -399,6 +405,13 @@ mod tests {
         let component = Component::from_bytes(relink_summariser_component()).unwrap();
         assert_eq!(component.imports(), ["example:keys/gate@0.1.0", KEY_STORE]);
         assert_eq!(component.exports(), [KEY_SUMMARIES]);
+    }
+
+    #[test]
+    fn evolve_summariser_imports_the_first_notes_release() {
+        let component = Component::from_bytes(evolve_summariser_component()).unwrap();
+        assert_eq!(component.imports(), ["example:evolve/notes@0.5.0"]);
+        assert_eq!(component.exports(), ["example:evolve/plugin@0.5.0"]);
     }
 
     #[test]
