@@ -15,11 +15,11 @@ use wasm_junction::{App, CallErrorKind, Component, Val};
 use wasm_junction_conformance::{
     ABANDONER, ConsentGate, FixtureHost, NOTES, PoisonHost, ReadJournal, STREAM_HOST, STREAM_PROBE,
     abandoner_component, run_dropped_call, run_dropped_call_awaited_by_a_provider,
-    run_dropped_call_into_a_reloaded_component, run_dropped_nested_call,
-    run_dropped_session_holder, run_dropped_sessions_in_flight, run_dropped_stream_transfer,
-    run_guest_abandoned_import, run_many_parked_async_calls, run_many_parked_sync_calls,
-    run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload,
-    stream_component,
+    run_dropped_call_cancelling_a_kept_nested_call, run_dropped_call_into_a_reloaded_component,
+    run_dropped_nested_call, run_dropped_session_holder, run_dropped_sessions_in_flight,
+    run_dropped_stream_transfer, run_guest_abandoned_import, run_many_parked_async_calls,
+    run_many_parked_sync_calls, run_stored_next_after_outer_drop,
+    run_stored_next_after_outer_drop_and_unload, stream_component,
 };
 use wasm_junction_jco::JcoEngine;
 
@@ -59,6 +59,13 @@ async fn a_dropped_call_ends_the_component_it_called_first() {
 #[wasm_bindgen_test]
 async fn a_dropped_call_cancels_the_call_its_provider_awaits_first() {
     run_dropped_call_awaited_by_a_provider(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_dropped_call_cancels_the_nested_call_its_provider_kept() {
+    run_dropped_call_cancelling_a_kept_nested_call(JcoEngine::new())
         .await
         .unwrap();
 }
