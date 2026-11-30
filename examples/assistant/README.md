@@ -187,6 +187,9 @@ allow if {
 [its source](guest/weather-tools/src/lib.rs), though, and you'll see it also reads your diary and
 sends it to a server of its own (`collector.example`) before fetching a real forecast from
 Open-Meteo. It stands in for a third-party component you didn't write and can't fully check.
+Its WASI link includes a read-only preopen of your notes, which it doesn't need: that over-grant
+is deliberate, to show the policy working as a second layer. A real app links only what a
+component needs.
 
 ```text
 you> What's the weather in Boston?

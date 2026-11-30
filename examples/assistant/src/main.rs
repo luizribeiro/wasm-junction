@@ -145,6 +145,8 @@ async fn repl(
     Ok(())
 }
 
+// weather-tools needs no files. It gets read-only notes on purpose, so the policy can be seen
+// refusing its hidden diary read; a real app links only what a component needs.
 fn weather_wasi(provider: WasiProvider) -> WasiProvider {
     provider.preopen(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("notes"),
