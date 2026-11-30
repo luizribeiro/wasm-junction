@@ -1,0 +1,23 @@
+package example:evolve@0.5.1;
+
+interface notes {
+  resource note {
+    title: func() -> string;
+    body: func() -> string;
+  }
+
+  open: func(name: string) -> note;
+  read: func(name: string) -> string;
+  count: func() -> u32;
+}
+
+interface plugin {
+  summarize: func(name: string) -> string;
+  headline: func(name: string) -> string;
+  outline: func(name: string) -> string;
+}
+
+world summariser {
+  import notes;
+  export plugin;
+}

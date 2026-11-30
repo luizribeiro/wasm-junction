@@ -11,6 +11,7 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=guest");
     println!("cargo::rerun-if-changed=dispatch-wit");
     println!("cargo::rerun-if-changed=evolve-wit");
+    println!("cargo::rerun-if-changed=evolve-v2-wit");
     println!("cargo::rerun-if-changed=hooks-wit");
     println!("cargo::rerun-if-changed=resource-wit");
     println!("cargo::rerun-if-changed=resource-stream-wit");
@@ -95,6 +96,7 @@ fn main() -> io::Result<()> {
         ("abandoner_guest.wasm", "abandoner.wasm"),
         ("hook_guest.wasm", "hook.wasm"),
         ("evolve_summariser_guest.wasm", "evolve-summariser.wasm"),
+        ("evolve_counter_guest.wasm", "evolve-counter.wasm"),
     ] {
         build("guest/Cargo.toml", binary, output)?;
     }
