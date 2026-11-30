@@ -185,6 +185,43 @@ pub async fn run_unconsumed_host_values(engine: impl Engine + 'static) -> Result
     expect_eq("resource drops", &hook.drops_within_invocations()?, &4)
 }
 
+/// Checks that a paused call the hook returns comes back as the same value, that one the hook
+/// creates comes back as the tools host's value, and that a result of the wrong type is refused
+/// and dropped at the tools host.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a returned value is a copy, or a paused call is dropped wrongly.
+pub async fn run_returned_host_values(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let hook = Hook::load(engine).await?;
+    let call = PausedCall::new("read-file");
+    let address = call.tool().as_ptr();
+    let returned = hook
+        .hooks
+        .pass_through(call)
+        .await
+        .map_err(FixtureError::source)?;
+    expect_eq(
+        "returned call",
+        &(returned.tool(), returned.tool().as_ptr()),
+        &("read-file", address),
+    )?;
+    let paused: PausedCall = hook
+        .hooks
+        .pause("list-files")
+        .await
+        .map_err(FixtureError::source)?;
+    expect_eq("paused call", &paused, &PausedCall::new("list-files"))?;
+    hook.expect_events(&[])?;
+
+    let mistyped = hook.hooks.pause::<String>("write-file").await;
+    expect_refusal(
+        mistyped,
+        "values are `wasm_junction_conformance::hooks::PausedCall`",
+    )?;
+    hook.expect_events(&["dropped write-file"])
+}
+
 /// Drops `call` once `gate` parks it.
 async fn drop_parked<T: Debug>(
     gate: &ConsentGate,

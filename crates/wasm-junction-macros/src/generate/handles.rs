@@ -71,10 +71,13 @@ impl Generator<'_> {
             });
         }
         let (types, values): (Vec<_>, Vec<_>) = arguments.into_iter().unzip();
-        let (output, convert_output) = function.result.map_or_else(
-            || Ok((quote!(()), quote!(Ok(value)))),
-            |ty| self.handle_output(ty, &quote!(value), &function.name),
-        )?;
+        let (output, convert_output) = match function.result {
+            None => (quote!(()), quote!(Ok(value))),
+            Some(ty) => match self.host_resource(ty, &function.name)? {
+                Some(resource) => host_values.take(&resource, &function.name)?,
+                None => self.handle_output(ty, &quote!(value), &function.name)?,
+            },
+        };
         let function_name = &function.name;
         let export = quote!(
             INTERFACE,
@@ -83,12 +86,15 @@ impl Generator<'_> {
                 call::#call { #(#names: #values,)* }
             ),
         );
-        let (generics, docs, setup, call_export) = if host_values.is_empty() {
+        let decode = quote!(<call::#call as ::wasm_junction::TypedCall>::__decode_output(&values)
+            .map_err(::wasm_junction::CallError::from));
+        let (generics, docs, setup, call_export, decode) = if host_values.is_empty() {
             (
                 quote!(),
                 quote!(),
                 quote!(),
                 quote!(self.handle.call(#export)),
+                decode,
             )
         } else {
             let generics = &host_values.generics;
@@ -97,16 +103,16 @@ impl Generator<'_> {
                 quote!(<#(#generics: ::std::any::Any + ::wasm_junction::HostBound),*>),
                 quote! {
                     ///
-                    /// A resource is passed as the host value the provider linked to the
-                    /// component keeps for it: the type that provider's `Host` names after the
-                    /// resource. Another type fails the call with
-                    /// [`::wasm_junction::CallErrorKind::Refused`].
+                    /// A resource is passed, or returned, as the host value its provider keeps
+                    /// for it: the type that provider's `Host` names after the resource. Another
+                    /// type fails the call with [`::wasm_junction::CallErrorKind::Refused`].
                 },
                 quote! {
                     let mut __wasm_junction_values = self.handle.host_values()?;
                     #(#preparations)*
                 },
                 quote!(__wasm_junction_values.call(#export)),
+                quote!(#decode.map_err(|error| __wasm_junction_values.release(&values, error))),
             )
         };
         Ok(quote! {
@@ -123,8 +129,7 @@ impl Generator<'_> {
             {
                 #setup
                 let values = #call_export.await?;
-                let value = <call::#call as ::wasm_junction::TypedCall>::__decode_output(&values)
-                    .map_err(::wasm_junction::CallError::from)?;
+                let value = #decode?;
                 #convert_output
             }
         })
@@ -362,8 +367,8 @@ struct HostResource {
     borrowed: bool,
 }
 
-/// The host values a handle method passes: one type parameter per resource, and the statements
-/// that file each argument.
+/// The host values a handle method passes and takes back: one type parameter per resource, and
+/// the statements that file each argument.
 #[derive(Default)]
 struct HostValueUses {
     generics: Vec<Ident>,
@@ -389,6 +394,19 @@ impl HostValueUses {
             let #name = __wasm_junction_values.give::<#generic>(#interface, #resource, #name)?;
         });
         Ok((quote!(#generic), quote!(#name)))
+    }
+
+    /// Takes the host value the guest returned out of its provider's table.
+    fn take(
+        &mut self,
+        resource: &HostResource,
+        item: &str,
+    ) -> syn::Result<(TokenStream, TokenStream)> {
+        let generic = self.generic(resource, item)?;
+        Ok((
+            quote!(#generic),
+            quote!(__wasm_junction_values.take::<#generic>(value)),
+        ))
     }
 
     /// Returns the type parameter for `resource`'s values, refusing a second resource that

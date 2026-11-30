@@ -5,8 +5,8 @@ use wasm_junction_core::HostValueTable;
 
 use super::{Handle, LinkedProvider};
 use crate::__engine::InvocationContext;
-use crate::provider::HostProvider;
-use crate::{CallContext, CallError, Caller, HostBound, Resource, Vals};
+use crate::provider::{HostProvider, Provider};
+use crate::{CallContext, CallError, Caller, HostBound, Resource, Val, Vals};
 
 /// The host values one typed call gives to a component, filed in the tables of the providers
 /// linked to that component.
@@ -55,7 +55,7 @@ impl HostValues<'_> {
         value: T,
     ) -> Result<Resource, CallError> {
         let provider = self.linked_provider(interface)?;
-        let given = checked_table::<T>(&provider, interface, resource)?
+        let given = checked_table::<T>(&**provider.get(), interface, resource)?
             .insert_value(Box::new(value))?
             .__with_issuer(provider.issuer().clone());
         self.given.push(given.clone());
@@ -77,6 +77,41 @@ impl HostValues<'_> {
         self.handle
             .call_as(self.context.clone(), interface, function, args)
             .await
+    }
+
+    /// Takes the value an owned handle in the call's result refers to out of the table of the
+    /// provider that issued it.
+    ///
+    /// # Errors
+    ///
+    /// Fails `Unavailable` when no host provider issued the handle, and `Refused` when its issuer
+    /// keeps another type of values, which drops the handle at its issuer.
+    pub fn take<T: Any + HostBound>(&self, resource: Resource) -> Result<T, CallError> {
+        let (interface, name) = (resource.interface(), resource.name());
+        let issuer = HostProvider::issuer_of(&resource).ok_or_else(|| {
+            CallError::unavailable(format!(
+                "resource `{interface}/{name}#{}` was not issued by a host provider",
+                resource.id()
+            ))
+        })?;
+        let table = match checked_table::<T>(&*issuer, interface, name) {
+            Ok(table) => table,
+            Err(refusal) => return Err(self.release(&[Val::Resource(resource)], refusal)),
+        };
+        table
+            .take_value(&resource)?
+            .downcast::<T>()
+            .map(|value| *value)
+            .map_err(|_| CallError::trap("a resource table returned a value of another type"))
+    }
+
+    /// Drops the owned handles in `values` at their issuers, for a result the call can't hand
+    /// back, and adds any failed drop to `error`.
+    #[must_use]
+    pub fn release(&self, values: &[Val], error: CallError) -> CallError {
+        self.handle
+            .app
+            .release_resources(&self.cx(), Val::__owned_resources(values), error)
     }
 
     fn cx(&self) -> CallContext {
@@ -111,13 +146,13 @@ impl Drop for HostValues<'_> {
 
 /// Returns the table `provider` keeps `resource` values in, when it keeps values of type `T`.
 fn checked_table<'a, T: Any>(
-    provider: &'a HostProvider,
+    provider: &'a dyn Provider,
     interface: &str,
     resource: &str,
 ) -> Result<&'a dyn HostValueTable, CallError> {
-    let table = provider.get().host_values(resource).ok_or_else(|| {
+    let table = provider.host_values(resource).ok_or_else(|| {
         CallError::unavailable(format!(
-            "the provider linked for `{interface}` holds no `{resource}` values"
+            "the provider for `{interface}` holds no `{resource}` values"
         ))
     })?;
     if table.value_type() == TypeId::of::<T>() {
