@@ -3,12 +3,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use wasm_junction::__engine::Engine;
 use wasm_junction::{
-    App, Call, CallError, CallErrorKind, Component, Loaded, Middleware, Next, Provided, Response,
+    App, Call, CallError, CallErrorKind, Component, Loaded, Middleware, Next, Provided, Resource,
+    Response, Val,
 };
 
-use crate::hooks::{hooks, tools};
+use crate::hooks::{hooks, tools, tricks};
 use crate::runner::expect_pending;
-use crate::{ConsentGate, FixtureError, PausedCall, ToolHost, Trace, hook_component};
+use crate::{
+    ConsentGate, FixtureError, PausedCall, ToolHost, Trace, hook_component, hook_tricks_component,
+};
 
 /// Refuses the calls to one function, once told which.
 #[derive(Clone, Default)]
@@ -222,6 +225,96 @@ pub async fn run_returned_host_values(engine: impl Engine + 'static) -> Result<(
     hook.expect_events(&["dropped write-file"])
 }
 
+/// Replaces the paused call that the hook named `hook` returns with another, once given one.
+#[derive(Clone, Default)]
+struct Swap(Arc<Mutex<Option<Resource>>>);
+
+impl Swap {
+    fn replace_next(&self, replacement: Resource) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(replacement);
+    }
+}
+
+impl Middleware for Swap {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        let pause = call.callee() == "hook" && call.function() == "pause";
+        let mut response = next.run(call).await?;
+        if pause
+            && let Some(replacement) = self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            response.set(Val::Resource(replacement))?;
+        }
+        Ok(response)
+    }
+}
+
+/// Checks which paused calls a hook's result brings back: one the guest forges never does, one
+/// another tools host issued comes back from that host, and one no host issued is refused. The
+/// paused call that middleware replaced is dropped at the tools host that issued it.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a forged or unissued paused call comes back, a foreign one doesn't,
+/// or a replaced one leaks.
+pub async fn run_host_value_results_by_issuer(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let (ours, theirs, swap) = (ToolHost::default(), ToolHost::default(), Swap::default());
+    let app = App::builder()
+        .__custom_engine(engine)
+        .middleware(swap.clone())
+        .build()
+        .map_err(FixtureError::source)?;
+    let our_tools = ours.clone().provided();
+    let tricks = load(&app, "tricks", hook_tricks_component(), our_tools.clone()).await?;
+    let forged = tricks
+        .get::<tricks::Tricks>()
+        .map_err(FixtureError::source)?
+        .forge::<PausedCall>()
+        .await;
+    expect_failure(forged, CallErrorKind::Trap, "")?;
+
+    let their_hook = load(
+        &app,
+        "their-hook",
+        hook_component(),
+        theirs.clone().provided(),
+    )
+    .await?;
+    let paused = their_hook
+        .call(hooks::INTERFACE, "pause", vec![Val::from("foreign")])
+        .await
+        .map_err(FixtureError::source)?;
+    let [Val::Resource(foreign)] = paused.as_slice() else {
+        return Err(FixtureError::new(format!("no paused call: {paused:?}")));
+    };
+    let hooks = load(&app, "hook", hook_component(), our_tools)
+        .await?
+        .get::<hooks::Hooks>()
+        .map_err(FixtureError::source)?;
+    swap.replace_next(foreign.clone());
+    let swapped = hooks.pause::<PausedCall>("mine").await;
+    expect_eq(
+        "foreign call",
+        &swapped.map_err(FixtureError::source)?,
+        &PausedCall::new("foreign"),
+    )?;
+
+    swap.replace_next(Resource::__owned(tools::INTERFACE, "paused-call", 0));
+    let unissued = hooks.pause::<PausedCall>("also-mine").await;
+    expect_failure(
+        unissued,
+        CallErrorKind::Unavailable,
+        "was not issued by a host provider",
+    )?;
+    expect_eq("foreign tool events", &theirs.events(), &[] as &[&str])?;
+    expect_eq(
+        "our tool events",
+        &ours.events(),
+        &["dropped mine", "dropped also-mine"],
+    )
+}
+
 /// Drops `call` once `gate` parks it.
 async fn drop_parked<T: Debug>(
     gate: &ConsentGate,
@@ -256,14 +349,18 @@ fn expect_refusal<T: Debug>(
     result: Result<T, CallError>,
     reason: &str,
 ) -> Result<(), FixtureError> {
+    expect_failure(result, CallErrorKind::Refused, reason)
+}
+
+fn expect_failure<T: Debug>(
+    result: Result<T, CallError>,
+    kind: CallErrorKind,
+    reason: &str,
+) -> Result<(), FixtureError> {
     match result {
-        Err(error)
-            if error.kind() == CallErrorKind::Refused && error.message().contains(reason) =>
-        {
-            Ok(())
-        }
+        Err(error) if error.kind() == kind && error.message().contains(reason) => Ok(()),
         other => Err(FixtureError::new(format!(
-            "expected a refusal naming {reason:?}, got {other:?}"
+            "expected a {kind:?} failure naming {reason:?}, got {other:?}"
         ))),
     }
 }

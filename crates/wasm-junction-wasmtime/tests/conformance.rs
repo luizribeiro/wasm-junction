@@ -60,7 +60,8 @@ use wasm_junction_conformance::{
     trap_component, writer_component,
 };
 use wasm_junction_conformance::{
-    run_given_host_values, run_returned_host_values, run_unconsumed_host_values,
+    run_given_host_values, run_host_value_results_by_issuer, run_returned_host_values,
+    run_unconsumed_host_values,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -814,6 +815,14 @@ fn host_values_a_call_never_consumes_are_dropped_once() {
 #[test]
 fn typed_calls_take_returned_host_values_back() {
     block_on(run_returned_host_values(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn host_value_results_come_back_from_their_issuer() {
+    block_on(run_host_value_results_by_issuer(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]
