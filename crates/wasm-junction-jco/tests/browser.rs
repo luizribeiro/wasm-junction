@@ -36,8 +36,8 @@ use wasm_junction_conformance::{
     sample_note, sample_summary, translator_component, trap_component, writer_component,
 };
 use wasm_junction_conformance::{
-    run_given_host_values, run_host_value_results_by_issuer, run_lent_host_values,
-    run_returned_host_values, run_unconsumed_host_values,
+    run_given_host_values, run_host_value_results_by_issuer, run_host_values_of_failed_calls,
+    run_lent_host_values, run_returned_host_values, run_unconsumed_host_values,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -378,6 +378,13 @@ async fn host_values_a_call_never_consumes_are_dropped_once() {
 }
 
 #[wasm_bindgen_test]
+async fn host_values_of_calls_that_fail_before_the_guest_are_dropped() {
+    run_host_values_of_failed_calls(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
 async fn typed_calls_lend_host_values_for_one_call() {
     run_lent_host_values(JcoEngine::new(), false).await.unwrap();
 }
@@ -627,11 +634,7 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
         &call_resource_host(&component, "open-file", vec![Val::from("notes.txt")]).await,
     );
     let error = component
-        .call(
-            RESOURCE_CLIENT,
-            "round-trip",
-            vec![Val::Resource(file.clone())],
-        )
+        .call(RESOURCE_CLIENT, "round-trip", vec![Val::Resource(file)])
         .await
         .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
@@ -640,7 +643,7 @@ async fn resources_cross_guest_exports_as_borrows_and_owned_values() {
             .to_string()
             .contains("does not match the resource type")
     );
-    drop_host_resource(&component, file);
+    assert_eq!(host.active_resources(), 0);
 }
 
 struct WrongResourceResult;

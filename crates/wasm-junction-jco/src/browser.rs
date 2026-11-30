@@ -263,25 +263,45 @@ impl CompiledComponent for BrowserCompiled {
         function: Arc<str>,
         args: Vals,
     ) -> BoxFuture<'_, Result<Vals, CallError>> {
-        let Some(signature) = self.signatures.export(&interface, &function).cloned() else {
-            return Box::pin(std::future::ready(Err(CallError::unavailable(format!(
-                "missing component export `{interface}.{function}`"
-            )))));
-        };
+        let resources = ResourceTracker::with_imports(imports.clone(), context.invocation_id());
+        resources.hold_owned(&args);
         let label = CallLabel {
             component: &component,
             interface: &interface,
             function: &function,
         };
-        let slot = match CallSlot::unless_nested(&self.engine, &context, &label) {
-            Ok(slot) => slot,
-            Err(error) => return Box::pin(std::future::ready(Err(error))),
+        let prepared = self
+            .signatures
+            .export(&interface, &function)
+            .cloned()
+            .ok_or_else(|| {
+                CallError::unavailable(format!("missing component export `{interface}.{function}`"))
+            })
+            .and_then(|signature| {
+                let slot = CallSlot::unless_nested(&self.engine, &context, &label)?;
+                let args = lower_args_tracked(args, &signature, &resources)?;
+                Ok((signature, slot, args))
+            });
+        let call = CallState::default();
+        let bridge = Bridge {
+            imports,
+            context,
+            component: component.clone(),
+            signatures: self.signatures.clone(),
+            call: call.clone(),
+            resources: resources.clone(),
         };
-        let resources = ResourceTracker::with_imports(imports.clone(), context.invocation_id());
-        let args = lower_args_tracked(args, &signature, &resources);
+        let (signature, slot, args) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                let failed = match bridge.release_held_resources() {
+                    Ok(()) => error,
+                    Err(cleanup) => error.with_cleanup_error(cleanup),
+                };
+                return Box::pin(std::future::ready(Err(failed)));
+            }
+        };
         Box::pin(async move {
-            let args = args?;
-            let call = CallState::default();
             let opener_call = call.clone();
             resources.set_guest_stream_opener(move |stream, item, resources| {
                 Ok(Bridge::open_guest_stream(
@@ -291,14 +311,6 @@ impl CompiledComponent for BrowserCompiled {
                     opener_call.clone(),
                 ))
             });
-            let bridge = Bridge {
-                imports,
-                context,
-                component: component.clone(),
-                signatures: self.signatures.clone(),
-                call: call.clone(),
-                resources: resources.clone(),
-            };
             let cleanup_bridge = bridge.clone();
             let callbacks = GuestCallbacks::new(bridge);
             self.engine
@@ -785,10 +797,7 @@ impl Bridge {
         // Closing the generated stream settles copied reads after its instance lock is released.
         self.release_guest_streams();
         let mut failures = self.finish_closing_streams().await;
-        let mut panics = CleanupPanics::default();
-        let dropped = self.drop_held_resources(&mut panics);
-        panics.finish();
-        if let Err(error) = dropped {
+        if let Err(error) = self.release_held_resources() {
             failures.push(error.to_string());
         }
         if failures.is_empty() {
@@ -823,7 +832,7 @@ impl Bridge {
             )
             .await?;
         lower_result_tracked(&result, signature, &self.resources)
-            .inspect_err(|_| self.resources.keep_unlowered(&result))
+            .inspect_err(|_| self.resources.hold_owned(&result))
     }
 
     fn drop_resource(&self, interface: &str, name: &str, id: u32) -> Result<(), JsValue> {
@@ -866,6 +875,15 @@ impl Bridge {
                 closing.remove(0);
             }
         }
+    }
+
+    /// Drops the owned handles the guest still holds at their issuers, then raises any panic one
+    /// of their drops raised.
+    fn release_held_resources(&self) -> Result<(), CallError> {
+        let mut panics = CleanupPanics::default();
+        let dropped = self.drop_held_resources(&mut panics);
+        panics.finish();
+        dropped
     }
 
     /// Drops the owned handles the guest still holds at their issuers, each past a panic in
