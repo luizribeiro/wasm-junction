@@ -40,10 +40,7 @@ pub mod context_bindings {
 }
 
 pub mod hosted_bindings {
-    wasm_junction::bindgen!({
-        path: "tests/fixtures/app-hosted/wit",
-        interfaces: ["example:hosted/host@1.0.0"]
-    });
+    wasm_junction::bindgen!({ path: "tests/fixtures/app-hosted/wit" });
 }
 
 /// The interface implemented by the handwritten notes fixtures.

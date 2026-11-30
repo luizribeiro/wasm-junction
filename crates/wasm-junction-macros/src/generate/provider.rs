@@ -272,9 +272,9 @@ impl Generator<'_> {
         id: wit_parser::TypeId,
         name: &proc_macro2::Ident,
     ) -> syn::Result<(TokenStream, TokenStream)> {
-        let resource = self
-            .direct_resource(Type::Id(id))?
-            .ok_or_else(|| Self::unsupported(&name.to_string(), "resource handle"))?;
+        let Some(resource) = self.direct_resource(Type::Id(id))? else {
+            return Ok((quote!(), quote!(#name)));
+        };
         let table = resource.table;
         if resource.borrowed {
             let storage = super::rust_ident(&format!("__wasm_junction_{name}_borrow"))?;
@@ -307,6 +307,9 @@ impl Generator<'_> {
                     Handle::Own(id) => (*id, false),
                     Handle::Borrow(id) => (*id, true),
                 };
+                if self.foreign_resource(id) {
+                    return Ok(None);
+                }
                 let name = self.resolve.types[id]
                     .name
                     .as_deref()
@@ -331,9 +334,9 @@ impl Generator<'_> {
         match &self.resolve.types[id].kind {
             TypeDefKind::Type(ty) => self.provider_output(*ty, value, item),
             TypeDefKind::Handle(_) => {
-                let resource = self
-                    .direct_resource(ty)?
-                    .ok_or_else(|| Self::unsupported(item, "resource result"))?;
+                let Some(resource) = self.direct_resource(ty)? else {
+                    return Ok(value);
+                };
                 if resource.borrowed {
                     return Err(Self::unsupported(item, "borrowed resource result"));
                 }
@@ -601,5 +604,37 @@ mod tests {
         assert!(tokens.contains("value_ok_borrow"), "{tokens}");
         assert!(tokens.contains("match value"), "{tokens}");
         assert!(tokens.contains("resource_session . insert"), "{tokens}");
+    }
+
+    #[test]
+    fn another_interfaces_resources_pass_through_as_ids() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/foreign-resource");
+        let mut resolve = Resolve::default();
+        let (package, _) = resolve.push_path(path).unwrap();
+        let interface = resolve.packages[package].interfaces["hooks"];
+        let generator = Generator {
+            resolve: &resolve,
+            errors: HashSet::default(),
+            selected: HashMap::default(),
+            with: HashMap::default(),
+            in_call_module: false,
+        };
+        let functions = resolve.interfaces[interface].functions.values();
+
+        let host = generator
+            .host_trait("hooks", interface, functions.clone())
+            .unwrap()
+            .to_string();
+        let provider = generator
+            .provider("hooks", interface, functions)
+            .unwrap()
+            .to_string();
+
+        assert!(
+            host.contains("call : :: wasm_junction :: Resource"),
+            "{host}"
+        );
+        assert!(!host.contains("PausedCall"), "{host}");
+        assert!(!provider.contains("resource_paused_call"), "{provider}");
     }
 }

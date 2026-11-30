@@ -145,6 +145,9 @@ impl Generator<'_> {
                     Handle::Own(id) => (*id, false),
                     Handle::Borrow(id) => (*id, true),
                 };
+                if self.foreign_resource(resource) {
+                    return Ok(quote!(::wasm_junction::Resource));
+                }
                 let name = self.resolve.types[resource]
                     .name
                     .as_deref()

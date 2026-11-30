@@ -2,7 +2,7 @@ use heck::{ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::quote;
 use syn::{LitStr, Path};
-use wit_parser::{InterfaceId, PackageId, Resolve, TypeDefKind};
+use wit_parser::{InterfaceId, PackageId, Resolve, Type, TypeDefKind, TypeId};
 
 mod collisions;
 mod definitions;
@@ -193,6 +193,23 @@ impl Generator<'_> {
             .collect()
     }
 
+    /// Returns the resource `id` names, following `use` aliases.
+    fn aliased_resource(&self, id: TypeId) -> Option<TypeId> {
+        let mut target = id;
+        while let TypeDefKind::Type(Type::Id(next)) = self.resolve.types[target].kind {
+            target = next;
+        }
+        matches!(self.resolve.types[target].kind, TypeDefKind::Resource).then_some(target)
+    }
+
+    /// Returns whether `id` names a resource that another interface defines and keeps the
+    /// values of.
+    fn foreign_resource(&self, id: TypeId) -> bool {
+        self.aliased_resource(id).is_some_and(|resource| {
+            self.resolve.types[resource].owner != self.resolve.types[id].owner
+        })
+    }
+
     fn interface(&self, name: &str, id: InterfaceId) -> syn::Result<TokenStream> {
         let module = rust_ident(&name.to_snake_case())?;
         let package_id = self.resolve.interfaces[id]
@@ -203,12 +220,7 @@ impl Generator<'_> {
             .types
             .iter()
             .filter(|(_, type_id)| self.selected[&id].contains(*type_id))
-            .filter(|(_, type_id)| {
-                !matches!(
-                    self.resolve.types[**type_id].kind,
-                    wit_parser::TypeDefKind::Resource
-                )
-            })
+            .filter(|(_, type_id)| self.aliased_resource(**type_id).is_none())
             .map(|(export, type_id)| {
                 let definition = &self.resolve.types[*type_id];
                 if definition.owner == wit_parser::TypeOwner::Interface(id) {

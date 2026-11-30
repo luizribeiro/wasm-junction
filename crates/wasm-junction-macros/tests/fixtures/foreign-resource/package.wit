@@ -1,0 +1,12 @@
+package test:hooks;
+
+interface tools {
+  resource paused-call;
+}
+
+interface hooks {
+  use tools.{paused-call};
+
+  review: func(call: borrow<paused-call>) -> option<paused-call>;
+  keep: func(call: paused-call) -> paused-call;
+}
