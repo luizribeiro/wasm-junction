@@ -35,6 +35,10 @@ use wasm_junction_conformance::{
     run_session_refused_after_opening, run_session_signing, run_settled_export_handles,
     sample_note, sample_summary, translator_component, trap_component, writer_component,
 };
+use wasm_junction_conformance::{
+    run_given_host_values, run_host_value_results_by_issuer, run_lent_host_values,
+    run_returned_host_values, run_unconsumed_host_values,
+};
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
 use wit_parser::{ManglingAndAbi, Resolve};
@@ -359,6 +363,33 @@ async fn host_resource_calls_cross_middleware_and_the_engine() {
 #[wasm_bindgen_test]
 async fn hosts_can_lend_owned_resources_to_another_component() {
     run_host_owned_resource_lending(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn typed_calls_give_host_values_to_guests() {
+    run_given_host_values(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn host_values_a_call_never_consumes_are_dropped_once() {
+    run_unconsumed_host_values(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn typed_calls_lend_host_values_for_one_call() {
+    run_lent_host_values(JcoEngine::new(), false).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn typed_calls_take_returned_host_values_back() {
+    run_returned_host_values(JcoEngine::new()).await.unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn host_value_results_come_back_from_their_issuer() {
+    run_host_value_results_by_issuer(JcoEngine::new())
         .await
         .unwrap();
 }

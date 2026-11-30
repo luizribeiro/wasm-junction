@@ -266,6 +266,11 @@ mod tests {
                 "resource-forger",
                 wasm_junction_conformance::resource_forger_component(),
             ),
+            ("hook", wasm_junction_conformance::hook_component()),
+            (
+                "hook-tricks",
+                wasm_junction_conformance::hook_tricks_component(),
+            ),
             ("streams", wasm_junction_conformance::stream_component()),
             (
                 "reload-v1",
