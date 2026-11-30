@@ -1607,6 +1607,70 @@ fn p3_clock_waits_can_await_middleware_and_be_rewritten() {
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 }
 
+#[cfg(feature = "wasi-p3")]
+type PendingCall<'a> = std::pin::Pin<Box<dyn Future<Output = Result<Vals, CallError>> + 'a>>;
+
+/// Parks the call that `gate` selects in a Preview 3 or Preview 2 probe, then completes a call
+/// into the same component and one into the other while it waits, all on one thread.
+#[cfg(feature = "wasi-p3")]
+fn calls_complete_while_a_wasi_import_waits(gate: &ConsentGate, parked_in_p3: bool) {
+    let app = App::builder()
+        .__custom_engine(WasmtimeEngine::new().unwrap())
+        .middleware(gate.clone())
+        .build()
+        .unwrap();
+    block_on(async {
+        let p2 = app
+            .load("p2", Component::from_bytes(P2_COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .await
+            .unwrap();
+        let p3 = app
+            .load("p3", Component::from_bytes(COMPONENT).unwrap())
+            .link(wasm_junction::wasi::provider())
+            .await
+            .unwrap();
+        let probe = |in_p3: bool| -> PendingCall<'_> {
+            if in_p3 {
+                Box::pin(p3.call(EXPORT, "coverage", Vec::new()))
+            } else {
+                Box::pin(p2.call(P2_EXPORT, "current-directory", Vec::new()))
+            }
+        };
+        gate.park_next().unwrap();
+        let mut waiting = probe(parked_in_p3);
+        std::future::poll_fn(|context| {
+            assert!(waiting.as_mut().poll(context).is_pending());
+            if gate.is_parked() {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+
+        probe(parked_in_p3).await.unwrap();
+        probe(!parked_in_p3).await.unwrap();
+        assert!(gate.is_parked());
+        gate.release();
+        waiting.await.unwrap();
+    });
+}
+
+#[test]
+#[cfg(feature = "wasi-p3")]
+fn calls_complete_while_a_p3_import_waits_in_middleware() {
+    let gate = ConsentGate::new("wasi:clocks/monotonic-clock@0.3.0", "wait-for");
+    calls_complete_while_a_wasi_import_waits(&gate, true);
+}
+
+#[test]
+#[cfg(feature = "wasi-p3")]
+fn calls_complete_while_a_p2_import_waits_in_middleware() {
+    let gate = ConsentGate::new("wasi:cli/environment@0.2.12", "initial-cwd");
+    calls_complete_while_a_wasi_import_waits(&gate, false);
+}
+
 #[test]
 #[cfg(feature = "wasi-p3")]
 fn refusal_of_a_p3_function_without_an_error_result_traps() {
