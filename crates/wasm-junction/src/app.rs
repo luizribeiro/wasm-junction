@@ -873,6 +873,14 @@ impl App {
         error
     }
 
+    /// Drops owned handles at their issuers when there is no error left to report a failed drop
+    /// in; middleware still sees each drop attempted.
+    fn drop_unreported(&self, cx: &CallContext, resources: Vec<Resource>) {
+        let mut panics = CleanupPanics::default();
+        drop(self.drop_stranded(cx, resources, &mut panics));
+        panics.finish();
+    }
+
     /// Drops owned handles that never reached a provider, at their issuers, and returns the drops
     /// that failed. A drop that panics leaves the others to run.
     fn drop_stranded(

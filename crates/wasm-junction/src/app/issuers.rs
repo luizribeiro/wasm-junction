@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 
-use wasm_junction_core::{CleanupPanics, InvocationContext, ResourceIssuer, StreamHandle};
+use wasm_junction_core::{InvocationContext, ResourceIssuer, StreamHandle};
 
 use super::nested::{find_leaf, try_for_each_leaf_mut};
 use super::{App, lock_or_recover};
@@ -118,7 +118,7 @@ impl InFlight {
                     .into_iter()
                     .filter(|stranded| !delivered.iter().any(|value| same_handle(value, stranded)))
                     .collect();
-                self.drop_unreported(discarded);
+                self.app.drop_unreported(&self.cx, discarded);
                 Ok(values)
             }
             Err(error) => {
@@ -137,21 +137,13 @@ impl InFlight {
         stranded.extend(self.delivery.take_returned());
         stranded
     }
-
-    /// Drops handles when there is no error left to report a failed drop in; middleware still
-    /// sees each drop attempted.
-    fn drop_unreported(&self, resources: Vec<Resource>) {
-        let mut panics = CleanupPanics::default();
-        drop(self.app.drop_stranded(&self.cx, resources, &mut panics));
-        panics.finish();
-    }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         if !self.settled {
             let stranded = self.stranded();
-            self.drop_unreported(stranded);
+            self.app.drop_unreported(&self.cx, stranded);
         }
     }
 }
