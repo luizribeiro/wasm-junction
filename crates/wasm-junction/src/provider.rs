@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "wasi")]
 use crate::__engine::WasiSettings;
-use wasm_junction_core::ResourceIssuer;
+use wasm_junction_core::{HostValueTable, ResourceIssuer};
 
 use crate::{
     BoxFuture, Call, CallContext, CallError, HostBound, LinkTarget, Resource, Response, Signature,
@@ -49,6 +49,15 @@ pub trait Provider: HostBound {
             resource.name(),
             resource.id()
         )))
+    }
+
+    /// Returns the table of host values for one of this provider's resources.
+    ///
+    /// The framework files there the values a typed call passes to a component linked to this
+    /// provider. The hand-written default has no tables; generated providers return the
+    /// `ResourceTable` of each resource they define.
+    fn host_values(&self, _resource: &str) -> Option<&dyn HostValueTable> {
+        None
     }
 }
 

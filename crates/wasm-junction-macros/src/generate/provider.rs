@@ -43,34 +43,7 @@ impl Generator<'_> {
             quote!(#field: ::wasm_junction::__private::ResourceTable::new(INTERFACE, #name))
         });
         let test_provider = test_provider(&resources);
-        let drops = resources
-            .iter()
-            .map(|(name, field, associated)| {
-                let method = super::rust_ident(&format!("drop_{}", name.to_snake_case()))?;
-                Ok(quote! {
-                    #name => {
-                        let value: T::#associated = self.#field.take(&resource)?;
-                        <T as Host>::#method(&self.host, cx, value)
-                    }
-                })
-            })
-            .collect::<syn::Result<Vec<_>>>()?;
-        let drop_impl = (!resources.is_empty()).then(|| {
-            quote! {
-                fn drop_resource(
-                    &self,
-                    cx: &::wasm_junction::CallContext,
-                    resource: ::wasm_junction::Resource,
-                ) -> ::std::result::Result<(), ::wasm_junction::CallError> {
-                    match resource.name() {
-                        #(#drops,)*
-                        name => Err(::wasm_junction::CallError::unavailable(
-                            ::std::format!("unknown resource `{name}` for `{}`", INTERFACE),
-                        )),
-                    }
-                }
-            }
-        });
+        let resource_impls = resource_impls(&resources)?;
         Ok(quote! {
             #[doc = concat!("Wraps a `", #interface, "` host as an opaque link value.")]
             #[must_use]
@@ -114,7 +87,7 @@ impl Generator<'_> {
                     })
                 }
 
-                #drop_impl
+                #resource_impls
             }
         })
     }
@@ -512,6 +485,53 @@ impl Generator<'_> {
     }
 }
 
+fn resource_impls<N: quote::ToTokens + AsRef<str>>(
+    resources: &[(N, proc_macro2::Ident, proc_macro2::Ident)],
+) -> syn::Result<Option<TokenStream>> {
+    if resources.is_empty() {
+        return Ok(None);
+    }
+    let drops = resources
+        .iter()
+        .map(|(name, field, associated)| {
+            let method = super::rust_ident(&format!("drop_{}", name.as_ref().to_snake_case()))?;
+            Ok(quote! {
+                #name => {
+                    let value: T::#associated = self.#field.take(&resource)?;
+                    <T as Host>::#method(&self.host, cx, value)
+                }
+            })
+        })
+        .collect::<syn::Result<Vec<_>>>()?;
+    let tables = resources
+        .iter()
+        .map(|(name, field, _)| quote!(#name => Some(&self.#field)));
+    Ok(Some(quote! {
+        fn host_values(
+            &self,
+            resource: &str,
+        ) -> ::std::option::Option<&dyn ::wasm_junction::__private::HostValueTable> {
+            match resource {
+                #(#tables,)*
+                _ => None,
+            }
+        }
+
+        fn drop_resource(
+            &self,
+            cx: &::wasm_junction::CallContext,
+            resource: ::wasm_junction::Resource,
+        ) -> ::std::result::Result<(), ::wasm_junction::CallError> {
+            match resource.name() {
+                #(#drops,)*
+                name => Err(::wasm_junction::CallError::unavailable(
+                    ::std::format!("unknown resource `{name}` for `{}`", INTERFACE),
+                )),
+            }
+        }
+    }))
+}
+
 fn test_provider<N: quote::ToTokens>(
     resources: &[(N, proc_macro2::Ident, proc_macro2::Ident)],
 ) -> Option<TokenStream> {
@@ -597,6 +617,10 @@ mod tests {
             "{tokens}"
         );
         assert!(tokens.contains("fn drop_resource"), "{tokens}");
+        assert!(
+            tokens.contains("\"session\" => Some (& self . __wasm_junction_resource_session)"),
+            "{tokens}"
+        );
         assert!(tokens.contains("Host > :: drop_session"), "{tokens}");
         assert!(tokens.contains("resource_session . borrow"), "{tokens}");
         assert!(tokens.contains("resource_session . take"), "{tokens}");

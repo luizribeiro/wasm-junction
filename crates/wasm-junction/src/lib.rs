@@ -395,7 +395,7 @@ mod test_views;
 pub mod __private {
     pub use crate::app::Handle;
     pub use crate::provider::{Provider, provided, provided_with_signatures};
-    pub use wasm_junction_core::ResourceTable;
+    pub use wasm_junction_core::{HostValueTable, ResourceTable};
 }
 
 /// Internal contracts between the facade and its selected engine.
