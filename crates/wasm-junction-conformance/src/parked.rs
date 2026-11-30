@@ -249,7 +249,7 @@ async fn run_many_parked_calls(
     const COMPLETED: usize = 4;
     let held = HeldCalls::decorations();
     let host = RoutedHost::default();
-    let (_app, _writer, translator) = routed_app(holding(engine, &[&held]), &host).await?;
+    let (_app, writer, translator) = routed_app(holding(engine, &[&held]), &host).await?;
     let mut parked = (0..PARKED)
         .map(|_| -> PendingCall<'_> {
             Box::pin(translator.call(TRANSLATOR, function, vec![Val::from(HELD)]))
@@ -260,6 +260,10 @@ async fn run_many_parked_calls(
     for _ in 0..COMPLETED {
         translator
             .call(TRANSLATOR, function, vec![Val::from("ready to ship")])
+            .await
+            .map_err(FixtureError::source)?;
+        writer
+            .call(WRITER, "write", vec![Val::from("ready to ship")])
             .await
             .map_err(FixtureError::source)?;
     }
@@ -276,24 +280,27 @@ async fn run_many_parked_calls(
     let count = |entry: &str| journal.iter().filter(|line| *line == entry).count();
     let counts = [
         count("end translator Returned"),
+        count("end writer Returned"),
         count("end translator Cancelled"),
         count("decoration dropped"),
         host.callers().len(),
     ];
-    if counts == [COMPLETED, PARKED, PARKED, COMPLETED] {
+    if counts == [2 * COMPLETED, COMPLETED, PARKED, PARKED, 2 * COMPLETED] {
         Ok(())
     } else {
         Err(FixtureError::new(format!(
-            "returned, cancelled, dropped decorations and provider calls: {counts:?}"
+            "returned translations and writes, cancelled translations, dropped decorations and \
+             provider calls: {counts:?}"
         )))
     }
 }
 
 /// Parks many translations at their decoration through a synchronous export and import,
-/// completes others meanwhile, then drops the parked ones.
+/// completes other translations and writer calls meanwhile, then drops the parked ones.
 ///
-/// The completed translations must not be held up by the parked ones, every dropped one must
-/// end cancelled with its decoration dropped, and none of them may reach the provider.
+/// The completed calls, in the parked component and in another one, must not be held up by the
+/// parked ones, every dropped one must end cancelled with its decoration dropped, and none of
+/// them may reach the provider.
 ///
 /// # Errors
 ///
@@ -304,10 +311,11 @@ pub async fn run_many_parked_sync_calls(engine: impl Engine + 'static) -> Result
 }
 
 /// Parks many translations at their decoration through an asynchronous export and import,
-/// completes others meanwhile, then drops the parked ones.
+/// completes other translations and writer calls meanwhile, then drops the parked ones.
 ///
-/// The completed translations must not be held up by the parked ones, every dropped one must
-/// end cancelled with its decoration dropped, and none of them may reach the provider.
+/// The completed calls, in the parked component and in another one, must not be held up by the
+/// parked ones, every dropped one must end cancelled with its decoration dropped, and none of
+/// them may reach the provider.
 ///
 /// # Errors
 ///
