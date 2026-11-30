@@ -68,7 +68,11 @@ impl Policy {
         private_data_hosts: &[String],
     ) -> Result<Self, String> {
         let mut engine = Engine::new();
-        for policy in [path.to_owned(), path.with_file_name("wasi.rego")] {
+        for policy in [
+            path.to_owned(),
+            path.with_file_name("engine.rego"),
+            path.with_file_name("wasi.rego"),
+        ] {
             let source = std::fs::read_to_string(&policy).map_err(|error| error.to_string())?;
             engine
                 .add_policy(policy.display().to_string(), source)
