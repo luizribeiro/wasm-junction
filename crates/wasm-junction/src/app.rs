@@ -216,6 +216,30 @@ impl LoadedComponent {
     fn exports_interface(&self, interface: &str) -> bool {
         self.export_name(interface).is_some()
     }
+
+    /// Checks that this component can serve a typed handle of `interface`: it exports a
+    /// compatible release of it with every function in `expected`, in a compatible shape.
+    fn serves_handle(&self, interface: &str, expected: &[Signature]) -> Result<(), LookupError> {
+        let export = self
+            .export_name(interface)
+            .ok_or_else(|| LookupError::MissingExport {
+                component: self.name.to_string(),
+                interface: interface.to_owned(),
+            })?;
+        let compiled = &self.generation.compiled;
+        match expected.iter().find(|expected| {
+            compiled
+                .export_signature(&export, expected.function())
+                .is_none_or(|provided| !expected.matches(&provided, interfaces_compatible))
+        }) {
+            Some(missing) => Err(LookupError::MissingFunction {
+                component: self.name.to_string(),
+                interface: interface.to_owned(),
+                function: missing.function().to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
 }
 
 impl App {
@@ -428,11 +452,15 @@ impl App {
     }
 
     /// Returns generated handles for every component exporting `I`.
+    ///
+    /// Like [`Loaded::get`], this leaves out a component that exports a compatible release of
+    /// `I` but lacks one of the functions `I` declares, or exports it in an incompatible shape.
     #[must_use]
     pub fn all<I: InterfaceHandle>(&self) -> Vec<(Loaded, I)> {
+        let expected = I::__signatures();
         self.lock_components()
             .values()
-            .filter(|component| component.exports_interface(I::INTERFACE))
+            .filter(|component| component.serves_handle(I::INTERFACE, &expected).is_ok())
             .map(|component| {
                 let loaded = Loaded {
                     app: self.clone(),
@@ -1975,22 +2003,23 @@ impl Loaded {
 
     /// Returns a generated handle for calling one exported interface.
     ///
+    /// The component may export any compatible release of `I`, as long as it exports every
+    /// function `I` declares with a compatible signature. A component built against an older
+    /// release of `I` that lacks a function added since is refused here, rather than on the
+    /// first call to that function.
+    ///
     /// The typed handle follows reloads and, while alive, counts as a dependent that can prevent a
     /// breaking reload or unload. Every function in the handled interface counts as used.
     ///
     /// # Errors
     ///
-    /// Returns [`LookupError::Unloaded`] after this component identity is unloaded, or
-    /// [`LookupError::MissingExport`] when it does not export `I`.
+    /// Returns [`LookupError::Unloaded`] after this component identity is unloaded,
+    /// [`LookupError::MissingExport`] when it does not export `I`, or
+    /// [`LookupError::MissingFunction`] when it lacks one of the functions `I` declares.
     pub fn get<I: InterfaceHandle>(&self) -> Result<I, LookupError> {
         let components = self.app.lock_components();
         let component = self.current(&components)?;
-        if !component.exports_interface(I::INTERFACE) {
-            return Err(LookupError::MissingExport {
-                component: self.name().to_owned(),
-                interface: I::INTERFACE.to_owned(),
-            });
-        }
+        component.serves_handle(I::INTERFACE, &I::__signatures())?;
         let handle = Handle::for_loaded(self.app.clone(), component, I::INTERFACE);
         Ok(I::from_loaded(handle))
     }
@@ -2338,7 +2367,8 @@ pub trait InterfaceHandle: Sized {
     #[must_use]
     fn from_loaded(handle: Handle) -> Self;
 
-    /// Returns the signature of each function the handle calls.
+    /// Returns the signature of each function the handle calls, which [`Loaded::get`] requires
+    /// the component to export.
     #[doc(hidden)]
     #[must_use]
     fn __signatures() -> Vec<Signature> {
@@ -2503,6 +2533,16 @@ pub enum LookupError {
         /// The requested interface.
         interface: String,
     },
+    /// The named component exports a compatible release of the requested interface, but not a
+    /// function the typed handle declares, or not with a compatible signature.
+    MissingFunction {
+        /// The application component name.
+        component: String,
+        /// The requested interface.
+        interface: String,
+        /// The function the component lacks.
+        function: String,
+    },
 }
 
 impl Display for LookupError {
@@ -2515,6 +2555,14 @@ impl Display for LookupError {
             } => write!(
                 formatter,
                 "component `{component}` does not export `{interface}`"
+            ),
+            Self::MissingFunction {
+                component,
+                interface,
+                function,
+            } => write!(
+                formatter,
+                "component `{component}` does not export `{interface}.{function}` with a compatible signature"
             ),
         }
     }

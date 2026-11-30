@@ -4,7 +4,7 @@
 
 mod support;
 
-use wasm_junction::{App, CallContext, Component, InterfaceHandle};
+use wasm_junction::{App, CallContext, Component, InterfaceHandle, LookupError};
 
 wasm_junction::bindgen!({ path: "tests/fixtures/handles/wit" });
 
@@ -73,6 +73,46 @@ fn handles_encode_borrowed_arguments_and_decode_every_result_shape() {
     );
     assert_eq!(support::block_on(handle.with_("value")).unwrap(), "value");
     assert_eq!(support::block_on(handle.within_("scope")).unwrap(), "scope");
+}
+
+#[test]
+fn lookups_leave_out_a_component_whose_function_changed_shape() {
+    let app = App::builder()
+        .__custom_engine(support::FakeEngine)
+        .build()
+        .unwrap();
+    let wit = include_str!("fixtures/handles/wit/package.wit")
+        .replace("context: func() -> u32", "context: func() -> string");
+    let component = Component::from_bytes(support::component_bytes(&wit, "plugin")).unwrap();
+    let component = support::block_on(app.load("journal", component)).unwrap();
+
+    let error = component.get::<summaries::Summaries>().unwrap_err();
+
+    assert_eq!(
+        error,
+        LookupError::MissingFunction {
+            component: "journal".to_owned(),
+            interface: summaries::INTERFACE.to_owned(),
+            function: "context".to_owned(),
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "component `journal` does not export `test:handles/summaries@1.0.0.context` with a compatible signature"
+    );
+
+    let current = Component::from_bytes(support::component_bytes(
+        include_str!("fixtures/handles/wit/package.wit"),
+        "plugin",
+    ))
+    .unwrap();
+    support::block_on(app.load("diary", current)).unwrap();
+    let served = app
+        .all::<summaries::Summaries>()
+        .into_iter()
+        .map(|(loaded, _)| loaded.name().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(served, ["diary"]);
 }
 
 #[test]
