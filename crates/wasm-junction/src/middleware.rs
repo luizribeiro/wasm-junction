@@ -248,6 +248,16 @@ impl Event {
 /// - A timeout of your own around `next` drops the rest of the chain when it fires, which can
 ///   drop a provider in the middle of I/O. A side effect already started, such as an HTTP request
 ///   already sent, is not undone.
+///
+/// # Waiting
+///
+/// Middleware may wait as long as it needs before calling `next`, even days for a consent prompt:
+///
+/// - Await the wait. Blocking the thread stalls every other call that thread runs.
+/// - The wait holds up no other call, reload or unload.
+/// - A provider's own timeouts start when the call reaches it, not while it waits in middleware.
+/// - A call released after a reload runs the version its component has when the call reaches it,
+///   as [`Loaded::reload`](crate::Loaded::reload) describes.
 pub trait Middleware: HostBound {
     /// Handles a call, optionally forwarding it through `next`.
     ///
