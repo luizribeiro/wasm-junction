@@ -18,6 +18,7 @@ mod stream_lifecycle;
 mod trace;
 mod unloaded;
 mod value_stream_host;
+mod within;
 
 wasm_junction::bindgen!({ path: "wit" });
 
@@ -42,7 +43,8 @@ mod relink_bindings {
         interfaces: [
             "example:keys/gate@0.1.0",
             "example:keys/store@0.1.0",
-            "example:keys/sessions@0.1.0"
+            "example:keys/sessions@0.1.0",
+            "example:keys/session-client@0.1.0"
         ]
     });
 }
@@ -92,6 +94,7 @@ pub use unloaded::{
     run_stored_next_after_outer_drop_and_unload,
 };
 pub use value_stream_host::ValueStreamHost;
+pub use within::run_provider_continuing_its_invocation;
 
 /// The fixture's types-only interface.
 pub const TYPES: &str = types::INTERFACE;

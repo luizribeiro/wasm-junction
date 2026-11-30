@@ -46,15 +46,15 @@ use wasm_junction_conformance::{
     run_middleware_calling_the_app_while_a_call_waits, run_name_reuse_during_call,
     run_parked_hop_keeps_its_link_across_a_relink, run_parked_hop_to_unloaded_component,
     run_parked_host_call_to_unloaded_component, run_pinned_caller_imports,
-    run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
-    run_reload, run_reload_all_atomicity, run_reload_between_imports,
-    run_reload_function_shape_change, run_reload_while_parked_before_instantiation,
-    run_rerouted_result_type, run_resource_refusal, run_resources, run_rewritten_result,
-    run_routed, run_session_bound_to_issuer, run_session_cleanup_after_link_removed,
-    run_session_refusals_drop_at_issuer, run_session_refused_after_opening, run_session_signing,
-    run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload,
-    run_stream_across_forced_unload, run_typed_handles, sample_note, translator_component,
-    trap_component, writer_component,
+    run_pinned_import_signature, run_provider_continuing_its_invocation, run_relink,
+    run_relink_refusal, run_relink_signature_validation, run_reload, run_reload_all_atomicity,
+    run_reload_between_imports, run_reload_function_shape_change,
+    run_reload_while_parked_before_instantiation, run_rerouted_result_type, run_resource_refusal,
+    run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
+    run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
+    run_session_refused_after_opening, run_session_signing, run_stored_next_after_outer_drop,
+    run_stored_next_after_outer_drop_and_unload, run_stream_across_forced_unload,
+    run_typed_handles, sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -191,6 +191,14 @@ fn many_parked_async_calls_drop_while_others_complete() {
 #[test]
 fn middleware_can_call_the_app_while_a_call_waits_in_it() {
     block_on(run_middleware_calling_the_app_while_a_call_waits(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_provider_continuing_its_invocation_passes_on_the_caller_session() {
+    block_on(run_provider_continuing_its_invocation(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

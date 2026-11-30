@@ -29,10 +29,11 @@ use wasm_junction_conformance::{
     WRITER, component, cycle_a_component, cycle_b_component, dispatch_component,
     reload_v1_component, reload_v2_component, resource_component, run_default,
     run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
-    run_middleware_calling_the_app_while_a_call_waits, run_rerouted_result_type,
-    run_resource_refusal, run_resources, run_rewritten_result, run_routed,
-    run_session_refusals_drop_at_issuer, run_session_refused_after_opening, run_session_signing,
-    sample_note, sample_summary, translator_component, trap_component, writer_component,
+    run_middleware_calling_the_app_while_a_call_waits, run_provider_continuing_its_invocation,
+    run_rerouted_result_type, run_resource_refusal, run_resources, run_rewritten_result,
+    run_routed, run_session_refusals_drop_at_issuer, run_session_refused_after_opening,
+    run_session_signing, sample_note, sample_summary, translator_component, trap_component,
+    writer_component,
 };
 use wasm_junction_jco::JcoEngine;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
@@ -913,6 +914,13 @@ async fn middleware_can_await_a_timer_during_a_plain_import() {
 #[wasm_bindgen_test]
 async fn middleware_can_call_the_app_while_a_call_waits_in_it() {
     run_middleware_calling_the_app_while_a_call_waits(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn a_provider_continuing_its_invocation_passes_on_the_caller_session() {
+    run_provider_continuing_its_invocation(JcoEngine::new())
         .await
         .unwrap();
 }
