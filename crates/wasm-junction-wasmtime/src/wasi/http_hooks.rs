@@ -3,10 +3,14 @@ use http_body_util::BodyExt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
 use tokio::sync::oneshot;
+use tokio::time::{Instant, Sleep};
 use wasmtime_wasi::runtime::{AbortOnDropJoinHandle, spawn};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, default_send_request};
+
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(crate) struct HttpHooks;
 
@@ -28,12 +32,20 @@ impl WasiHttpHooks for HttpHooks {
             > + Send,
     > {
         Box::new(async move {
+            let between_bytes = options
+                .and_then(|options| options.between_bytes_timeout)
+                .unwrap_or(DEFAULT_TIMEOUT);
             let (request, request_result) = RequestBody::wrap(request);
             let (response, io) = default_send_request(request, options).await?;
             let (connection, connection_result) = ConnectionTask::spawn(io);
             let response = response.map(|body| {
-                ConnectionBody::new(body.boxed_unsync(), connection.clone(), connection_result)
-                    .boxed_unsync()
+                ConnectionBody::new(
+                    body.boxed_unsync(),
+                    connection.clone(),
+                    connection_result,
+                    between_bytes,
+                )
+                .boxed_unsync()
             });
             Ok((
                 response,
@@ -137,6 +149,8 @@ struct ConnectionBody {
     body: WasiBody,
     _connection: Arc<ConnectionTask>,
     result: Option<oneshot::Receiver<Result<(), Error>>>,
+    between_bytes: Duration,
+    idle_deadline: Pin<Box<Sleep>>,
 }
 
 impl ConnectionBody {
@@ -144,11 +158,34 @@ impl ConnectionBody {
         body: WasiBody,
         connection: Arc<ConnectionTask>,
         result: oneshot::Receiver<Result<(), Error>>,
+        between_bytes: Duration,
     ) -> Self {
         Self {
             body,
             _connection: connection,
             result: Some(result),
+            between_bytes,
+            idle_deadline: Box::pin(tokio::time::sleep(between_bytes)),
+        }
+    }
+
+    fn poll_body(
+        &mut self,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<<WasiBody as Body>::Data>, Error>>> {
+        match Pin::new(&mut self.body).poll_frame(context) {
+            Poll::Pending => {
+                ready!(self.idle_deadline.as_mut().poll(context));
+                Poll::Ready(Some(Err(Error::ConnectionReadTimeout)))
+            }
+            Poll::Ready(Some(Ok(frame))) => {
+                // Past the clock's range, the current deadline is just as unreachable.
+                if let Some(deadline) = Instant::now().checked_add(self.between_bytes) {
+                    self.idle_deadline.as_mut().reset(deadline);
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(finished) => Poll::Ready(finished),
         }
     }
 }
@@ -171,7 +208,7 @@ impl Body for ConnectionBody {
                 Err(_) => return Poll::Ready(Some(Err(Error::ConnectionTerminated))),
             }
         }
-        Pin::new(&mut self.body).poll_frame(context)
+        self.poll_body(context)
     }
 
     fn is_end_stream(&self) -> bool {
@@ -194,6 +231,8 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use wasmtime_wasi_http::{Error, WasiBody};
+
+    const IDLE: Duration = Duration::from_secs(60);
 
     fn empty_body() -> WasiBody {
         Empty::new()
@@ -243,7 +282,7 @@ mod tests {
                 Ok(())
             });
             let completion = connection.clone();
-            let body = ConnectionBody::new(empty_body(), connection, result);
+            let body = ConnectionBody::new(empty_body(), connection, result, IDLE);
             while accepted.try_recv().is_err() {
                 tokio::task::yield_now().await;
             }
@@ -266,11 +305,35 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (connection, result) = ConnectionTask::spawn(async { Err(Error::ConnectionTimeout) });
-        let mut body = ConnectionBody::new(PendingBody.boxed_unsync(), connection, result);
-
-        let error = runtime.block_on(async { body.frame().await.unwrap().unwrap_err() });
+        let error = runtime.block_on(async {
+            let (connection, result) =
+                ConnectionTask::spawn(async { Err(Error::ConnectionTimeout) });
+            let mut body =
+                ConnectionBody::new(PendingBody.boxed_unsync(), connection, result, IDLE);
+            body.frame().await.unwrap().unwrap_err()
+        });
 
         assert!(matches!(error, Error::ConnectionTimeout));
+    }
+
+    #[test]
+    fn stalled_response_body_times_out_between_bytes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let error = runtime.block_on(async {
+            let (connection, result) = ConnectionTask::spawn(std::future::pending());
+            let mut body = ConnectionBody::new(
+                PendingBody.boxed_unsync(),
+                connection,
+                result,
+                Duration::from_millis(20),
+            );
+            body.frame().await.unwrap().unwrap_err()
+        });
+
+        assert!(matches!(error, Error::ConnectionReadTimeout));
     }
 }
