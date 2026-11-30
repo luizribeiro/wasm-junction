@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::{InvocationId, Liveness, WasiSettings, future::HostBound};
+use crate::{InvocationId, Liveness, WasiHttpSettings, WasiSettings, future::HostBound};
 
 trait ExtensionValue: Any + HostBound {
     fn clone_box(&self) -> Box<dyn ExtensionValue>;
@@ -105,6 +105,7 @@ pub struct InvocationContext {
     id: Option<InvocationId>,
     extensions: Extensions,
     wasi: Arc<WasiSettings>,
+    http: Arc<WasiHttpSettings>,
     call_depth: usize,
     liveness: Liveness,
 }
@@ -119,6 +120,7 @@ impl InvocationContext {
             id: None,
             extensions,
             wasi: Arc::new(WasiSettings::default()),
+            http: Arc::default(),
             call_depth: 0,
             liveness: Liveness::default(),
         }
@@ -173,6 +175,7 @@ impl InvocationContext {
             id: self.id,
             extensions,
             wasi: self.wasi.clone(),
+            http: self.http.clone(),
             call_depth: self.call_depth,
             liveness: self.liveness.clone(),
         }
@@ -186,9 +189,25 @@ impl InvocationContext {
             id: self.id,
             extensions: self.extensions.clone(),
             wasi,
+            http: self.http.clone(),
             call_depth: self.call_depth,
             liveness: self.liveness.clone(),
         }
+    }
+
+    /// Returns the outgoing HTTP configuration captured for this invocation.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn http(&self) -> &Arc<WasiHttpSettings> {
+        &self.http
+    }
+
+    /// Replaces the captured outgoing HTTP configuration while preserving everything else.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_http(mut self, http: Arc<WasiHttpSettings>) -> Self {
+        self.http = http;
+        self
     }
 
     /// Returns a copy entered one component-to-component call deeper.
@@ -205,6 +224,7 @@ impl InvocationContext {
             id: self.id,
             extensions: self.extensions.clone(),
             wasi: self.wasi.clone(),
+            http: self.http.clone(),
             call_depth: self.call_depth.saturating_add(1),
             liveness: self.liveness.clone(),
         }
@@ -237,7 +257,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{Extensions, InvocationContext};
-    use crate::InvocationId;
+    use crate::{InvocationId, WasiHttpSettings, WasiSettings};
 
     #[derive(Clone)]
     struct Marker(u32);
@@ -292,6 +312,21 @@ mod tests {
             context.extensions().get::<Marker>().map(|marker| marker.0),
             Some(42)
         );
+    }
+
+    #[test]
+    fn http_settings_follow_nested_calls_and_survive_wasi_changes() {
+        let http = Arc::new(WasiHttpSettings::new().trust_root(b"local test CA".to_vec()));
+        let context = InvocationContext::with(Marker(42)).with_http(http.clone());
+
+        let nested = context
+            .descend()
+            .with_invocation_id(InvocationId::__from_counter(3))
+            .with_wasi(Arc::new(WasiSettings::new().env("MODE", "preview")))
+            .with_extensions(Extensions::default());
+
+        assert_eq!(InvocationContext::default().http().trust_roots().len(), 0);
+        assert!(Arc::ptr_eq(nested.http(), &http));
     }
 
     #[test]
