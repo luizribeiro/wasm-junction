@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
+#[cfg(feature = "wasi-http")]
+use std::sync::Arc;
 
 use wasm_junction_core::Val;
+#[cfg(feature = "wasi-http")]
+use wasm_junction_core::WasiHttpSettings;
 use wasmtime::component::{Linker, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 #[cfg(feature = "wasi-http")]
@@ -50,13 +54,20 @@ impl WasiState {
             #[cfg(feature = "wasi-http")]
             http: WasiHttpCtx::new(),
             #[cfg(feature = "wasi-http")]
-            http_hooks: HttpHooks,
+            http_hooks: HttpHooks::default(),
             channels: HashSet::new(),
             descriptor_guest_paths: HashMap::new(),
             directory_stream_guest_paths: HashMap::new(),
             handle_contexts: HashMap::new(),
             socket_local_addresses: HashMap::new(),
         }
+    }
+
+    /// Applies the settings of the component's outgoing HTTP link.
+    #[cfg(feature = "wasi-http")]
+    pub(crate) fn with_http(mut self, settings: Arc<WasiHttpSettings>) -> Self {
+        self.http_hooks = HttpHooks::new(settings);
+        self
     }
 
     pub(crate) fn open_channel(&mut self, id: u32) -> bool {

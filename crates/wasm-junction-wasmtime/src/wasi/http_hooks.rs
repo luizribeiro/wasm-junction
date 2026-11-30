@@ -8,6 +8,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, Sleep};
+use wasm_junction_core::WasiHttpSettings;
 use wasmtime_wasi::runtime::{AbortOnDropJoinHandle, spawn};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
@@ -15,7 +16,16 @@ use super::http_connect::{connect, response_error};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
-pub(crate) struct HttpHooks;
+#[derive(Default)]
+pub(crate) struct HttpHooks {
+    trust: Arc<WasiHttpSettings>,
+}
+
+impl HttpHooks {
+    pub(crate) const fn new(trust: Arc<WasiHttpSettings>) -> Self {
+        Self { trust }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Timeouts {
@@ -63,12 +73,14 @@ impl WasiHttpHooks for HttpHooks {
                 >,
             > + Send,
     > {
+        let trust = self.trust.clone();
         Box::new(async move {
             let timeouts = Timeouts::new(options);
             let (request, request_result) = RequestBody::wrap(request);
-            let (mut sender, io) = tokio::time::timeout(timeouts.connect, connect(request.uri()))
-                .await
-                .map_err(|_| Error::ConnectionTimeout)??;
+            let (mut sender, io) =
+                tokio::time::timeout(timeouts.connect, connect(request.uri(), &trust))
+                    .await
+                    .map_err(|_| Error::ConnectionTimeout)??;
             let (connection, connection_result) = ConnectionTask::spawn(io);
             let response = tokio::time::timeout(
                 timeouts.first_byte,

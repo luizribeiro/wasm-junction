@@ -506,7 +506,9 @@ impl Compiled {
         args: Vals,
     ) -> Result<Vals, wasmtime::Error> {
         #[cfg(feature = "wasi")]
-        let wasi = wasi_settings(&context);
+        let wasi = wasi_context(&wasi_settings(&context))?;
+        #[cfg(feature = "wasi-http")]
+        let wasi = wasi.with_http(context.http().clone());
         let mut call = CallStore::new(Store::new(
             self.pre.engine(),
             StoreData {
@@ -514,7 +516,7 @@ impl Compiled {
                 context,
                 component: component.clone(),
                 #[cfg(feature = "wasi")]
-                wasi: wasi_context(&wasi)?,
+                wasi,
                 resources: self.resources.clone(),
                 held_resources: HeldResources::default(),
                 active_streams: Arc::new(std::sync::Mutex::new(HashMap::new())),
