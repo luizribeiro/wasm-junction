@@ -60,34 +60,69 @@ impl Generator<'_> {
             .iter()
             .map(|param| parameter_ident(&param.name))
             .collect::<syn::Result<Vec<_>>>()?;
-        let arguments = function
-            .params
-            .iter()
-            .zip(&names)
-            .map(|(param, name)| self.handle_argument(param.ty, &function.name, name))
-            .collect::<syn::Result<Vec<_>>>()?;
+        let mut host_values = HostValueUses::default();
+        let mut arguments = Vec::new();
+        for (param, name) in function.params.iter().zip(&names) {
+            arguments.push(match self.host_resource(param.ty, &function.name)? {
+                Some(resource) if !resource.borrowed => {
+                    host_values.give(&resource, name, &function.name)?
+                }
+                _ => self.handle_argument(param.ty, &function.name, name)?,
+            });
+        }
         let (types, values): (Vec<_>, Vec<_>) = arguments.into_iter().unzip();
         let (output, convert_output) = function.result.map_or_else(
             || Ok((quote!(()), quote!(Ok(value)))),
             |ty| self.handle_output(ty, &quote!(value), &function.name),
         )?;
         let function_name = &function.name;
+        let export = quote!(
+            INTERFACE,
+            <call::#call as ::wasm_junction::TypedCall>::FUNCTION,
+            <call::#call as ::wasm_junction::TypedCall>::into_vals(
+                call::#call { #(#names: #values,)* }
+            ),
+        );
+        let (generics, docs, setup, call_export) = if host_values.is_empty() {
+            (
+                quote!(),
+                quote!(),
+                quote!(),
+                quote!(self.handle.call(#export)),
+            )
+        } else {
+            let generics = &host_values.generics;
+            let preparations = &host_values.preparations;
+            (
+                quote!(<#(#generics: ::std::any::Any + ::wasm_junction::HostBound),*>),
+                quote! {
+                    ///
+                    /// A resource is passed as the host value the provider linked to the
+                    /// component keeps for it: the type that provider's `Host` names after the
+                    /// resource. Another type fails the call with
+                    /// [`::wasm_junction::CallErrorKind::Refused`].
+                },
+                quote! {
+                    let mut __wasm_junction_values = self.handle.host_values()?;
+                    #(#preparations)*
+                },
+                quote!(__wasm_junction_values.call(#export)),
+            )
+        };
         Ok(quote! {
             #[doc = concat!("Calls the WIT `", #function_name, "` function.")]
+            #docs
             ///
             /// # Errors
             ///
             /// Returns a [`::wasm_junction::CallError`] if the call cannot complete.
-            pub async fn #method(&self, #(#names: #types),*) ->
-                ::std::result::Result<#output, ::wasm_junction::CallError>
+            pub async fn #method #generics (
+                &self,
+                #(#names: #types),*
+            ) -> ::std::result::Result<#output, ::wasm_junction::CallError>
             {
-                let values = self.handle.call(
-                    INTERFACE,
-                    <call::#call as ::wasm_junction::TypedCall>::FUNCTION,
-                    <call::#call as ::wasm_junction::TypedCall>::into_vals(
-                        call::#call { #(#names: #values,)* }
-                    ),
-                ).await?;
+                #setup
+                let values = #call_export.await?;
                 let value = <call::#call as ::wasm_junction::TypedCall>::__decode_output(&values)
                     .map_err(::wasm_junction::CallError::from)?;
                 #convert_output
@@ -96,10 +131,6 @@ impl Generator<'_> {
     }
 
     /// Returns the host resource a direct `own` or `borrow` handle of `ty` names.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "typed handles pass host values in a later step")
-    )]
     fn host_resource(&self, ty: Type, item: &str) -> syn::Result<Option<HostResource>> {
         let Type::Id(id) = ty else { return Ok(None) };
         let (target, borrowed) = match &self.resolve.types[id].kind {
@@ -324,10 +355,6 @@ impl Generator<'_> {
 }
 
 /// A resource that a host provider defines and a handle passes host values of.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "typed handles pass host values in a later step")
-)]
 struct HostResource {
     interface: String,
     name: String,
@@ -335,22 +362,35 @@ struct HostResource {
     borrowed: bool,
 }
 
-/// The host values a handle method passes: one type parameter per resource.
+/// The host values a handle method passes: one type parameter per resource, and the statements
+/// that file each argument.
 #[derive(Default)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "typed handles pass host values in a later step")
-)]
 struct HostValueUses {
     generics: Vec<Ident>,
     resources: Vec<(String, String)>,
+    preparations: Vec<TokenStream>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "typed handles pass host values in a later step")
-)]
 impl HostValueUses {
+    fn is_empty(&self) -> bool {
+        self.generics.is_empty()
+    }
+
+    /// Gives the host value in argument `name` to the guest.
+    fn give(
+        &mut self,
+        resource: &HostResource,
+        name: &Ident,
+        item: &str,
+    ) -> syn::Result<(TokenStream, TokenStream)> {
+        let generic = self.generic(resource, item)?;
+        let (interface, resource) = (&resource.interface, &resource.name);
+        self.preparations.push(quote! {
+            let #name = __wasm_junction_values.give::<#generic>(#interface, #resource, #name)?;
+        });
+        Ok((quote!(#generic), quote!(#name)))
+    }
+
     /// Returns the type parameter for `resource`'s values, refusing a second resource that
     /// would take the same name.
     fn generic(&mut self, resource: &HostResource, item: &str) -> syn::Result<Ident> {

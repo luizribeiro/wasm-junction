@@ -7,6 +7,7 @@ mod cancel;
 mod consent;
 mod hooks;
 mod host;
+mod host_values;
 mod instantiations;
 mod parked;
 mod relink;
@@ -58,6 +59,7 @@ pub use cancel::{
 pub use consent::ConsentGate;
 pub use hooks::{PausedCall, ToolHost};
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
+pub use host_values::run_given_host_values;
 pub use parked::{
     run_dropped_nested_call, run_many_parked_async_calls, run_many_parked_sync_calls,
     run_middleware_calling_the_app_while_a_call_waits,

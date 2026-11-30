@@ -27,10 +27,12 @@ use crate::{
     Resource, Response, Signature, Val, Vals, interfaces_compatible,
 };
 
+mod host_values;
 mod issuers;
 mod lifecycle;
 mod nested;
 
+pub use host_values::HostValues;
 use issuers::{Delivery, InFlight, IssuerCheck, record_issuer};
 
 use nested::{find_leaf, try_for_each_leaf_mut};

@@ -27,6 +27,7 @@ use wasm_junction::{
     InterfaceHandle, LifecycleError, Loaded, Middleware, Next, Resource, Response, Signature,
     TrapCode, Val, ValType, Vals,
 };
+use wasm_junction_conformance::run_given_host_values;
 use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, ForcedUnloadEnd,
     LifecycleStressShape, NOTES, RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter,
@@ -796,6 +797,11 @@ fn repeated_reloads_with_calls_pinned_to_each() {
 #[test]
 fn host_resource_calls_cross_middleware_and_the_engine() {
     block_on(run_resources(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn typed_calls_give_host_values_to_guests() {
+    block_on(run_given_host_values(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]
