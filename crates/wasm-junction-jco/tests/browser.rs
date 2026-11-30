@@ -30,11 +30,12 @@ use wasm_junction_conformance::{
     reload_v1_component, reload_v2_component, resource_component, run_default,
     run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
     run_middleware_calling_the_app_while_a_call_waits, run_newer_guest_on_older_provider,
-    run_older_guest_on_newer_provider, run_provider_continuing_its_invocation,
-    run_provider_starting_a_fresh_invocation, run_rerouted_result_type, run_resource_refusal,
-    run_resources, run_rewritten_result, run_routed, run_session_refusals_drop_at_issuer,
-    run_session_refused_after_opening, run_session_signing, run_settled_export_handles,
-    sample_note, sample_summary, translator_component, trap_component, writer_component,
+    run_older_guest_on_newer_provider, run_older_guest_with_newer_resources,
+    run_provider_continuing_its_invocation, run_provider_starting_a_fresh_invocation,
+    run_rerouted_result_type, run_resource_refusal, run_resources, run_rewritten_result,
+    run_routed, run_session_refusals_drop_at_issuer, run_session_refused_after_opening,
+    run_session_signing, run_settled_export_handles, sample_note, sample_summary,
+    translator_component, trap_component, writer_component,
 };
 use wasm_junction_conformance::{
     run_given_host_values, run_host_value_results_by_issuer, run_host_values_of_failed_calls,
@@ -1033,6 +1034,13 @@ async fn older_guest_links_to_a_newer_compatible_provider() {
 #[wasm_bindgen_test]
 async fn newer_guest_is_refused_by_an_older_provider() {
     run_newer_guest_on_older_provider(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn older_guest_uses_resources_of_a_newer_compatible_provider() {
+    run_older_guest_with_newer_resources(JcoEngine::new())
         .await
         .unwrap();
 }

@@ -989,8 +989,8 @@ fn lower_resource(
     )?;
     resources.retain(resource.clone())?;
     let descriptor = Array::of3(
-        &JsValue::from_str(resource.interface()),
-        &JsValue::from_str(resource.name()),
+        &JsValue::from_str(&expected.interface),
+        &JsValue::from_str(&expected.name),
         &JsValue::from_f64(f64::from(resource.id())),
     );
     let value = Object::new();
