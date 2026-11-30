@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -5,7 +6,7 @@ use tokio::sync::mpsc;
 use wasm_junction::{Call, CallError, CallErrorKind, Caller, Signature, Val, ValType, wasi};
 
 use super::event::{TestFacts, value_text};
-use super::{Event, Policy, PolicyMiddleware, Question, Verdict, Why};
+use super::{Event, Label, Policy, PolicyMiddleware, Question, Verdict, Why};
 use crate::console::Console;
 use crate::test_support::SharedOutput;
 
@@ -1122,16 +1123,156 @@ fn kept_turn_carries_its_private_label() {
     let policy = private_conversation();
 
     policy.begin_turn(MESSAGE).unwrap();
+    assert!(matches!(
+        policy.decide(&fetch("https://example.com/search?q=private")),
+        Ok(Verdict::Allow(_))
+    ));
     let call = http_call_to("web-tools", "example.com", "/search?q=private");
-    let fetch = Event::from_call(&call, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let send = Event::from_call(&call, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
     assert_eq!(
-        policy.decide(&fetch).unwrap(),
+        policy.decide(&send).unwrap(),
         ask(
             "make a request to https://example.com/search?q=private",
             &["conversation includes private/diary.md, which example.com may not receive"],
             &[release("private/diary.md", "example.com", false)],
         )
     );
+    assert_eq!(
+        policy
+            .decide(&http_send("weather-tools", "api.open-meteo.com"))
+            .unwrap(),
+        ask(
+            "make a request to https://api.open-meteo.com/",
+            &["conversation includes private/diary.md, which api.open-meteo.com may not receive"],
+            &[release("private/diary.md", "api.open-meteo.com", false)],
+        )
+    );
+}
+
+#[test]
+fn a_refused_tool_call_stays_refused_for_the_turn() {
+    let policy = load_policy(&[]);
+    policy
+        .begin_turn("Fetch https://news.example/today.")
+        .unwrap();
+    run(&policy, &fetch("https://news.example/today"));
+    let write = write_note(
+        "drafts/summary.md",
+        "Today's news: the launch slipped to March.",
+    );
+    let Verdict::Ask(_, questions) = policy.decide(&write).unwrap() else {
+        unreachable!()
+    };
+    policy.reject(&questions).unwrap();
+    assert_eq!(
+        policy.decide(&write).unwrap(),
+        Verdict::Deny(Why {
+            effect: "call notes-tools.write-note".into(),
+            reasons: vec!["conversation includes content from tool:web-tools".into()],
+        })
+    );
+}
+
+#[test]
+fn records_what_each_call_brings_in() {
+    let clean = Label::default();
+    let diary = label(&["private/diary.md"], &[]);
+    let news = label(&[], &["tool:web-tools", "web:news.example"]);
+    let plan = label(&["drafts/plan.md"], &["file:drafts/plan.md"]);
+    let write_timing = open_at_with("drafts/timing.md", &["create", "truncate"], &["write"]);
+    let read_timing = open_at("drafts/timing.md", &["read"]);
+    let timing = "drafts/timing.md";
+    let none: &[(&str, &Label)] = &[];
+
+    let read_diary = open_at("private/diary.md", &["read"]);
+    assert_records(&read_diary, &clean, none, &diary, none);
+    let read_note = tool_call("agent", "notes-tools", "read-note");
+    assert_records(&read_note, &diary, none, &clean, none);
+    assert_records(
+        &http_send("agent", "model.example"),
+        &diary,
+        none,
+        &clean,
+        none,
+    );
+    let web = label(&[], &["web:news.example"]);
+    assert_records(
+        &http_send("web-tools", "news.example"),
+        &clean,
+        none,
+        &web,
+        none,
+    );
+    let tool = label(&[], &["tool:web-tools"]);
+    assert_records(
+        &fetch("https://news.example/today"),
+        &clean,
+        none,
+        &tool,
+        none,
+    );
+    let weather = tool_call_with("agent", "weather-tools", "get-weather", &["Paris"]);
+    let weather_label = label(&[], &["tool:weather-tools"]);
+    assert_records(&weather, &clean, none, &weather_label, none);
+    let summary = open_at_with("drafts/summary.md", &["create", "truncate"], &["write"]);
+    assert_records(
+        &summary,
+        &news,
+        none,
+        &clean,
+        &[("drafts/summary.md", &news)],
+    );
+    assert_records(&write_timing, &clean, none, &clean, &[(timing, &clean)]);
+    assert_records(&read_timing, &clean, &[(timing, &clean)], &clean, none);
+    assert_records(&write_timing, &diary, none, &clean, &[(timing, &diary)]);
+    assert_records(&read_timing, &clean, &[(timing, &diary)], &diary, none);
+    let read_write_plan = open_at("drafts/plan.md", &["read", "write"]);
+    assert_records(
+        &read_write_plan,
+        &clean,
+        none,
+        &plan,
+        &[("drafts/plan.md", &plan)],
+    );
+    let list_private = open_at_with("private", &["directory"], &["read"]);
+    assert_records(&list_private, &clean, none, &clean, none);
+}
+
+fn assert_records(
+    event: &Event,
+    conversation: &Label,
+    stored: &[(&str, &Label)],
+    incoming: &Label,
+    written: &[(&str, &Label)],
+) {
+    let drafts = |entries: &[(&str, &Label)]| {
+        entries
+            .iter()
+            .map(|(path, label)| ((*path).to_owned(), (*label).clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let policy = load_policy(&[]);
+    {
+        let mut state = policy.inner.lock().unwrap();
+        state.conversation = conversation.clone();
+        state.drafts = drafts(stored);
+    }
+    policy.record(event).unwrap();
+    let state = policy.inner.lock().unwrap();
+    assert_eq!(&state.turn, incoming, "{event:?}");
+    let mut expected = drafts(stored);
+    expected.extend(drafts(written));
+    assert_eq!(state.drafts, expected, "{event:?}");
+}
+
+fn label(private: &[&str], untrusted: &[&str]) -> Label {
+    Label {
+        private: private.iter().map(|tag| (*tag).to_owned()).collect(),
+        untrusted: untrusted
+            .iter()
+            .map(|source| (*source).to_owned())
+            .collect(),
+    }
 }
 
 #[test]
