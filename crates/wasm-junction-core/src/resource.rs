@@ -9,19 +9,14 @@ use std::cell::RefCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 
-use crate::{CallError, HostBound, InvocationId};
-
-#[cfg(not(target_arch = "wasm32"))]
-type IssuerValue = dyn Any + Send + Sync;
-#[cfg(target_arch = "wasm32")]
-type IssuerValue = dyn Any;
+use crate::{AnyHostValue, CallError, HostBound, InvocationId};
 
 /// The provider that issued a host resource handle, compared by identity.
 ///
 /// This runtime-internal type is not part of the public API and may change in any release.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct ResourceIssuer(Arc<IssuerValue>);
+pub struct ResourceIssuer(Arc<AnyHostValue>);
 
 impl ResourceIssuer {
     /// Wraps the value that identifies and reaches the issuing provider.
