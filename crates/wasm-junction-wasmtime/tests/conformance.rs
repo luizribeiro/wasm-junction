@@ -60,8 +60,8 @@ use wasm_junction_conformance::{
     trap_component, writer_component,
 };
 use wasm_junction_conformance::{
-    run_given_host_values, run_host_value_results_by_issuer, run_returned_host_values,
-    run_unconsumed_host_values,
+    run_given_host_values, run_host_value_results_by_issuer, run_lent_host_values,
+    run_returned_host_values, run_unconsumed_host_values,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -810,6 +810,11 @@ fn typed_calls_give_host_values_to_guests() {
 #[test]
 fn host_values_a_call_never_consumes_are_dropped_once() {
     block_on(run_unconsumed_host_values(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn typed_calls_lend_host_values_for_one_call() {
+    block_on(run_lent_host_values(WasmtimeEngine::new().unwrap(), true)).unwrap();
 }
 
 #[test]

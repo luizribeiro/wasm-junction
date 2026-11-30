@@ -36,9 +36,11 @@ impl Middleware for Veto {
     }
 }
 
-/// The hook, loaded with the tools host and middleware that traces, vetoes and parks its calls.
+/// The hook and the trickster, loaded with one tools host and middleware that traces, vetoes and
+/// parks their calls.
 struct Hook {
     hooks: hooks::Hooks,
+    tricks: tricks::Tricks,
     host: ToolHost,
     trace: Trace,
     veto: Veto,
@@ -62,12 +64,18 @@ impl Hook {
             .middleware(review_gate.clone())
             .build()
             .map_err(FixtureError::source)?;
-        let hooks = load(&app, "hook", hook_component(), host.clone().provided())
+        let tools = host.clone().provided();
+        let hooks = load(&app, "hook", hook_component(), tools.clone())
             .await?
             .get::<hooks::Hooks>()
             .map_err(FixtureError::source)?;
+        let tricks = load(&app, "tricks", hook_tricks_component(), tools)
+            .await?
+            .get::<tricks::Tricks>()
+            .map_err(FixtureError::source)?;
         Ok(Self {
             hooks,
+            tricks,
             host,
             trace,
             veto,
@@ -223,6 +231,73 @@ pub async fn run_returned_host_values(engine: impl Engine + 'static) -> Result<(
         "values are `wasm_junction_conformance::hooks::PausedCall`",
     )?;
     hook.expect_events(&["dropped write-file"])
+}
+
+/// Lends the hook a paused call to review, and checks that the guest reads the host's own value
+/// and can neither take nor keep it, and that the host's value is intact and never dropped, even
+/// when the review is dropped while the guest reads it.
+///
+/// `enforces_borrow_scope` says whether the engine enforces the component model's borrow rules
+/// itself. Wasmtime does, and traps a guest that passes a borrow on as owned, or that returns
+/// still holding one. jco does not: the framework then refuses the borrow passed on as owned,
+/// since the call only lent it, and a borrow the guest keeps ends with its instance and the call.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the guest reads a copy, takes or keeps the loan, the engine
+/// enforces borrows otherwise than `enforces_borrow_scope` says, or the loan outlives a call.
+pub async fn run_lent_host_values(
+    engine: impl Engine + 'static,
+    enforces_borrow_scope: bool,
+) -> Result<(), FixtureError> {
+    let hook = Hook::load(engine).await?;
+    let call = Arc::new(PausedCall::new("read-file"));
+    let verdict = hook.hooks.review(&call).await;
+    expect_eq(
+        "verdict",
+        &verdict.map_err(FixtureError::source)?,
+        "allow read-file",
+    )?;
+    expect_eq(
+        "reviewed calls",
+        &hook.host.reviewed(),
+        &[Arc::as_ptr(&call).addr()],
+    )?;
+    expect_eq(
+        "review trace",
+        &hook.trace.entries(),
+        &[
+            "invocation start hook",
+            "call host → hook example:hooks/hooks@0.1.0.review(call=borrow(example:hooks/tools@0.1.0/paused-call#0))",
+            "call hook → host example:hooks/tools@0.1.0.[method]paused-call.tool(self=borrow(example:hooks/tools@0.1.0/paused-call#0))",
+            "return hook → host example:hooks/tools@0.1.0.[method]paused-call.tool(\"read-file\")",
+            "return host → hook example:hooks/hooks@0.1.0.review(\"allow read-file\")",
+            "invocation end hook",
+        ],
+    )?;
+
+    let stolen = hook.tricks.steal(&call).await;
+    let kept = hook.tricks.keep(&call).await;
+    if enforces_borrow_scope {
+        expect_failure(
+            stolen,
+            CallErrorKind::Trap,
+            "cannot lift own resource from a borrow",
+        )?;
+        expect_failure(kept, CallErrorKind::Trap, "borrow handles still remain")?;
+    } else {
+        expect_failure(stolen, CallErrorKind::Refused, "is no longer owned")?;
+        expect_eq("kept borrow", &kept.map_err(FixtureError::source)?, &())?;
+    }
+    expect_eq("loans after the tricks", &Arc::strong_count(&call), &1)?;
+    drop_parked(&hook.review_gate, hook.hooks.review(&call)).await?;
+    expect_eq(
+        "loans after a dropped review",
+        &Arc::strong_count(&call),
+        &1,
+    )?;
+    hook.expect_events(&[])?;
+    expect_eq("resource drops", &hook.drops_within_invocations()?, &0)
 }
 
 /// Replaces the paused call that the hook named `hook` returns with another, once given one.

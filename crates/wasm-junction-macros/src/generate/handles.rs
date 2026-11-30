@@ -64,10 +64,8 @@ impl Generator<'_> {
         let mut arguments = Vec::new();
         for (param, name) in function.params.iter().zip(&names) {
             arguments.push(match self.host_resource(param.ty, &function.name)? {
-                Some(resource) if !resource.borrowed => {
-                    host_values.give(&resource, name, &function.name)?
-                }
-                _ => self.handle_argument(param.ty, &function.name, name)?,
+                Some(resource) => host_values.pass(&resource, name, &function.name)?,
+                None => self.handle_argument(param.ty, &function.name, name)?,
             });
         }
         let (types, values): (Vec<_>, Vec<_>) = arguments.into_iter().unzip();
@@ -105,7 +103,9 @@ impl Generator<'_> {
                     ///
                     /// A resource is passed, or returned, as the host value its provider keeps
                     /// for it: the type that provider's `Host` names after the resource. Another
-                    /// type fails the call with [`::wasm_junction::CallErrorKind::Refused`].
+                    /// type fails the call with [`::wasm_junction::CallErrorKind::Refused`]. A
+                    /// borrowed resource is lent as an `Arc` for the call; the guest can't keep
+                    /// it.
                 },
                 quote! {
                     let mut __wasm_junction_values = self.handle.host_values()?;
@@ -381,19 +381,24 @@ impl HostValueUses {
         self.generics.is_empty()
     }
 
-    /// Gives the host value in argument `name` to the guest.
-    fn give(
+    /// Gives the host value in argument `name` to the guest, or lends it when it is borrowed.
+    fn pass(
         &mut self,
         resource: &HostResource,
         name: &Ident,
         item: &str,
     ) -> syn::Result<(TokenStream, TokenStream)> {
         let generic = self.generic(resource, item)?;
+        let (ty, file) = if resource.borrowed {
+            (quote!(&::std::sync::Arc<#generic>), quote!(lend))
+        } else {
+            (quote!(#generic), quote!(give))
+        };
         let (interface, resource) = (&resource.interface, &resource.name);
         self.preparations.push(quote! {
-            let #name = __wasm_junction_values.give::<#generic>(#interface, #resource, #name)?;
+            let #name = __wasm_junction_values.#file::<#generic>(#interface, #resource, #name)?;
         });
-        Ok((quote!(#generic), quote!(#name)))
+        Ok((ty, quote!(#name)))
     }
 
     /// Takes the host value the guest returned out of its provider's table.

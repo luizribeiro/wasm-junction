@@ -8,12 +8,13 @@ use crate::__engine::InvocationContext;
 use crate::provider::{HostProvider, Provider};
 use crate::{CallContext, CallError, Caller, HostBound, Resource, Val, Vals};
 
-/// The host values one typed call gives to a component, filed in the tables of the providers
-/// linked to that component.
+/// The host values one typed call gives or lends to a component, filed in the tables of the
+/// providers linked to that component.
 ///
 /// The call owns the values it gives, and settles them as it settles any handle a host passes,
 /// as [`Middleware`](crate::Middleware) describes. A value given to a call that never starts,
-/// because a later argument was refused, is dropped at its provider when this is dropped.
+/// because a later argument was refused, is dropped at its provider when this is dropped. A lent
+/// value leaves its table when the call settles or is dropped, and is never dropped there.
 ///
 /// This runtime-internal type is not part of the public API and may change in any release.
 #[doc(hidden)]
@@ -22,6 +23,7 @@ pub struct HostValues<'a> {
     handle: &'a Handle,
     context: InvocationContext,
     given: Vec<Resource>,
+    lent: Vec<Resource>,
 }
 
 impl Handle {
@@ -36,6 +38,7 @@ impl Handle {
             handle: self,
             context: self.new_invocation()?,
             given: Vec::new(),
+            lent: Vec::new(),
         })
     }
 }
@@ -54,15 +57,45 @@ impl HostValues<'_> {
         resource: &str,
         value: T,
     ) -> Result<Resource, CallError> {
-        let provider = self.linked_provider(interface)?;
-        let given = checked_table::<T>(&**provider.get(), interface, resource)?
-            .insert_value(Box::new(value))?
-            .__with_issuer(provider.issuer().clone());
+        let given = self.file::<T>(interface, resource, |table| {
+            table.insert_value(Box::new(value))
+        })?;
         self.given.push(given.clone());
         Ok(given)
     }
 
-    /// Calls the export with `args`, which hands the given values over to the call.
+    /// Lends `value` to the guest for the call, through the table of the provider linked for
+    /// `interface`, and returns the handle that borrows it.
+    ///
+    /// # Errors
+    ///
+    /// Fails as [`Self::give`] does.
+    pub fn lend<T: Any + HostBound>(
+        &mut self,
+        interface: &str,
+        resource: &str,
+        value: &Arc<T>,
+    ) -> Result<Resource, CallError> {
+        let lent = self.file::<T>(interface, resource, |table| {
+            table.lend_value(Box::new(Arc::clone(value)))
+        })?;
+        self.lent.push(lent.clone());
+        Ok(lent)
+    }
+
+    fn file<T: Any>(
+        &self,
+        interface: &str,
+        resource: &str,
+        store: impl FnOnce(&dyn HostValueTable) -> Result<Resource, CallError>,
+    ) -> Result<Resource, CallError> {
+        let provider = self.linked_provider(interface)?;
+        let filed = store(checked_table::<T>(&**provider.get(), interface, resource)?)?;
+        Ok(filed.__with_issuer(provider.issuer().clone()))
+    }
+
+    /// Calls the export with `args`, which hands the given values over to the call, and ends
+    /// the loans once the call settles.
     ///
     /// # Errors
     ///
@@ -74,9 +107,22 @@ impl HostValues<'_> {
         args: Vals,
     ) -> Result<Vals, CallError> {
         self.given.clear();
-        self.handle
+        let result = self
+            .handle
             .call_as(self.context.clone(), interface, function, args)
-            .await
+            .await;
+        self.end_loans();
+        result
+    }
+
+    fn end_loans(&mut self) {
+        for lent in self.lent.drain(..) {
+            if let Some(issuer) = HostProvider::issuer_of(&lent)
+                && let Some(table) = issuer.host_values(lent.name())
+            {
+                table.end_value_loan(&lent);
+            }
+        }
     }
 
     /// Takes the value an owned handle in the call's result refers to out of the table of the
@@ -139,6 +185,7 @@ impl HostValues<'_> {
 
 impl Drop for HostValues<'_> {
     fn drop(&mut self) {
+        self.end_loans();
         let unused = std::mem::take(&mut self.given);
         self.handle.app.drop_unreported(&self.cx(), unused);
     }
