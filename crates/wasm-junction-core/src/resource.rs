@@ -9,6 +9,7 @@ use std::cell::RefCell;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 
+use crate::interface::{InterfaceTrack, TrackVersion};
 use crate::{AnyHostValue, CallError, HostBound, InvocationId};
 
 /// The provider that issued a host resource handle, compared by identity.
@@ -53,6 +54,7 @@ impl fmt::Debug for ResourceIssuer {
 #[derive(Clone, Debug)]
 pub struct Resource {
     interface: Arc<str>,
+    track: InterfaceTrack,
     name: Arc<str>,
     id: u32,
     ownership: ResourceOwnership,
@@ -121,9 +123,17 @@ impl Resource {
         self.issuer.as_ref()
     }
 
-    fn key(&self) -> (&str, &str, u32, ResourceOwnership, Option<InvocationId>) {
+    fn key(
+        &self,
+    ) -> (
+        (&str, &TrackVersion),
+        &str,
+        u32,
+        ResourceOwnership,
+        Option<InvocationId>,
+    ) {
         (
-            &self.interface,
+            self.track.key(&self.interface),
             &self.name,
             self.id,
             self.ownership,
@@ -174,8 +184,10 @@ impl Resource {
         ownership: ResourceOwnership,
         invocation: Option<InvocationId>,
     ) -> Self {
+        let interface = interface.into();
         Self {
-            interface: interface.into(),
+            track: InterfaceTrack::of(&interface),
+            interface,
             name: name.into(),
             id,
             ownership,
@@ -194,6 +206,17 @@ impl Resource {
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Returns whether this handle is a `name` resource of `interface` or of a compatible version
+    /// of it, as [`interfaces_compatible`](crate::interfaces_compatible) decides.
+    ///
+    /// This runtime-internal method is not part of the public API and may change in any release.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn __has_type(&self, interface: &str, name: &str) -> bool {
+        *self.name == *name
+            && self.track.key(&self.interface) == InterfaceTrack::of(interface).key(interface)
     }
 
     /// Returns the provider-assigned identifier.
@@ -246,7 +269,7 @@ pub fn validate_resource_lowering(
             expected_ownership
         )));
     }
-    if resource.interface() != expected_interface || resource.name() != expected_name {
+    if !resource.__has_type(expected_interface, expected_name) {
         return Err(CallError::refused(format!(
             "resource `{}/{}` does not match the resource type `{expected_interface}/{expected_name}` declared by the call",
             resource.interface(),
@@ -579,7 +602,7 @@ impl<T: HostBound> ResourceTable<T> {
     }
 
     fn validate(&self, resource: &Resource) -> Result<(), CallError> {
-        if resource.interface == self.interface && resource.name == self.name {
+        if resource.__has_type(&self.interface, &self.name) {
             Ok(())
         } else {
             Err(CallError::trap(format!(
@@ -630,6 +653,72 @@ mod tests {
 
     fn issuer(key: &'static str) -> ResourceIssuer {
         ResourceIssuer::new(Arc::new(key))
+    }
+
+    const NOTES: &str = "example:evolve/notes@0.5.0";
+    const NEWER_NOTES: &str = "example:evolve/notes@0.5.1";
+    const INCOMPATIBLE_NOTES: &str = "example:evolve/notes@0.6.0";
+
+    #[test]
+    fn a_guest_presents_a_note_from_a_compatible_release_as_its_own() {
+        let shelf = issuer("shelf");
+        let mut held = HeldResources::default();
+        for id in [0, 1] {
+            held.retain_lowered(
+                Resource::__owned(NEWER_NOTES, "note", id).__with_issuer(shelf.clone()),
+            )
+            .unwrap();
+        }
+
+        let borrowed = held.borrow(Resource::__borrowed(NOTES, "note", 0));
+        assert_eq!(borrowed.interface(), NEWER_NOTES);
+        assert_eq!(borrowed.__issuer(), Some(&shelf));
+        let taken = held.take_owned(&Resource::__owned(NOTES, "note", 1));
+        assert_eq!(taken.unwrap().__issuer(), Some(&shelf));
+        let foreign = Resource::__owned(INCOMPATIBLE_NOTES, "note", 0);
+        assert_eq!(held.take_owned(&foreign), None);
+        assert_eq!(held.borrow(foreign.borrow()).__issuer(), None);
+    }
+
+    #[test]
+    fn equal_ids_from_providers_of_compatible_releases_collide() {
+        let mut held = HeldResources::default();
+        held.retain_lowered(Resource::__owned(NOTES, "note", 0).__with_issuer(issuer("older")))
+            .unwrap();
+
+        let error = held
+            .retain_lowered(
+                Resource::__owned(NEWER_NOTES, "note", 0).__with_issuer(issuer("newer")),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.kind(), CallErrorKind::Unavailable);
+        held.retain_lowered(
+            Resource::__owned(INCOMPATIBLE_NOTES, "note", 0).__with_issuer(issuer("next")),
+        )
+        .unwrap();
+        assert_eq!(held.drain().len(), 3);
+    }
+
+    #[test]
+    fn notes_lower_and_return_only_within_a_compatible_release() {
+        let table = ResourceTable::new(NEWER_NOTES, "note");
+        let note = table.insert("groceries").unwrap();
+        let own = ResourceOwnership::Own;
+
+        assert!(validate_resource_lowering(&note, NOTES, "note", own).is_ok());
+        assert_eq!(
+            table.take(&Resource::__owned(NOTES, "note", 0)).unwrap(),
+            "groceries"
+        );
+        let error = validate_resource_lowering(&note, INCOMPATIBLE_NOTES, "note", own).unwrap_err();
+        assert_eq!(error.kind(), CallErrorKind::Refused);
+        assert!(validate_resource_lowering(&note, NOTES, "draft", own).is_err());
+        let foreign = table.insert("chores").unwrap();
+        let error = table
+            .take(&Resource::__owned(INCOMPATIBLE_NOTES, "note", foreign.id()))
+            .unwrap_err();
+        assert_eq!(error.kind(), CallErrorKind::Trap);
     }
 
     #[test]

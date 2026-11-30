@@ -82,7 +82,10 @@ pub trait Provider: HostBound {
 ///   within their issuer. When a guest invocation would hold two handles of the same resource
 ///   type and id from different providers, the call that brings in the second one fails with
 ///   [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable), and that handle is dropped
-///   at its issuer.
+///   at its issuer. Resources of compatible releases of an interface, as
+///   [`interfaces_compatible`](crate::interfaces_compatible) decides, count as the same type: a
+///   `note` from a provider of `notes@0.5.1` and one from a provider of `notes@0.5.0` collide on
+///   equal ids.
 #[derive(Clone)]
 pub struct Provided {
     kind: ProvidedKind,

@@ -278,7 +278,7 @@ fn check_resource(
     name: &str,
     ownership: crate::ResourceOwnership,
 ) -> Result<(), ValueMismatch> {
-    if resource.interface() != interface || resource.name() != name {
+    if !resource.__has_type(interface, name) {
         return Err(ValueMismatch::new(format!(
             "resource `{}/{}` does not match `{interface}/{name}`",
             resource.interface(),
@@ -594,6 +594,24 @@ mod tests {
             Val::Bytes(vec![1]).check_type(&ValType::List(Box::new(ValType::String))),
             Err(TypeError::new(
                 "value: expected list<string>, found list<u8> bytes"
+            ))
+        );
+    }
+
+    #[test]
+    fn resources_match_types_of_a_compatible_release() {
+        let note = |interface: &str| ValType::Resource {
+            interface: Arc::from(interface),
+            name: Arc::from("note"),
+            ownership: ResourceOwnership::Own,
+        };
+        let newer = Val::Resource(Resource::__owned("example:notes/notes@1.2.0", "note", 7));
+
+        assert_eq!(newer.check_type(&note("example:notes/notes@1.0.0")), Ok(()));
+        assert_eq!(
+            newer.check_type(&note("example:notes/notes@2.0.0")),
+            Err(TypeError::new(
+                "value: resource `example:notes/notes@1.2.0/note` does not match `example:notes/notes@2.0.0/note`"
             ))
         );
     }
