@@ -98,7 +98,7 @@ impl RoutedHost {
     }
 }
 
-fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(value) => value,
         Err(poisoned) => poisoned.into_inner(),

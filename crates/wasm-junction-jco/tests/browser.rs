@@ -28,7 +28,8 @@ use wasm_junction_conformance::{
     ReloadHost, ResourceHost, RoutedFixture, RoutedHost, SUMMARIZER, TRANSLATOR, TRAP_PROBE,
     WRITER, component, cycle_a_component, cycle_b_component, dispatch_component,
     reload_v1_component, reload_v2_component, resource_component, run_default,
-    run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer, run_rerouted_result_type,
+    run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
+    run_middleware_calling_the_app_while_a_call_waits, run_rerouted_result_type,
     run_resource_refusal, run_resources, run_rewritten_result, run_routed,
     run_session_refusals_drop_at_issuer, run_session_refused_after_opening, run_session_signing,
     sample_note, sample_summary, translator_component, trap_component, writer_component,
@@ -907,6 +908,13 @@ async fn middleware_can_await_a_timer_during_a_plain_import() {
         .unwrap();
     assert_eq!(values, [sample_note()]);
     assert!(waited.get());
+}
+
+#[wasm_bindgen_test]
+async fn middleware_can_call_the_app_while_a_call_waits_in_it() {
+    run_middleware_calling_the_app_while_a_call_waits(JcoEngine::new())
+        .await
+        .unwrap();
 }
 
 struct DelayedDecoration;

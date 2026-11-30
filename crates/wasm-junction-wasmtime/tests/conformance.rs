@@ -42,7 +42,8 @@ use wasm_junction_conformance::{
     run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
     run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
     run_many_parked_async_calls, run_many_parked_async_calls_then_unload,
-    run_many_parked_sync_calls, run_many_parked_sync_calls_then_unload, run_name_reuse_during_call,
+    run_many_parked_sync_calls, run_many_parked_sync_calls_then_unload,
+    run_middleware_calling_the_app_while_a_call_waits, run_name_reuse_during_call,
     run_parked_hop_keeps_its_link_across_a_relink, run_parked_hop_to_unloaded_component,
     run_parked_host_call_to_unloaded_component, run_pinned_caller_imports,
     run_pinned_import_signature, run_relink, run_relink_refusal, run_relink_signature_validation,
@@ -185,6 +186,14 @@ fn many_parked_sync_calls_drop_while_others_complete() {
 #[test]
 fn many_parked_async_calls_drop_while_others_complete() {
     block_on(run_many_parked_async_calls(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn middleware_can_call_the_app_while_a_call_waits_in_it() {
+    block_on(run_middleware_calling_the_app_while_a_call_waits(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]

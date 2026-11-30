@@ -10,6 +10,8 @@ use wasm_junction::{
 };
 
 use crate::cancel::drive_until;
+use crate::host::lock_or_recover;
+use crate::runner::expect_values;
 use crate::{
     DECORATION, FixtureError, RoutedHost, TRANSLATOR, WRITER, translator_component,
     writer_component,
@@ -24,6 +26,14 @@ struct HeldState {
     released: bool,
     wakers: Vec<Waker>,
     journal: Vec<String>,
+}
+
+fn is_held_decoration(call: &Call) -> bool {
+    call.interface() == DECORATION
+        && call
+            .args()
+            .get("text")
+            .is_ok_and(|text| text == &Val::from(HELD))
 }
 
 /// Parks every call it holds until released, as a review queue would, and journals held calls
@@ -60,13 +70,7 @@ impl HeldCalls {
 
     /// Holds every decoration of [`HELD`] text.
     pub(crate) fn decorations() -> Self {
-        Self::new("decoration", |call| {
-            call.interface() == DECORATION
-                && call
-                    .args()
-                    .get("text")
-                    .is_ok_and(|text| text == &Val::from(HELD))
-        })
+        Self::new("decoration", is_held_decoration)
     }
 
     fn lock(&self) -> MutexGuard<'_, HeldState> {
@@ -325,4 +329,61 @@ pub async fn run_many_parked_async_calls(
     engine: impl Engine + 'static,
 ) -> Result<(), FixtureError> {
     run_many_parked_calls(engine, "translate-async").await
+}
+
+/// Before a held decoration goes ahead, has the translator translate the consent prompt shown for
+/// it, as a prompt in the reader's language would.
+#[derive(Clone, Default)]
+struct TranslatedPrompt {
+    translator: Arc<Mutex<Option<Loaded>>>,
+    prompts: Arc<Mutex<Vec<Vals>>>,
+}
+
+impl Middleware for TranslatedPrompt {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        if is_held_decoration(&call) {
+            let translator = lock_or_recover(&self.translator)
+                .clone()
+                .ok_or_else(|| CallError::unavailable("no translator for the consent prompt"))?;
+            let prompt = translator
+                .call(TRANSLATOR, "translate", vec![Val::from("allow this?")])
+                .await?;
+            lock_or_recover(&self.prompts).push(prompt);
+        }
+        next.run(call).await
+    }
+}
+
+/// Has middleware call the app while a writer's decoration waits in it, translating the consent
+/// prompt through the translator whose own call is the one waiting.
+///
+/// The prompt's call must not deadlock on the waiting one, and the waiting call must then finish.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, either call fails, or a translation differs.
+pub async fn run_middleware_calling_the_app_while_a_call_waits(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let prompt = TranslatedPrompt::default();
+    let host = RoutedHost::default();
+    let builder = App::builder()
+        .__custom_engine(engine)
+        .middleware(prompt.clone());
+    let (_app, writer, translator) = routed_app(builder, &host).await?;
+    *lock_or_recover(&prompt.translator) = Some(translator);
+    let written = writer.call(WRITER, "write", vec![Val::from(HELD)]).await;
+    // The middleware's handle keeps the app alive, and the app keeps the middleware.
+    *lock_or_recover(&prompt.translator) = None;
+
+    expect_values(written, &format!("host: {HELD} #1"))?;
+    let prompts = lock_or_recover(&prompt.prompts).clone();
+    if prompts == [vec![Val::from("host: allow this? #1")]] && host.callers().len() == 2 {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "prompts {prompts:?} and {} decorations",
+            host.callers().len()
+        )))
+    }
 }
