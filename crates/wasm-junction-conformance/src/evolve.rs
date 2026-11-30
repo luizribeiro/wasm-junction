@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use wasm_junction::__engine::Engine;
 use wasm_junction::{App, CallContext, CallError, Component, LifecycleError, Loaded, Provided};
 
-use crate::{FixtureError, evolve_counter_component, evolve_summariser_component};
+use crate::{
+    FixtureError, evolve_counter_component, evolve_reader_component, evolve_summariser_component,
+};
 
 mod older {
     wasm_junction::bindgen!({ path: "evolve-wit" });
@@ -23,6 +25,10 @@ struct ShelvedNote {
 }
 
 impl NoteShelf {
+    fn older(self) -> Provided {
+        older::notes::provider(self)
+    }
+
     fn newer(self) -> Provided {
         newer::notes::provider(self)
     }
@@ -52,6 +58,22 @@ impl NoteShelf {
     fn title(&self, note: &ShelvedNote) -> String {
         self.record(format!("title {}", note.name));
         note.name.to_uppercase()
+    }
+}
+
+impl older::notes::Host for NoteShelf {
+    type Note = ShelvedNote;
+
+    fn open(&self, _cx: &CallContext, name: String) -> Result<ShelvedNote, CallError> {
+        Ok(NoteShelf::open(self, name))
+    }
+
+    fn read(&self, _cx: &CallContext, name: String) -> Result<String, CallError> {
+        Ok(NoteShelf::read(self, &name))
+    }
+
+    fn note_title(&self, _cx: &CallContext, note: &ShelvedNote) -> Result<String, CallError> {
+        Ok(self.title(note))
     }
 }
 
@@ -160,4 +182,40 @@ pub async fn run_older_guest_on_newer_provider(
         "summary of eggs, milk (1 of 3)",
     )?;
     expect_calls(&shelf, &["read groceries", "read groceries", "count"])
+}
+
+/// Loads guests that call a function and a resource method added in `example:evolve/notes@0.5.1`
+/// against a provider of `@0.5.0`.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a load succeeds, or fails without naming what the provider lacks.
+pub async fn run_newer_guest_on_older_provider(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let app = app(engine)?;
+    for (component, missing) in [
+        (evolve_counter_component(), "count"),
+        (evolve_reader_component(), "[method]note.body"),
+    ] {
+        let error = load(&app, "summariser", component, NoteShelf::default().older())
+            .await?
+            .err();
+        if !matches!(
+            &error,
+            Some(LifecycleError::SignatureMismatch { interface, function, .. })
+                if interface == newer::notes::INTERFACE && function == missing
+        ) {
+            return Err(FixtureError::new(format!(
+                "load without `{missing}` returned {error:?}"
+            )));
+        }
+        let message = error.map(|error| error.to_string()).unwrap_or_default();
+        if !message.contains(missing) {
+            return Err(FixtureError::new(format!(
+                "refusal does not name `{missing}`: {message}"
+            )));
+        }
+    }
+    Ok(())
 }
