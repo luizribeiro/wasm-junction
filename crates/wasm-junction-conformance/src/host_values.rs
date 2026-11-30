@@ -391,13 +391,18 @@ pub async fn run_host_value_results_by_issuer(
     )
 }
 
-/// Gives paused calls to calls that fail before the guest holds them, one to a hook that traps
-/// while it starts and one whose arguments don't fit the export, and checks that the tools host
-/// drops each once.
+/// Gives paused calls to calls that fail before the guest holds them, to a hook that traps while
+/// it starts and with arguments that don't fit the export, and checks that the tools host drops
+/// each given call once and never a lent one.
+///
+/// A stray argument after a paused call fails once the engine has lowered the paused call: on
+/// Wasmtime, which lowers every argument before it checks their count, when calling the hook,
+/// and on jco, which lowers them before it instantiates, when calling the unstartable hook.
 ///
 /// # Errors
 ///
-/// Returns [`FixtureError`] if either call succeeds, or a paused call leaks.
+/// Returns [`FixtureError`] if a call succeeds or its cleanup fails, a given paused call leaks or
+/// is dropped twice, or a lent one is dropped or kept.
 pub async fn run_host_values_of_failed_calls(
     engine: impl Engine + 'static,
 ) -> Result<(), FixtureError> {
@@ -413,29 +418,68 @@ pub async fn run_host_values_of_failed_calls(
         unstartable_hook_component(),
         tools.clone(),
     )
-    .await?
-    .get::<hooks::Hooks>()
-    .map_err(FixtureError::source)?;
-    let trapped = unstartable.abandon(PausedCall::new("write-file")).await;
-    expect_failure(trapped, CallErrorKind::Trap, "")?;
+    .await?;
+    let hooks = unstartable
+        .get::<hooks::Hooks>()
+        .map_err(FixtureError::source)?;
+    expect_clean_failure(hooks.abandon(PausedCall::new("write-file")).await)?;
+    let lent = Arc::new(PausedCall::new("list-files"));
+    expect_clean_failure(hooks.review(&lent).await)?;
+    expect_eq("lent call references", &Arc::strong_count(&lent), &1)?;
     expect_eq("tool events", &host.events(), &["dropped write-file"])?;
 
     let hook = load(&app, "hook", hook_component(), tools).await?;
-    let paused = hook
-        .call(hooks::INTERFACE, "pause", vec![Val::from("read-file")])
-        .await
-        .map_err(FixtureError::source)?;
-    let misfit = [vec![Val::from("stray")], paused].concat();
-    if let Ok(values) = hook.call(hooks::INTERFACE, "abandon", misfit).await {
-        return Err(FixtureError::new(format!(
-            "a call with a stray argument returned {values:?}"
-        )));
-    }
+    let stray = || Val::from("stray");
+    let read = pause(&hook, "read-file").await?;
+    expect_clean_failure(
+        hook.call(hooks::INTERFACE, "abandon", vec![stray(), read])
+            .await,
+    )?;
+    let delete = pause(&hook, "delete-file").await?;
+    expect_clean_failure(
+        hook.call(hooks::INTERFACE, "abandon", vec![delete, stray()])
+            .await,
+    )?;
+    let rename = pause(&hook, "rename-file").await?;
+    let both = vec![rename, stray()];
+    expect_clean_failure(
+        unstartable
+            .call(hooks::INTERFACE, "abandon-both", both)
+            .await,
+    )?;
     expect_eq(
         "tool events",
         &host.events(),
-        &["dropped write-file", "dropped read-file"],
+        &[
+            "dropped write-file",
+            "dropped read-file",
+            "dropped delete-file",
+            "dropped rename-file",
+        ],
     )
+}
+
+/// Has `hook` pause a call to `tool`, and returns the paused call.
+async fn pause(hook: &Loaded, tool: &str) -> Result<Val, FixtureError> {
+    let paused = hook
+        .call(hooks::INTERFACE, "pause", vec![Val::from(tool)])
+        .await
+        .map_err(FixtureError::source)?;
+    paused
+        .into_iter()
+        .next()
+        .ok_or_else(|| FixtureError::new("the hook paused no call"))
+}
+
+/// Checks that a call failed, and that its cleanup dropped nothing its provider refused, such as a
+/// lent value or one already dropped.
+fn expect_clean_failure<T: Debug>(result: Result<T, CallError>) -> Result<(), FixtureError> {
+    match result {
+        Err(error) if error.cleanup_error().is_none() => Ok(()),
+        other => Err(FixtureError::new(format!(
+            "expected a failure with a clean cleanup, got {other:?}"
+        ))),
+    }
 }
 
 /// Drops `call` once `gate` parks it.
