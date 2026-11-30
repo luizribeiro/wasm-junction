@@ -246,3 +246,43 @@ pub async fn run_newer_guest_on_older_provider(
     }
     Ok(())
 }
+
+/// Hands notes from a provider of `example:evolve/notes@0.5.1` to a guest built against `@0.5.0`,
+/// which reads one through a method and drops it, then gives another back to the provider.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a call fails, or a note does not reach the provider exactly once.
+pub async fn run_older_guest_with_newer_resources(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let app = app(engine)?;
+    let shelf = NoteShelf::default();
+    let summariser = load(
+        &app,
+        "summariser",
+        evolve_summariser_component(),
+        shelf.clone().newer(),
+    )
+    .await?
+    .map_err(FixtureError::source)?;
+    let plugin = summariser
+        .get::<older::plugin::Plugin>()
+        .map_err(FixtureError::source)?;
+    expect_output(plugin.headline("groceries").await, "GROCERIES")?;
+    expect_calls(
+        &shelf,
+        &["open groceries", "title groceries", "drop groceries"],
+    )?;
+    expect_output(plugin.archive("chores").await, "archived chores")?;
+    expect_calls(
+        &shelf,
+        &[
+            "open groceries",
+            "title groceries",
+            "drop groceries",
+            "open chores",
+            "archive chores",
+        ],
+    )
+}

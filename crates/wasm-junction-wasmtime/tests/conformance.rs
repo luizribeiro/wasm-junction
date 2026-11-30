@@ -46,9 +46,9 @@ use wasm_junction_conformance::{
     run_many_parked_sync_calls, run_many_parked_sync_calls_then_unload,
     run_middleware_calling_the_app_while_a_call_waits, run_name_reuse_during_call,
     run_newer_guest_on_older_provider, run_older_guest_on_newer_provider,
-    run_parked_hop_keeps_its_link_across_a_relink, run_parked_hop_to_unloaded_component,
-    run_parked_host_call_to_unloaded_component, run_pinned_caller_imports,
-    run_pinned_import_signature, run_provider_continuing_its_invocation,
+    run_older_guest_with_newer_resources, run_parked_hop_keeps_its_link_across_a_relink,
+    run_parked_hop_to_unloaded_component, run_parked_host_call_to_unloaded_component,
+    run_pinned_caller_imports, run_pinned_import_signature, run_provider_continuing_its_invocation,
     run_provider_starting_a_fresh_invocation, run_relink, run_relink_refusal,
     run_relink_signature_validation, run_reload, run_reload_all_atomicity,
     run_reload_between_imports, run_reload_function_shape_change,
@@ -340,6 +340,14 @@ fn older_guest_links_to_a_newer_compatible_provider() {
 #[test]
 fn newer_guest_is_refused_by_an_older_provider() {
     block_on(run_newer_guest_on_older_provider(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn older_guest_uses_resources_of_a_newer_compatible_provider() {
+    block_on(run_older_guest_with_newer_resources(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

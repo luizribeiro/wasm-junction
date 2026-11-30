@@ -735,25 +735,22 @@ pub(crate) fn lower_resource(
     })?;
     let (runtime_type, expected_interface, expected_name) = {
         let resources = &store.as_context().data().resources;
-        let definition = resources
+        if !resources
             .iter()
-            .find(|definition| {
-                definition.interface.as_ref() == resource.interface()
-                    && definition.name.as_ref() == resource.name()
-            })
-            .ok_or_else(|| {
-                wasmtime::Error::new(CallError::refused(format!(
-                    "component does not import resource `{}/{}`",
-                    resource.interface(),
-                    resource.name()
-                )))
-            })?;
+            .any(|definition| resource.__has_type(&definition.interface, &definition.name))
+        {
+            return Err(wasmtime::Error::new(CallError::refused(format!(
+                "component does not import resource `{}/{}`",
+                resource.interface(),
+                resource.name()
+            ))));
+        }
         let expected_definition = resources
             .iter()
             .find(|definition| expected.ty == ResourceType::host_dynamic(definition.runtime_type))
             .ok_or_else(|| wasmtime::Error::msg("unknown expected host resource type"))?;
         (
-            definition.runtime_type,
+            expected_definition.runtime_type,
             expected_definition.interface.clone(),
             expected_definition.name.clone(),
         )
