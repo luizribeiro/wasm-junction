@@ -15,6 +15,7 @@ interface hooks {
     use tools.{paused-call};
 
     review: func(call: borrow<paused-call>) -> string;
+    review-owned: func(call: paused-call) -> string;
     pass-through: func(call: paused-call) -> paused-call;
     resume-now: func(call: paused-call) -> string;
     discard: func(call: paused-call);

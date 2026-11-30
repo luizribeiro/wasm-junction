@@ -10,6 +10,7 @@ use wasm_junction_guest_build::build;
 fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=guest");
     println!("cargo::rerun-if-changed=dispatch-wit");
+    println!("cargo::rerun-if-changed=hooks-wit");
     println!("cargo::rerun-if-changed=resource-wit");
     println!("cargo::rerun-if-changed=resource-stream-wit");
     println!("cargo::rerun-if-changed=reload-wit");
@@ -87,6 +88,7 @@ fn main() -> io::Result<()> {
         ("reload_writer_guest.wasm", "reload-writer.wasm"),
         ("session_signer_guest.wasm", "session-signer.wasm"),
         ("abandoner_guest.wasm", "abandoner.wasm"),
+        ("hook_guest.wasm", "hook.wasm"),
     ] {
         build("guest/Cargo.toml", binary, output)?;
     }

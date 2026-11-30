@@ -243,6 +243,12 @@ pub fn owned_resource_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/owned-resource.wasm"))
 }
 
+/// Returns the hook that rules on paused tool calls its host lends or gives it.
+#[must_use]
+pub fn hook_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/hook.wasm"))
+}
+
 /// Returns the component that exchanges resource streams with its host.
 #[must_use]
 pub fn resource_stream_component() -> &'static [u8] {
@@ -428,6 +434,13 @@ mod tests {
         let component = Component::from_bytes(resource_stream_component()).unwrap();
         assert_eq!(component.imports(), [RESOURCE_HOST]);
         assert_eq!(component.exports(), [RESOURCE_CLIENT]);
+    }
+
+    #[test]
+    fn hook_component_imports_the_tools_it_rules_on() {
+        let component = Component::from_bytes(hook_component()).unwrap();
+        assert_eq!(component.imports(), [hooks::tools::INTERFACE]);
+        assert_eq!(component.exports(), [hooks::hooks::INTERFACE]);
     }
 
     #[test]
