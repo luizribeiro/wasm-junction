@@ -164,8 +164,11 @@ fn subfolder_handle_paths_reach_secret_and_label_rules() {
         Ok(Verdict::Allow(_))
     ));
     assert!(matches!(
-        private_policy.decide(&open_at_in("/notes/private", "diary.md", &[], &["read"],)),
-        Ok(Verdict::Allow(_))
+        run(
+            &private_policy,
+            &open_at_in("/notes/private", "diary.md", &[], &["read"])
+        ),
+        Verdict::Allow(_)
     ));
     assert_eq!(
         private_policy
@@ -250,9 +253,7 @@ fn a_read_write_open_is_also_a_read() {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
     assert_eq!(
-        policy
-            .decide(&open_at("drafts/plan.md", &["read", "write"]))
-            .unwrap(),
+        run(&policy, &open_at("drafts/plan.md", &["read", "write"])),
         Verdict::Allow("read and write drafts/plan.md".into())
     );
     assert_eq!(
@@ -742,7 +743,7 @@ fn private_data_hosts_cover_any_allowed_request() {
     let reason = "conversation includes private/diary.md";
 
     let policy = load_policy(&[]);
-    assert!(matches!(policy.decide(&private), Ok(Verdict::Allow(_))));
+    assert!(matches!(run(&policy, &private), Verdict::Allow(_)));
     let verdict = policy.decide(&model).unwrap();
     assert_eq!(
         verdict,
@@ -765,7 +766,7 @@ fn private_data_hosts_cover_any_allowed_request() {
     ));
 
     let cleared = load_policy(&["model.example"]);
-    assert!(matches!(cleared.decide(&private), Ok(Verdict::Allow(_))));
+    assert!(matches!(run(&cleared, &private), Verdict::Allow(_)));
     assert_eq!(
         cleared
             .decide(&http_send("agent", "model.example"))
@@ -789,8 +790,8 @@ fn write_approvals_are_not_remembered() {
     let fetched = load_policy(&[]);
     fetched.begin_turn().unwrap();
     assert!(matches!(
-        fetched.decide(&http_send("web-tools", "news.example")),
-        Ok(Verdict::Allow(_))
+        run(&fetched, &http_send("web-tools", "news.example")),
+        Verdict::Allow(_)
     ));
     fetched.end_turn(true).unwrap();
     fetched.begin_turn().unwrap();
@@ -836,8 +837,8 @@ fn dropped_turn_drops_its_private_label() {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
     assert!(matches!(
-        policy.decide(&open_at("private/diary.md", &["read"])),
-        Ok(Verdict::Allow(_))
+        run(&policy, &open_at("private/diary.md", &["read"])),
+        Verdict::Allow(_)
     ));
     assert!(matches!(
         policy.decide(&http_send("agent", "model.example")),
@@ -859,24 +860,20 @@ fn listing_notes_does_not_label_the_conversation() {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
     assert!(matches!(
-        policy.decide(&tool_call("agent", "notes-tools", "list-notes")),
-        Ok(Verdict::Allow(_))
+        run(&policy, &tool_call("agent", "notes-tools", "list-notes")),
+        Verdict::Allow(_)
     ));
     assert!(matches!(
-        policy.decide(&read_directory_at("notes-tools", "/notes")),
-        Ok(Verdict::Allow(_))
+        run(&policy, &read_directory_at("notes-tools", "/notes")),
+        Verdict::Allow(_)
     ));
     for directory in ["private", "drafts"] {
         assert_eq!(
-            policy
-                .decide(&open_at_with(directory, &["directory"], &["read"]))
-                .unwrap(),
+            run(&policy, &open_at_with(directory, &["directory"], &["read"])),
             Verdict::Allow(format!("list {directory}"))
         );
         assert_eq!(
-            policy
-                .decide(&read_directory_at("notes-tools", directory))
-                .unwrap(),
+            run(&policy, &read_directory_at("notes-tools", directory)),
             Verdict::Allow(format!("list {directory}"))
         );
     }
@@ -910,9 +907,7 @@ fn kept_turn_carries_its_private_label() {
 fn weather_output_makes_a_later_write_ask() {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
-    policy
-        .decide(&http_send("weather-tools", "api.open-meteo.com"))
-        .unwrap();
+    run(&policy, &http_send("weather-tools", "api.open-meteo.com"));
     policy.end_turn(true).unwrap();
 
     policy.begin_turn().unwrap();
@@ -932,9 +927,7 @@ fn weather_output_makes_a_later_write_ask() {
 fn reading_a_draft_marks_both_kinds_of_sensitive_content() {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
-    policy
-        .decide(&open_at("drafts/timing.md", &["read"]))
-        .unwrap();
+    run(&policy, &open_at("drafts/timing.md", &["read"]));
     policy.end_turn(true).unwrap();
 
     policy.begin_turn().unwrap();
@@ -952,9 +945,7 @@ fn reading_a_draft_marks_both_kinds_of_sensitive_content() {
 fn writing_a_draft_adds_nothing_to_the_conversation() {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
-    policy
-        .decide(&open_at("drafts/timing.md", &["write"]))
-        .unwrap();
+    run(&policy, &open_at("drafts/timing.md", &["write"]));
     policy.end_turn(true).unwrap();
 
     policy.begin_turn().unwrap();
@@ -977,12 +968,14 @@ fn load_policy(private_data_hosts: &[&str]) -> Policy {
     .unwrap()
 }
 
+fn run(policy: &Policy, event: &Event) -> Verdict {
+    policy.decide(event).unwrap()
+}
+
 fn private_conversation() -> Policy {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
-    policy
-        .decide(&open_at("private/diary.md", &["read"]))
-        .unwrap();
+    run(&policy, &open_at("private/diary.md", &["read"]));
     let model = http_send("agent", "model.example");
     let Verdict::Ask(_, consent) = policy.decide(&model).unwrap() else {
         unreachable!()
@@ -1080,9 +1073,7 @@ async fn middleware_owns_policy_and_handles_consent() {
 #[tokio::test(flavor = "current_thread")]
 async fn consent_is_rechecked_before_the_call_runs() {
     let policy = load_policy(&[]);
-    policy
-        .decide(&open_at("private/diary.md", &["read"]))
-        .unwrap();
+    run(&policy, &open_at("private/diary.md", &["read"]));
     let (sender, mut requests) = mpsc::unbounded_channel();
     let console = Console::new(Cursor::new(Vec::<u8>::new()), std::io::sink());
     let middleware = PolicyMiddleware::new(policy.clone(), console, "model.example".into(), false)
@@ -1090,9 +1081,7 @@ async fn consent_is_rechecked_before_the_call_runs() {
     let send = middleware.enforce(http_call("web-tools", "example.com"), stub_next);
     let change_policy = async {
         let request = requests.recv().await.unwrap();
-        policy
-            .decide(&open_at("private/second.md", &["read"]))
-            .unwrap();
+        run(&policy, &open_at("private/second.md", &["read"]));
         request.answer.send(true).unwrap();
     };
     let (result, ()) = tokio::join!(send, change_policy);
