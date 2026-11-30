@@ -207,9 +207,11 @@
             name = "packaging-hook";
             text = ''
               # Verification builds each crate against the others from a temporary registry at a
-              # fixed version, and Cargo never rebuilds a registry crate it has built at that
-              # version. Our own builds there are cleared so they always match what is packaged.
+              # fixed version, and Cargo never re-extracts or rebuilds a registry crate it already
+              # has at that version. Our crates' extracted sources and builds are cleared so they
+              # always match what is packaged; these crates are not on crates.io.
               export CARGO_TARGET_DIR=target/packaging
+              rm -rf "''${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/wasm-junction*
               rm -rf "$CARGO_TARGET_DIR"/debug/.fingerprint/wasm-junction-* "$CARGO_TARGET_DIR"/debug/deps/*wasm_junction*
               crates="wasm-junction-core wasm-junction-macros wasm-junction-wasmtime wasm-junction-jco wasm-junction"
               set --
