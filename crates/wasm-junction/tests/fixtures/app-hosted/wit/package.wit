@@ -6,6 +6,7 @@ interface host {
 
 interface client {
   use host.{session};
+  inspect: func(value: borrow<session>) -> string;
   round-trip: func(value: session) -> session;
 }
 

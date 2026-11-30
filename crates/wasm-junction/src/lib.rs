@@ -536,6 +536,46 @@ pub use wasm_junction_core::{
 /// [`CallErrorKind::Unavailable`], because a different provider issued it. Declare functions that
 /// take a resource in the interface that defines it, for example as methods.
 ///
+/// Typed handles pass the host's own values for resources that a host provider defines. A
+/// method whose WIT function takes a `borrow<session>` lends an `&Arc<Session>`, one that takes
+/// an `own<session>` gives a `Session`, and one that returns an `own<session>` returns a
+/// `Session`. `Session` must be the type the provider keeps for that resource, its
+/// `Host::Session`; another type fails the call with [`CallErrorKind::Refused`]. A value passed
+/// in is filed in the table of the provider linked to the component, and a returned value is
+/// taken from the table of the provider that issued it, so guests and middleware see only its
+/// [`Resource`] id. A given value the guest neither returns nor drops is dropped at its provider
+/// once, within the call; a lent value is never dropped there, and the guest can't keep it.
+/// Resources inside options, results, lists or records still cross as [`Resource`] ids.
+///
+/// ```no_run
+/// use std::sync::Arc;
+///
+/// // `host` defines `resource session`, and `client` exports
+/// // `inspect: func(value: borrow<session>) -> string` and
+/// // `round-trip: func(value: session) -> session`.
+/// wasm_junction::bindgen!({ path: "tests/fixtures/app-hosted/wit" });
+///
+/// struct Sessions;
+///
+/// impl host::Host for Sessions {
+///     type Session = String;
+/// }
+///
+/// async fn run(app: wasm_junction::App) -> Result<(), Box<dyn std::error::Error>> {
+///     let plugin = app
+///         .load("plugin", wasm_junction::Component::from_file("plugin.wasm")?)
+///         .link(host::provider(Sessions))
+///         .await?
+///         .get::<client::Client>()?;
+///     let ada = Arc::new(String::from("Ada"));
+///     let profile = plugin.inspect(&ada).await?;
+///     let grace: String = plugin.round_trip(String::from("Grace")).await?;
+///     println!("{profile}; {grace} is back");
+///     Ok(())
+/// }
+/// # fn main() {}
+/// ```
+///
 /// Generation fails when two interfaces, two types, two functions, or two cases, fields, or flags
 /// map to the same Rust identifier. The diagnostic names both conflicting WIT items rather than
 /// silently renaming either one.
