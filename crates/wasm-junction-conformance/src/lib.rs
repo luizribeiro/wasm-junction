@@ -356,6 +356,12 @@ pub fn evolve_counter_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/evolve-counter.wasm"))
 }
 
+/// Returns a summariser that calls the `body` method added in `example:evolve@0.5.1`.
+#[must_use]
+pub fn evolve_reader_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/evolve-reader.wasm"))
+}
+
 /// Returns the signer that holds a host session across a gate.
 #[must_use]
 pub fn session_signer_component() -> &'static [u8] {
@@ -421,10 +427,12 @@ mod tests {
     }
 
     #[test]
-    fn evolve_counter_imports_the_second_notes_release() {
-        let component = Component::from_bytes(evolve_counter_component()).unwrap();
-        assert_eq!(component.imports(), ["example:evolve/notes@0.5.1"]);
-        assert_eq!(component.exports(), ["example:evolve/plugin@0.5.1"]);
+    fn evolve_counter_and_reader_import_the_second_notes_release() {
+        for bytes in [evolve_counter_component(), evolve_reader_component()] {
+            let component = Component::from_bytes(bytes).unwrap();
+            assert_eq!(component.imports(), ["example:evolve/notes@0.5.1"]);
+            assert_eq!(component.exports(), ["example:evolve/plugin@0.5.1"]);
+        }
     }
 
     #[test]

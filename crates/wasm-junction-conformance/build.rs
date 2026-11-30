@@ -97,6 +97,7 @@ fn main() -> io::Result<()> {
         ("hook_guest.wasm", "hook.wasm"),
         ("evolve_summariser_guest.wasm", "evolve-summariser.wasm"),
         ("evolve_counter_guest.wasm", "evolve-counter.wasm"),
+        ("evolve_reader_guest.wasm", "evolve-reader.wasm"),
     ] {
         build("guest/Cargo.toml", binary, output)?;
     }
