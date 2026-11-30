@@ -74,27 +74,35 @@ deny contains sprintf("%s is secret", [request.path]) if {
 }
 
 # Provenance: what a call brings into the conversation once it returns, ok or error.
-# Reading a private file or a draft brings its path, and a web or weather response brings
-# its source.
+# Reading a private file or a draft brings its path, and a web response or an untrusted
+# tool's result brings its source.
+
+trusted_tools := {"notes-tools"}
 
 incoming contains private_label(request.path) if {
 	reads_file(request)
 	under(request.path, private_dir)
 }
 
-incoming contains label({request.path}, {request.path}) if {
+incoming contains label({request.path}, {sprintf("file:%s", [request.path])}) if {
 	reads_file(request)
 	under(request.path, drafts_dir)
 }
 
-incoming contains untrusted_label(request.host) if {
+incoming contains untrusted_label(sprintf("web:%s", [request.host])) if {
 	request.action == "http.request"
-	request.caller == "web-tools"
+	not model_reply
 }
 
-incoming contains untrusted_label("weather-tools") if {
-	request.action == "http.request"
-	request.caller == "weather-tools"
+incoming contains untrusted_label(sprintf("tool:%s", [request.callee])) if {
+	request.action == "tool.call"
+	request.caller == "agent"
+	not request.callee in trusted_tools
+}
+
+model_reply if {
+	request.caller == "agent"
+	request.host == model_host
 }
 
 # Confidentiality: private data may leave only for hosts allowed to receive it. A host may

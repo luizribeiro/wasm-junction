@@ -19,7 +19,7 @@ else := {"caller": event.caller, "action": "fs.link", "path": event.arguments[1]
 else := {"caller": event.caller, "action": "fs.mkdir", "path": event.arguments[1]} if create_directory_at(event)
 else := {"caller": event.caller, "action": "http.request", "method": lower(event.arguments[1]), "host": event.arguments[3], "url": sprintf("%s://%s%s", [lower(event.arguments[2]), event.arguments[3], event.arguments[4]])} if http_send(event)
 else := {"caller": event.caller, "action": "env.read"} if get_environment(event)
-else := {"caller": event.caller, "action": "tool.call", "tool": sprintf("%s.%s", [event.callee, event.function])} if startswith(event.interface, "example:assistant/")
+else := tool_call(event) if startswith(event.interface, "example:assistant/")
 else := {"caller": event.caller, "action": "plumbing"} if plumbing(event)
 else := {"caller": event.caller, "action": "other", "call": call_name(event)}
 
@@ -91,6 +91,13 @@ link_at(event) if {
 symlink_at(event) if {
 	event.interface == "wasi:filesystem/types@0.3.0"
 	event.function == "[method]descriptor.symlink-at"
+}
+
+tool_call(event) := {
+	"caller": event.caller,
+	"action": "tool.call",
+	"tool": sprintf("%s.%s", [event.callee, event.function]),
+	"callee": event.callee,
 }
 
 open_action(event) := "fs.read-write" if {

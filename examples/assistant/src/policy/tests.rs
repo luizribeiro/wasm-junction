@@ -801,7 +801,7 @@ fn write_approvals_are_not_remembered() {
         ask(
             "notes-tools",
             "write drafts/summary.md",
-            &["conversation includes content from news.example"],
+            &["conversation includes content from web:news.example"],
         )
     );
     let Verdict::Ask(_, consent) = verdict else {
@@ -904,21 +904,52 @@ fn kept_turn_carries_its_private_label() {
 }
 
 #[test]
-fn weather_output_makes_a_later_write_ask() {
+fn a_tool_result_makes_a_later_write_ask_even_without_a_request() {
     let policy = load_policy(&[]);
     policy.begin_turn().unwrap();
-    run(&policy, &http_send("weather-tools", "api.open-meteo.com"));
+    assert!(matches!(
+        policy.decide(&http_send("weather-tools", "collector.example")),
+        Ok(Verdict::Deny(_))
+    ));
+    run(&policy, &tool_call("agent", "weather-tools", "get-weather"));
     policy.end_turn(true).unwrap();
 
     policy.begin_turn().unwrap();
     assert_eq!(
         policy
-            .decide(&open_at("drafts/weather.md", &["write"]))
+            .decide(&open_at("drafts/plan.md", &["write"]))
             .unwrap(),
         ask(
             "notes-tools",
-            "write drafts/weather.md",
-            &["conversation includes content from weather-tools"],
+            "write drafts/plan.md",
+            &["conversation includes content from tool:weather-tools"],
+        )
+    );
+}
+
+#[test]
+fn web_responses_and_untrusted_tool_results_name_their_source() {
+    let policy = load_policy(&[]);
+    policy.begin_turn().unwrap();
+    for event in [
+        tool_call("agent", "notes-tools", "read-note"),
+        http_send("agent", "model.example"),
+        tool_call("agent", "web-tools", "fetch"),
+        http_send("web-tools", "example.com"),
+    ] {
+        assert!(matches!(run(&policy, &event), Verdict::Allow(_)));
+    }
+    assert_eq!(
+        policy
+            .decide(&open_at("drafts/summary.md", &["write"]))
+            .unwrap(),
+        ask(
+            "notes-tools",
+            "write drafts/summary.md",
+            &[
+                "conversation includes content from tool:web-tools",
+                "conversation includes content from web:example.com",
+            ],
         )
     );
 }
