@@ -116,6 +116,17 @@
             runtimeInputs = [ pkgs.cargo-deny ];
             text = "cargo deny check bans licenses sources";
           };
+          # New advisories appear without any change here, so this runs on every push.
+          cargo-deny-advisories =
+            cargoHook {
+              name = "cargo-deny-advisories-hook";
+              runtimeInputs = [ pkgs.cargo-deny ];
+              text = "cargo deny check advisories";
+              stages = [ "pre-push" ];
+            }
+            // {
+              always_run = true;
+            };
           cargo-nextest = cargoHook {
             name = "cargo-nextest-hook";
             runtimeInputs = [ pkgs.cargo-nextest ];
