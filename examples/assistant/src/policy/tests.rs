@@ -986,6 +986,60 @@ fn writing_a_draft_adds_nothing_to_the_conversation() {
     ));
 }
 
+#[test]
+fn a_draft_reads_back_with_the_label_it_was_written_with() {
+    let policy = load_policy(&[]);
+    let model = http_send("agent", "model.example");
+    let write = open_at_with("drafts/timing.md", &["create", "truncate"], &["write"]);
+    let read = open_at("drafts/timing.md", &["read"]);
+
+    policy.begin_turn().unwrap();
+    run(&policy, &write);
+    run(&policy, &read);
+    assert!(matches!(policy.decide(&model), Ok(Verdict::Allow(_))));
+    policy.end_turn(true).unwrap();
+
+    policy.begin_turn().unwrap();
+    run(&policy, &open_at("private/diary.md", &["read"]));
+    run(&policy, &write);
+    policy.end_turn(false).unwrap();
+
+    policy.begin_turn().unwrap();
+    assert!(matches!(policy.decide(&model), Ok(Verdict::Allow(_))));
+    run(&policy, &read);
+    assert_eq!(
+        policy.decide(&model).unwrap(),
+        ask(
+            "agent",
+            "make a request to model.example",
+            &["conversation includes private/diary.md"],
+        )
+    );
+}
+
+#[test]
+fn only_a_truncating_write_replaces_a_drafts_label() {
+    let policy = load_policy(&[]);
+    let model = http_send("agent", "model.example");
+    let replace = open_at_with("drafts/timing.md", &["create", "truncate"], &["write"]);
+    let read = open_at("drafts/timing.md", &["read"]);
+    policy.begin_turn().unwrap();
+    run(&policy, &open_at("private/diary.md", &["read"]));
+    run(&policy, &replace);
+    policy.end_turn(false).unwrap();
+
+    policy.begin_turn().unwrap();
+    run(&policy, &open_at("drafts/timing.md", &["write"]));
+    run(&policy, &read);
+    assert!(matches!(policy.decide(&model), Ok(Verdict::Ask(..))));
+    policy.end_turn(false).unwrap();
+
+    policy.begin_turn().unwrap();
+    run(&policy, &replace);
+    run(&policy, &read);
+    assert!(matches!(policy.decide(&model), Ok(Verdict::Allow(_))));
+}
+
 fn load_policy(private_data_hosts: &[&str]) -> Policy {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     Policy::load(

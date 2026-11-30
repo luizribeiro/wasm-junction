@@ -1,6 +1,6 @@
 use regorus::Value;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Decision, Event, Label, State};
 
@@ -43,18 +43,39 @@ pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, Str
     })
 }
 
-pub(super) fn incoming(state: &mut State, event: &Event) -> Result<Label, String> {
+pub(super) fn recorded(
+    state: &mut State,
+    event: &Event,
+) -> Result<(Label, BTreeMap<String, Label>), String> {
     let input = serde_json::json!({
         "event": event.json(),
         "label": state.label().json(),
+        "drafts": state
+            .drafts
+            .iter()
+            .map(|(path, label)| (path.clone(), label.json()))
+            .collect::<serde_json::Map<_, _>>(),
     });
     let recorded = evaluate_rule(state, &input, "recorded")?;
-    let incoming = recorded
-        .get("incoming")
-        .ok_or_else(|| "policy recorded nothing incoming".to_owned())?;
+    let incoming = label(
+        recorded
+            .get("incoming")
+            .ok_or_else(|| "policy recorded nothing incoming".to_owned())?,
+    )?;
+    let drafts = recorded
+        .get("drafts")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "policy recorded no drafts".to_owned())?
+        .iter()
+        .map(|(path, written)| Ok((path.clone(), label(written)?)))
+        .collect::<Result<_, String>>()?;
+    Ok((incoming, drafts))
+}
+
+fn label(value: &serde_json::Value) -> Result<Label, String> {
     Ok(Label {
-        private: strings(incoming, "private")?,
-        untrusted: strings(incoming, "untrusted")?,
+        private: strings(value, "private")?,
+        untrusted: strings(value, "untrusted")?,
     })
 }
 

@@ -43,6 +43,7 @@ pub(super) struct State {
     engine: Engine,
     conversation: Label,
     turn: Label,
+    drafts: BTreeMap<String, Label>,
     approved: BTreeSet<String>,
     refused: BTreeSet<String>,
 }
@@ -104,6 +105,7 @@ impl Policy {
                 engine,
                 conversation: Label::default(),
                 turn: Label::default(),
+                drafts: BTreeMap::new(),
                 approved: BTreeSet::new(),
                 refused: BTreeSet::new(),
             })),
@@ -154,8 +156,9 @@ impl Policy {
 
     pub(crate) fn record(&self, event: &Event) -> Result<(), String> {
         let mut state = self.inner.lock().map_err(|error| error.to_string())?;
-        let incoming = decision::incoming(&mut state, event)?;
+        let (incoming, drafts) = decision::recorded(&mut state, event)?;
         state.turn.join(&incoming);
+        state.drafts.extend(drafts);
         Ok(())
     }
 

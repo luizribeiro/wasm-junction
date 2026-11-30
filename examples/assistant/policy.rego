@@ -73,9 +73,9 @@ deny contains sprintf("%s is secret", [request.path]) if {
 	request.path in secret_paths
 }
 
-# Provenance: what a call brings into the conversation once it returns, ok or error.
-# Reading a private file or a draft brings its path, and a web response or an untrusted
-# tool's result brings its source.
+# Provenance: what a call brings into the conversation once it returns, ok or error. A
+# private file brings its path, a draft brings the label it was written with, and a web
+# response or an untrusted tool's result brings its source.
 
 trusted_tools := {"notes-tools"}
 
@@ -84,7 +84,7 @@ incoming contains private_label(request.path) if {
 	under(request.path, private_dir)
 }
 
-incoming contains label({request.path}, {sprintf("file:%s", [request.path])}) if {
+incoming contains draft_label(request.path, input.drafts) if {
 	reads_file(request)
 	under(request.path, drafts_dir)
 }
@@ -104,6 +104,20 @@ model_reply if {
 	request.caller == "agent"
 	request.host == model_host
 }
+
+# A draft this session never wrote may hold anything, so it counts as private and untrusted.
+draft_label(path, drafts) := drafts[path]
+
+draft_label(path, drafts) := label({path}, {sprintf("file:%s", [path])}) if not drafts[path]
+
+written_drafts[request.path] := label_after_write if {
+	writes_file(request)
+	under(request.path, drafts_dir)
+}
+
+label_after_write := input.label if request.replaces
+
+label_after_write := joined(input.label, draft_label(request.path, input.drafts)) if not request.replaces
 
 # Confidentiality: private data may leave only for hosts allowed to receive it. A host may
 # receive it if it's a private-data host or you said yes. A yes to the agent's request to

@@ -4,12 +4,17 @@ package assistant
 
 request := normalize(input.event)
 
-normalize(event) := {"caller": event.caller, "action": open_action(event), "path": event.arguments[2]} if {
+normalize(event) := {
+	"caller": event.caller,
+	"action": open_action(event),
+	"path": event.arguments[2],
+	"replaces": truncates(event),
+} if {
 	open_at(event)
-} else := {"caller": event.caller, "action": "fs.write", "path": path} if {
+} else := {"caller": event.caller, "action": "fs.write", "path": path, "replaces": false} if {
 	path := handle_write_path(event)
 }
-else := {"caller": event.caller, "action": "fs.write", "path": event.arguments[2]} if set_times_at(event)
+else := {"caller": event.caller, "action": "fs.write", "path": event.arguments[2], "replaces": false} if set_times_at(event)
 else := {"caller": event.caller, "action": "fs.list", "path": event.arguments[1]} if read_directory(event)
 else := {"caller": event.caller, "action": "fs.stat", "path": stat_path(event)} if filesystem_stat(event)
 else := {"caller": event.caller, "action": "fs.delete", "path": event.arguments[1]} if delete_at(event)
@@ -118,6 +123,8 @@ reads_on_open(event) if {
 }
 
 directory_open(event) if "directory" in open_flags(event)
+
+truncates(event) := "truncate" in open_flags(event)
 
 open_flags(event) := flag_set(event.arguments[3])
 

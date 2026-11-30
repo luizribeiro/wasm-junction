@@ -43,9 +43,9 @@ host_allowed(hosts, host) if "*" in hosts
 host_allowed(hosts, host) if host in hosts
 
 # METADATA
-# description: What input.event brought into the conversation once it returned.
+# description: What input.event brought into the conversation once it returned, and the label of each draft it wrote.
 # entrypoint: true
-recorded := {"incoming": union_of(incoming)}
+recorded := {"incoming": union_of(incoming), "drafts": written_drafts}
 
 label(private, untrusted) := {"private": private, "untrusted": untrusted}
 
@@ -57,6 +57,8 @@ union_of(labels) := label(
 	{tag | some part in labels; some tag in part.private},
 	{source | some part in labels; some source in part.untrusted},
 )
+
+joined(first, second) := union_of([first, second])
 
 reads_file(item) if item.action in {"fs.read", "fs.read-write"}
 writes_file(item) if item.action in {"fs.write", "fs.read-write"}
