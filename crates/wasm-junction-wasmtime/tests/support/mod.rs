@@ -8,6 +8,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+#[allow(dead_code, reason = "only the trust-root tests serve HTTPS")]
+pub mod tls;
+
 #[allow(
     dead_code,
     reason = "each integration-test binary uses a different subset of server probes"
