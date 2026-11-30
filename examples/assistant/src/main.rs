@@ -23,7 +23,7 @@ use policy::{Policy, PolicyMiddleware};
 use settings::Settings;
 use tokio::sync::mpsc;
 use wasm_junction::wasi::{self, Access, WasiProvider};
-use wasm_junction::{AppBuilder, Component};
+use wasm_junction::{AppBuilder, CallErrorKind, Component};
 
 const AGENT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/agent.wasm"));
 const NOTES_TOOLS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/notes-tools.wasm"));
@@ -118,6 +118,7 @@ async fn repl(
             .await?;
         let reply = match answer {
             Ok(reply) => reply,
+            Err(error) if error.kind() == CallErrorKind::Refused => Err(error.to_string()),
             Err(error) => {
                 conversation.pop();
                 policy.end_turn(false).map_err(std::io::Error::other)?;
