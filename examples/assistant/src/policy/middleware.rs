@@ -87,8 +87,7 @@ impl PolicyMiddleware {
                 let (answer, reply) = oneshot::channel();
                 consent
                     .send(ConsentRequest {
-                        effect: why.effect.clone(),
-                        reasons: why.reasons.clone(),
+                        questions: questions.clone(),
                         answer,
                     })
                     .map_err(|_| CallError::trap("consent prompt is unavailable"))?;

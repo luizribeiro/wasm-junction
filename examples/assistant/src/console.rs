@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
@@ -72,7 +73,7 @@ impl Console {
     }
 
     async fn answer(&self, request: ConsentRequest) -> std::io::Result<()> {
-        self.print(&prompt(&request))?;
+        self.print(&prompt(&request.questions))?;
         let answer = self.read_line().await?;
         let allowed = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
         let _ = request.answer.send(allowed);
@@ -121,24 +122,35 @@ fn is_format(character: char) -> bool {
     )
 }
 
-fn prompt(request: &ConsentRequest) -> String {
-    format!(
-        "  ? This {}. Let it {}? [y/N] ",
-        reason(&request.reasons),
-        request.effect,
-    )
-}
-
-fn reason(reasons: &[String]) -> String {
-    let mut included = reasons
-        .iter()
-        .map(|reason| reason.strip_prefix("conversation includes "))
-        .collect::<Option<Vec<_>>>();
-    let Some(ref mut included) = included else {
-        return reasons.join("; ");
-    };
-    included.sort_by_key(|item| item.starts_with("content from "));
-    format!("conversation includes {}", joined(included))
+fn prompt(questions: &[Question]) -> String {
+    let mut releases = BTreeMap::<&str, Vec<&str>>::new();
+    let mut acts = Vec::new();
+    for question in questions {
+        match question {
+            Question::Release { tag, host, .. } => releases.entry(host).or_default().push(tag),
+            Question::Act {
+                tool,
+                arguments,
+                sources,
+            } => acts.push(format!(
+                "This conversation includes content from {}. Let the model call {tool}({})?",
+                joined(&sources.iter().map(String::as_str).collect::<Vec<_>>()),
+                arguments.join(", "),
+            )),
+        }
+    }
+    let sentences = releases
+        .into_iter()
+        .map(|(host, tags)| {
+            let them = if tags.len() == 1 { "it" } else { "them" };
+            format!(
+                "This conversation includes {}. Let {host} receive {them}?",
+                joined(&tags)
+            )
+        })
+        .chain(acts)
+        .collect::<Vec<_>>();
+    format!("  ? {} [y/N] ", sentences.join(" "))
 }
 
 fn joined(items: &[&str]) -> String {
@@ -151,18 +163,28 @@ fn joined(items: &[&str]) -> String {
 }
 use tokio::sync::{mpsc, oneshot};
 
+use crate::policy::Question;
+
 pub(crate) struct ConsentRequest {
-    pub(crate) effect: String,
-    pub(crate) reasons: Vec<String>,
+    pub(crate) questions: Vec<Question>,
     pub(crate) answer: oneshot::Sender<bool>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ConsentRequest, Console, escaped, prompt};
+    use crate::policy::Question;
     use crate::test_support::SharedOutput;
     use std::io::Cursor;
     use tokio::sync::{mpsc, oneshot};
+
+    fn release(tag: &str, host: &str) -> Question {
+        Question::Release {
+            tag: tag.into(),
+            host: host.into(),
+            remember: false,
+        }
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn waits_and_answers_consent() {
@@ -172,8 +194,7 @@ mod tests {
         let (answer, reply) = oneshot::channel();
         console
             .answer(ConsentRequest {
-                effect: "write note".into(),
-                reasons: vec!["after fetch".into()],
+                questions: vec![release("private/diary.md", "example.com")],
                 answer,
             })
             .await
@@ -182,67 +203,44 @@ mod tests {
     }
 
     #[test]
-    fn renders_policy_reason_and_effect() {
-        let (answer, _reply) = oneshot::channel();
-        let request = ConsentRequest {
-            effect: "make a request to https://example.com/".into(),
-            reasons: vec!["conversation includes private/diary.md".into()],
-            answer,
-        };
+    fn asks_whether_a_host_may_receive_private_files() {
         assert_eq!(
-            prompt(&request),
-            "  ? This conversation includes private/diary.md. Let it make a request to https://example.com/? [y/N] "
+            prompt(&[release("private/diary.md", "example.com")]),
+            "  ? This conversation includes private/diary.md. Let example.com receive it? [y/N] "
         );
-        let (answer, _reply) = oneshot::channel();
-        let request = ConsentRequest {
-            effect: "write drafts/timing.md".into(),
-            reasons: vec!["conversation includes content from example.com".into()],
-            answer,
-        };
         assert_eq!(
-            prompt(&request),
-            "  ? This conversation includes content from example.com. Let it write drafts/timing.md? [y/N] "
+            prompt(&[
+                release("private/diary.md", "model.example"),
+                release("private/ideas.md", "model.example"),
+                release("private/passwords.md", "model.example"),
+            ]),
+            "  ? This conversation includes private/diary.md, private/ideas.md, and private/passwords.md. Let model.example receive them? [y/N] "
         );
-        let (answer, _reply) = oneshot::channel();
-        let request = ConsentRequest {
-            effect: "make a request to model.example".into(),
-            reasons: vec![
-                "conversation includes content from example.com".into(),
-                "conversation includes private/diary.md".into(),
-            ],
-            answer,
+    }
+
+    #[test]
+    fn shows_the_tool_call_the_model_wants_to_make() {
+        let question = Question::Act {
+            tool: "notes-tools.write-note".into(),
+            arguments: vec!["drafts/summary.md".into(), "The launch slipped.".into()],
+            sources: vec!["tool:web-tools".into(), "web:news.example".into()],
         };
         assert_eq!(
-            prompt(&request),
-            "  ? This conversation includes private/diary.md and content from example.com. Let it make a request to model.example? [y/N] "
-        );
-        let (answer, _reply) = oneshot::channel();
-        let request = ConsentRequest {
-            effect: "write drafts/summary.md".into(),
-            reasons: vec![
-                "conversation includes content from example.com".into(),
-                "conversation includes private/diary.md".into(),
-                "conversation includes private/passwords.md".into(),
-            ],
-            answer,
-        };
-        assert_eq!(
-            prompt(&request),
-            "  ? This conversation includes private/diary.md, private/passwords.md, and content from example.com. Let it write drafts/summary.md? [y/N] "
+            prompt(&[question]),
+            "  ? This conversation includes content from tool:web-tools and web:news.example. Let the model call notes-tools.write-note(drafts/summary.md, The launch slipped.)? [y/N] "
         );
     }
 
     #[test]
     fn escapes_control_characters_in_prompts() {
-        let (answer, _reply) = oneshot::channel();
-        let request = ConsentRequest {
-            effect: "make a request to https://example.com/\rforged".into(),
-            reasons: vec!["conversation includes private/diary.md".into()],
-            answer,
+        let question = Question::Act {
+            tool: "web-tools.fetch".into(),
+            arguments: vec!["https://example.com/\rforged".into()],
+            sources: vec!["web:example.com".into()],
         };
         assert_eq!(
-            escaped(&prompt(&request), false),
-            "  ? This conversation includes private/diary.md. Let it make a request to https://example.com/\\rforged? [y/N] "
+            escaped(&prompt(&[question]), false),
+            "  ? This conversation includes content from web:example.com. Let the model call web-tools.fetch(https://example.com/\\rforged)? [y/N] "
         );
     }
 
