@@ -7,36 +7,36 @@ model_host := data.model_host
 # METADATA
 # description: Whether to allow input.event, ask you first or deny it, with the reasons.
 # entrypoint: true
-default decision := {"verdict": "deny", "reasons": {"policy has no decision"}, "effect": "evaluate policy", "consent": set(), "remember": false}
+default decision := {
+	"verdict": "deny",
+	"effect": "evaluate policy",
+	"reasons": {"policy has no decision"},
+	"questions": set(),
+}
 
-decision := verdict("deny", deny) if count(deny) > 0
-else := verdict("ask", pending_ask) if {
+decision := object.union(ladder, {"effect": effect(request)})
+
+ladder := outcome("deny", deny, set()) if count(deny) > 0
+else := outcome("ask", open_reasons, open_questions) if {
 	allow
-	count(pending_ask) > 0
+	count(open_questions) > 0
 }
-else := verdict("allow", set()) if allow
-else := verdict("deny", {sprintf("%s may not %s", [request.caller, effect(request)])})
+else := outcome("allow", set(), set()) if allow
+else := outcome("deny", {sprintf("%s may not %s", [request.caller, effect(request)])}, set())
 
-verdict(name, reasons) := {
-	"verdict": name,
-	"reasons": reasons,
-	"effect": effect(request),
-	"consent": consent,
-	"remember": remember,
-}
+outcome(verdict, reasons, questions) := {"verdict": verdict, "reasons": reasons, "questions": questions}
 
-consent contains consent_key(request, reason) if some reason in pending_ask
-
-pending_ask contains reason if {
-	some reason in ask
-	key := consent_key(request, reason)
-	not key in input.approved
-	not key in input.refused
+open_questions contains question if {
+	some question in ask
+	not question in input.refused
+	not question in input.approved_once
 }
 
-deny contains reason if {
-	some reason in ask
-	consent_key(request, reason) in input.refused
+open_reasons contains describe(question) if some question in open_questions
+
+deny contains describe(question) if {
+	some question in ask
+	question in input.refused
 }
 
 host_allowed(hosts, host) if "*" in hosts
@@ -62,8 +62,6 @@ joined(first, second) := union_of([first, second])
 
 reads_file(item) if item.action in {"fs.read", "fs.read-write"}
 writes_file(item) if item.action in {"fs.write", "fs.read-write"}
-
-consent_key(item, reason) := sprintf("%s|%s|%s", [item.caller, effect(item), reason])
 
 effect(item) := sprintf("read %s", [item.path]) if item.action == "fs.read"
 else := sprintf("write %s", [item.path]) if item.action == "fs.write"

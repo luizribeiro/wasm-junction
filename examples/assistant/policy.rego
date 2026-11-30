@@ -100,6 +100,8 @@ incoming contains untrusted_label(sprintf("tool:%s", [request.callee])) if {
 	not request.callee in trusted_tools
 }
 
+default model_reply := false
+
 model_reply if {
 	request.caller == "agent"
 	request.host == model_host
@@ -120,40 +122,53 @@ label_after_write := input.label if request.replaces
 label_after_write := joined(input.label, draft_label(request.path, input.drafts)) if not request.replaces
 
 # Confidentiality: private data may leave only for hosts allowed to receive it. A host may
-# receive it if it's a private-data host or you said yes. A yes to the agent's request to
-# the model host is remembered for the session.
+# receive a file if it's a private-data host or you granted it that file. Only a yes to the
+# agent's own request to the model host is remembered, for that file; any other yes covers
+# one request.
 
 default private_data_hosts := set()
 
 private_data_hosts := data.private_data_hosts
 
-default remember := false
-
-remember if {
-	request.caller == "agent"
-	request.action == "http.request"
-	request.host == model_host
+release(tag, host, remember) := {
+	"kind": "release",
+	"tag": tag,
+	"host": host,
+	"remember": remember,
 }
 
-ask contains reason if {
+describe(question) := sprintf("conversation includes %s, which %s may not receive", [question.tag, question.host]) if {
+	question.kind == "release"
+}
+
+may_receive contains tag if {
+	request.host in private_data_hosts
+	some tag in input.label.private
+}
+
+may_receive contains grant.tag if {
+	model_reply
+	some grant in input.grants
+	grant.host == request.host
+}
+
+ask contains release(tag, request.host, model_reply) if {
 	request.action == "http.request"
-	not request.host in private_data_hosts
-	some path in input.label.private
-	reason := sprintf("conversation includes %s", [path])
+	some tag in input.label.private
+	not tag in may_receive
 }
 
 # Integrity: untrusted content can steer the model, so its consequential choices (writing
 # a note, fetching a URL it picked, or any tool not listed as read-only) wait for you while
-# such content is in the conversation. A URL you typed yourself is not the model's choice.
-# A yes covers one call.
+# such content is in the conversation. The question shows the actual text or URL. A URL
+# you typed yourself is not the model's choice. A yes covers one call.
 
-ask contains reason if {
+ask contains act(request, input.label.untrusted) if {
 	request.action == "tool.call"
 	request.caller == "agent"
 	not request.tool in read_only_tools
+	count(input.label.untrusted) > 0
 	not url_typed_by_user
-	some source in input.label.untrusted
-	reason := sprintf("conversation includes content from %s", [source])
 }
 
 read_only_tools := {
@@ -172,4 +187,15 @@ typed_urls contains url if {
 	some word in split(strings.replace_n({"\n": " ", "\r": " ", "\t": " "}, message), " ")
 	url := trim(word, `.,;:!?)("'<>`)
 	url != ""
+}
+
+act(item, sources) := {
+	"kind": "act",
+	"tool": item.tool,
+	"arguments": item.arguments,
+	"sources": sort(sources),
+}
+
+describe(question) := sprintf("conversation includes content from %s", [concat(", ", question.sources)]) if {
+	question.kind == "act"
 }

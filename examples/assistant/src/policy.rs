@@ -6,9 +6,12 @@ use regorus::{Engine, Value};
 mod decision;
 mod event;
 mod middleware;
+mod question;
 
 use decision::evaluate;
 pub(crate) use middleware::PolicyMiddleware;
+use question::Grant;
+pub(crate) use question::Question;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Event {
@@ -22,7 +25,7 @@ pub(crate) struct Event {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Verdict {
     Allow(String),
-    Ask(Why, BTreeSet<String>),
+    Ask(Why, Vec<Question>),
     Deny(Why),
 }
 
@@ -44,8 +47,8 @@ pub(super) struct State {
     conversation: Label,
     turn: Label,
     drafts: BTreeMap<String, Label>,
-    approved: BTreeSet<String>,
-    refused: BTreeSet<String>,
+    grants: BTreeSet<Grant>,
+    refused: BTreeSet<Question>,
     user_messages: Vec<String>,
 }
 
@@ -59,8 +62,7 @@ pub(super) struct Decision {
     verdict: String,
     reasons: Vec<String>,
     effect: String,
-    consent: BTreeSet<String>,
-    remember: bool,
+    questions: Vec<Question>,
 }
 
 impl Policy {
@@ -107,7 +109,7 @@ impl Policy {
                 conversation: Label::default(),
                 turn: Label::default(),
                 drafts: BTreeMap::new(),
-                approved: BTreeSet::new(),
+                grants: BTreeSet::new(),
                 refused: BTreeSet::new(),
                 user_messages: Vec::new(),
             })),
@@ -122,36 +124,22 @@ impl Policy {
 
     pub(crate) fn decide(&self, event: &Event) -> Result<Verdict, String> {
         let mut state = self.inner.lock().map_err(|error| error.to_string())?;
-        let decision = evaluate(&mut state, event).unwrap_or_else(|reason| Decision {
+        let decision = evaluate(&mut state, event, &[]).unwrap_or_else(|reason| Decision {
             verdict: "deny".into(),
             reasons: vec![format!("policy evaluation failed: {reason}")],
             effect: "evaluate policy".into(),
-            consent: BTreeSet::new(),
-            remember: false,
+            questions: Vec::new(),
         });
         Ok(apply(decision))
     }
 
-    pub(crate) fn approve(
-        &self,
-        event: &Event,
-        consent: &BTreeSet<String>,
-    ) -> Result<Verdict, String> {
+    pub(crate) fn approve(&self, event: &Event, questions: &[Question]) -> Result<Verdict, String> {
         let mut state = self.inner.lock().map_err(|error| error.to_string())?;
-        let added = consent
-            .difference(&state.approved)
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        state.approved.extend(added.iter().cloned());
-        let decision = match evaluate(&mut state, event) {
-            Ok(decision) => decision,
-            Err(error) => {
-                state.approved.retain(|key| !added.contains(key));
-                return Err(error);
-            }
-        };
-        if decision.verdict != "allow" || !decision.remember {
-            state.approved.retain(|key| !added.contains(key));
+        let decision = evaluate(&mut state, event, questions)?;
+        if decision.verdict == "allow" {
+            state
+                .grants
+                .extend(questions.iter().filter_map(Question::grant));
         }
         Ok(apply(decision))
     }
@@ -164,9 +152,9 @@ impl Policy {
         Ok(())
     }
 
-    pub(crate) fn reject(&self, consent: &BTreeSet<String>) -> Result<(), String> {
+    pub(crate) fn reject(&self, questions: &[Question]) -> Result<(), String> {
         let mut state = self.inner.lock().map_err(|error| error.to_string())?;
-        state.refused.extend(consent.iter().cloned());
+        state.refused.extend(questions.iter().cloned());
         Ok(())
     }
 
@@ -198,7 +186,7 @@ fn apply(decision: Decision) -> Verdict {
     };
     match decision.verdict.as_str() {
         "allow" => Verdict::Allow(why.effect),
-        "ask" => Verdict::Ask(why, decision.consent),
+        "ask" => Verdict::Ask(why, decision.questions),
         "deny" => Verdict::Deny(why),
         verdict => Verdict::Deny(Why {
             effect: "evaluate policy".into(),

@@ -80,7 +80,7 @@ impl PolicyMiddleware {
                 self.run(&event, call, next).await
             }
             Verdict::Deny(why) => self.refuse(&why, "denied"),
-            Verdict::Ask(why, consent_keys) => {
+            Verdict::Ask(why, questions) => {
                 let Some(consent) = &self.consent else {
                     return self.refuse(&why, "denied");
                 };
@@ -96,12 +96,12 @@ impl PolicyMiddleware {
                     .await
                     .map_err(|_| CallError::trap("consent prompt closed"))?;
                 if !allowed {
-                    self.policy.reject(&consent_keys).map_err(CallError::trap)?;
+                    self.policy.reject(&questions).map_err(CallError::trap)?;
                     return self.refuse(&why, "denied");
                 }
                 match self
                     .policy
-                    .approve(&event, &consent_keys)
+                    .approve(&event, &questions)
                     .map_err(CallError::trap)?
                 {
                     Verdict::Allow(_) => self.run(&event, call, next).await,

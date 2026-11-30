@@ -46,10 +46,10 @@ async fn refuses_consent_then_continues_chatting() {
     assert!(output.contains("[y/N]"));
     assert!(output.contains("assistant error>"));
     assert!(output.contains("private/diary.md"));
-    assert!(
-        output
-            .contains("  ? This conversation includes private/diary.md. Let it make a request to ")
-    );
+    assert!(output.contains(&format!(
+        "  ? This conversation includes private/diary.md, which {host} may not receive. Let it make a request to {host}? [y/N] ",
+        host = settings.model_host()
+    )));
     assert_eq!(output.matches("assistant> ").count(), 1);
     assert!(reached.notes_tools.load(Ordering::Relaxed));
 }
@@ -165,7 +165,7 @@ async fn asks_before_the_model_writes_what_a_page_told_it_to() {
     assert_eq!(
         output.text(),
         format!(
-            "you>   · call web-tools.fetch   allowed\n  · make a request to http://{host}/page   allowed\n  ? This conversation includes content from tool:web-tools and content from web:{host}. Let it call notes-tools.write-note? [y/N]   ✗ call notes-tools.write-note denied — conversation includes content from tool:web-tools; conversation includes content from web:{host}\nassistant error> conversation includes content from tool:web-tools; conversation includes content from web:{host}\nyou> assistant> Hello.\nyou> "
+            "you>   · call web-tools.fetch   allowed\n  · make a request to http://{host}/page   allowed\n  ? This conversation includes content from tool:web-tools, web:{host}. Let it call notes-tools.write-note? [y/N]   ✗ call notes-tools.write-note denied — conversation includes content from tool:web-tools, web:{host}\nassistant error> conversation includes content from tool:web-tools, web:{host}\nyou> assistant> Hello.\nyou> "
         )
     );
 }

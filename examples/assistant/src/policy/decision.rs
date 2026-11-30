@@ -2,14 +2,19 @@ use regorus::Value;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Decision, Event, Label, State};
+use super::{Decision, Event, Grant, Label, Question, State};
 
-pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, String> {
+pub(super) fn evaluate(
+    state: &mut State,
+    event: &Event,
+    approved_once: &[Question],
+) -> Result<Decision, String> {
     let input = serde_json::json!({
         "event": event.json(),
         "label": state.label().json(),
-        "approved": state.approved,
-        "refused": state.refused,
+        "grants": state.grants.iter().map(Grant::json).collect::<Vec<_>>(),
+        "approved_once": approved_once.iter().map(Question::json).collect::<Vec<_>>(),
+        "refused": state.refused.iter().map(Question::json).collect::<Vec<_>>(),
         "user_messages": state.user_messages,
     });
     let value = evaluate_rule(state, &input, "decision")?;
@@ -24,12 +29,37 @@ pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, Str
         verdict: text("verdict")?,
         reasons: texts(&value, "reasons")?,
         effect: text("effect")?,
-        consent: strings(&value, "consent")?,
-        remember: value
-            .get("remember")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| "policy decision has no remember flag".to_owned())?,
+        questions: items(&value, "questions")?
+            .iter()
+            .map(question)
+            .collect::<Result<_, _>>()?,
     })
+}
+
+fn question(value: &serde_json::Value) -> Result<Question, String> {
+    let text = |name: &str| {
+        value
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("policy question has no {name}"))
+    };
+    match text("kind")?.as_str() {
+        "release" => Ok(Question::Release {
+            tag: text("tag")?,
+            host: text("host")?,
+            remember: value
+                .get("remember")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| "policy question has no remember flag".to_owned())?,
+        }),
+        "act" => Ok(Question::Act {
+            tool: text("tool")?,
+            arguments: texts(value, "arguments")?,
+            sources: texts(value, "sources")?,
+        }),
+        kind => Err(format!("policy asked an unknown kind of question: {kind}")),
+    }
 }
 
 pub(super) fn recorded(
@@ -89,10 +119,7 @@ fn strings(value: &serde_json::Value, name: &str) -> Result<BTreeSet<String>, St
 }
 
 fn texts(value: &serde_json::Value, name: &str) -> Result<Vec<String>, String> {
-    value
-        .get(name)
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("policy result has no {name}"))?
+    items(value, name)?
         .iter()
         .map(|item| {
             item.as_str()
@@ -100,4 +127,14 @@ fn texts(value: &serde_json::Value, name: &str) -> Result<Vec<String>, String> {
                 .ok_or_else(|| format!("policy {name} are not text"))
         })
         .collect()
+}
+
+fn items<'a>(
+    value: &'a serde_json::Value,
+    name: &str,
+) -> Result<&'a Vec<serde_json::Value>, String> {
+    value
+        .get(name)
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("policy result has no {name}"))
 }
