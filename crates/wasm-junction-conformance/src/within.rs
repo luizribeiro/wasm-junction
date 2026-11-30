@@ -143,3 +143,25 @@ pub async fn run_provider_continuing_its_invocation(
 ) -> Result<(), FixtureError> {
     expect_inherited_session(&translations_behind_the_gate(engine, true).await?)
 }
+
+/// Has a host provider call another component without continuing the invocation that called it.
+///
+/// The nested call must carry nothing from the outer call, so the check that
+/// [`run_provider_continuing_its_invocation`] applies reports it.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup or the call fails, or the nested call inherited anything.
+pub async fn run_provider_starting_a_fresh_invocation(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let translations = translations_behind_the_gate(engine, false).await?;
+    if translations == ["host: draft #1"] {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "a nested call made without continuing the invocation went unnoticed: \
+             {translations:?}"
+        )))
+    }
+}

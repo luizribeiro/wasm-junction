@@ -94,7 +94,9 @@ pub use unloaded::{
     run_stored_next_after_outer_drop_and_unload,
 };
 pub use value_stream_host::ValueStreamHost;
-pub use within::run_provider_continuing_its_invocation;
+pub use within::{
+    run_provider_continuing_its_invocation, run_provider_starting_a_fresh_invocation,
+};
 
 /// The fixture's types-only interface.
 pub const TYPES: &str = types::INTERFACE;

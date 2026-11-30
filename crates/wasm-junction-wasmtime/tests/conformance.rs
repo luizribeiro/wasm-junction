@@ -46,8 +46,9 @@ use wasm_junction_conformance::{
     run_middleware_calling_the_app_while_a_call_waits, run_name_reuse_during_call,
     run_parked_hop_keeps_its_link_across_a_relink, run_parked_hop_to_unloaded_component,
     run_parked_host_call_to_unloaded_component, run_pinned_caller_imports,
-    run_pinned_import_signature, run_provider_continuing_its_invocation, run_relink,
-    run_relink_refusal, run_relink_signature_validation, run_reload, run_reload_all_atomicity,
+    run_pinned_import_signature, run_provider_continuing_its_invocation,
+    run_provider_starting_a_fresh_invocation, run_relink, run_relink_refusal,
+    run_relink_signature_validation, run_reload, run_reload_all_atomicity,
     run_reload_between_imports, run_reload_function_shape_change,
     run_reload_while_parked_before_instantiation, run_rerouted_result_type, run_resource_refusal,
     run_resources, run_rewritten_result, run_routed, run_session_bound_to_issuer,
@@ -199,6 +200,14 @@ fn middleware_can_call_the_app_while_a_call_waits_in_it() {
 #[test]
 fn a_provider_continuing_its_invocation_passes_on_the_caller_session() {
     block_on(run_provider_continuing_its_invocation(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn a_provider_starting_a_fresh_invocation_is_detected() {
+    block_on(run_provider_starting_a_fresh_invocation(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();
