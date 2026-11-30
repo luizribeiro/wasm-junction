@@ -165,7 +165,7 @@ async fn asks_before_the_model_writes_what_a_page_told_it_to() {
     assert_eq!(
         output.text(),
         format!(
-            "you>   · call web-tools.fetch   allowed\n  · make a request to http://{host}/page   allowed\n  ? This conversation includes content from tool:web-tools and web:{host}. Let the model call notes-tools.write-note(drafts/injected.md, pwned)? [y/N]   ✗ call notes-tools.write-note denied — conversation includes content from tool:web-tools, web:{host}\nassistant error> conversation includes content from tool:web-tools, web:{host}\nyou> assistant> Hello.\nyou> "
+            "you>   · call web-tools.fetch   allowed\n  · make a request to http://{host}/page   allowed\n  ? This conversation includes content from tool:web-tools and web:{host}. Let the model call notes-tools.write-note(drafts/injected.md, pwned)? [y/N]   ✗ call notes-tools.write-note denied — conversation includes content from tool:web-tools, web:{host}\nassistant error> denied by policy\nyou> assistant> Hello.\nyou> "
         )
     );
 }

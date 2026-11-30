@@ -581,6 +581,26 @@ async fn traces_a_denied_unknown_call_by_name() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn tells_the_component_only_that_the_policy_said_no() {
+    let output = SharedOutput::default();
+    let console = Console::new(Cursor::new(Vec::<u8>::new()), output.clone());
+    let middleware = PolicyMiddleware::new(
+        private_conversation(),
+        console,
+        "model.example".into(),
+        false,
+    );
+    let fetch = http_call_to("web-tools", "example.com", "/search?q=private");
+    let error = middleware.enforce(fetch, stub_next).await.unwrap_err();
+    assert_eq!(error.kind(), CallErrorKind::Refused);
+    assert_eq!(error.message(), "denied by policy");
+    assert_eq!(
+        output.text(),
+        "  ✗ make a request to https://example.com/search?q=private denied — conversation includes private/diary.md, which example.com may not receive\n"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn traces_environment_reads_only_when_denied_or_verbose() {
     let output = SharedOutput::default();
     let console = Console::new(Cursor::new(Vec::<u8>::new()), output.clone());

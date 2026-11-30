@@ -37,9 +37,12 @@ impl PolicyMiddleware {
     }
 
     fn refuse<R>(&self, why: &Why, status: &str) -> Result<R, CallError> {
-        let reason = why.reasons.join("; ");
-        self.trace(&format!("  ✗ {} {status} — {reason}", why.effect))?;
-        Err(CallError::refused(reason))
+        self.trace(&format!(
+            "  ✗ {} {status} — {}",
+            why.effect,
+            why.reasons.join("; ")
+        ))?;
+        Err(CallError::refused("denied by policy"))
     }
 
     fn routine(&self, event: &Event) -> bool {
