@@ -553,6 +553,8 @@ impl App {
         Ok(())
     }
 
+    /// Calls a component export as the invocation `context` names, which
+    /// [`Self::new_invocation`] makes.
     #[cfg_attr(
         target_family = "wasm",
         allow(
@@ -569,7 +571,6 @@ impl App {
         args: Vals,
         context: InvocationContext,
     ) -> Result<Vals, CallError> {
-        let context = context.with_invocation_id(self.next_invocation_id()?);
         let in_flight = InFlight::new(
             self.clone(),
             CallContext::new(Caller::Host, context.clone()),
@@ -991,6 +992,10 @@ impl App {
         } else {
             Ok(context.with_invocation_id(self.next_invocation_id()?))
         }
+    }
+
+    fn new_invocation(&self, context: &InvocationContext) -> Result<InvocationContext, CallError> {
+        Ok(context.with_invocation_id(self.next_invocation_id()?))
     }
 
     fn next_invocation_id(&self) -> Result<InvocationId, CallError> {
@@ -1712,6 +1717,21 @@ impl Handle {
         function: &'static str,
         args: Vals,
     ) -> Result<Vals, CallError> {
+        self.call_as(self.new_invocation()?, interface, function, args)
+            .await
+    }
+
+    fn new_invocation(&self) -> Result<InvocationContext, CallError> {
+        self.app.new_invocation(&self.context)
+    }
+
+    async fn call_as(
+        &self,
+        context: InvocationContext,
+        interface: &str,
+        function: &'static str,
+        args: Vals,
+    ) -> Result<Vals, CallError> {
         let expected = self
             .signatures
             .iter()
@@ -1723,7 +1743,7 @@ impl Handle {
                 interface,
                 Arc::from(function),
                 args,
-                self.context.clone(),
+                context,
             )
             .await
     }
@@ -2016,7 +2036,7 @@ impl Loaded {
                 interface,
                 function.into(),
                 args,
-                InvocationContext::default(),
+                self.app.new_invocation(&InvocationContext::default())?,
             )
             .await
     }
