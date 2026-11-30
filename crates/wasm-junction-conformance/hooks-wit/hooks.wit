@@ -1,0 +1,41 @@
+package example:hooks@0.1.0;
+
+interface tools {
+    /// A tool call the host paused until a hook rules on it.
+    resource paused-call {
+        constructor(tool: string);
+        tool: func() -> string;
+    }
+
+    /// Resumes a paused call, consuming it.
+    resume: func(call: paused-call) -> string;
+}
+
+interface hooks {
+    use tools.{paused-call};
+
+    review: func(call: borrow<paused-call>) -> string;
+    pass-through: func(call: paused-call) -> paused-call;
+    resume-now: func(call: paused-call) -> string;
+    discard: func(call: paused-call);
+    abandon: func(call: paused-call);
+    pause: func(tool: string) -> paused-call;
+}
+
+interface tricks {
+    use tools.{paused-call};
+
+    forge: func() -> paused-call;
+    steal: func(call: borrow<paused-call>);
+    keep: func(call: borrow<paused-call>);
+}
+
+world hook {
+    import tools;
+    export hooks;
+}
+
+world trickster {
+    import tools;
+    export tricks;
+}

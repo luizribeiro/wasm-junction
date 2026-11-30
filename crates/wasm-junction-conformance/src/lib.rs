@@ -5,6 +5,7 @@
 
 mod cancel;
 mod consent;
+mod hooks;
 mod host;
 mod instantiations;
 mod parked;
@@ -55,6 +56,7 @@ pub use cancel::{
     run_dropped_stream_transfer, run_guest_abandoned_import, run_session_refused_after_opening,
 };
 pub use consent::ConsentGate;
+pub use hooks::{PausedCall, ToolHost};
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use parked::{
     run_dropped_nested_call, run_many_parked_async_calls, run_many_parked_sync_calls,
