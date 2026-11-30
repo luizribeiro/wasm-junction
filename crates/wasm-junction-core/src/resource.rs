@@ -449,17 +449,7 @@ impl<T: HostBound> ResourceTable<T> {
     ///
     /// Returns a [`CallError`] after all `u32` ids have been allocated.
     pub fn insert(&self, value: T) -> Result<Resource, CallError> {
-        #[cfg(target_arch = "wasm32")]
-        let mut state = self
-            .state
-            .try_borrow_mut()
-            .map_err(|_| CallError::trap("resource table is already borrowed"))?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| CallError::trap("resource table lock is poisoned"))?;
-        let id = state.insert(Arc::new(value)).ok_or_else(|| {
+        let id = self.state()?.insert(Arc::new(value)).ok_or_else(|| {
             CallError::trap(format!(
                 "resource table for `{}/{}` is exhausted",
                 self.interface, self.name
@@ -493,17 +483,7 @@ impl<T: HostBound> ResourceTable<T> {
     /// Returns a [`CallError`] for the wrong resource type or an unknown id.
     pub fn borrow(&self, resource: &Resource) -> Result<Arc<T>, CallError> {
         self.validate(resource)?;
-        #[cfg(target_arch = "wasm32")]
-        let state = self
-            .state
-            .try_borrow()
-            .map_err(|_| CallError::trap("resource table is already borrowed"))?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| CallError::trap("resource table lock is poisoned"))?;
-        state
+        self.state()?
             .values
             .get(&resource.id)
             .cloned()
@@ -523,16 +503,7 @@ impl<T: HostBound> ResourceTable<T> {
                 self.interface, self.name
             )));
         }
-        #[cfg(target_arch = "wasm32")]
-        let mut state = self
-            .state
-            .try_borrow_mut()
-            .map_err(|_| CallError::trap("resource table is already borrowed"))?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| CallError::trap("resource table lock is poisoned"))?;
+        let mut state = self.state()?;
         let value = state
             .values
             .remove(&resource.id)
@@ -547,6 +518,20 @@ impl<T: HostBound> ResourceTable<T> {
                 )))
             }
         }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn state(&self) -> Result<std::cell::RefMut<'_, TableState<T>>, CallError> {
+        self.state
+            .try_borrow_mut()
+            .map_err(|_| CallError::trap("resource table is already borrowed"))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn state(&self) -> Result<std::sync::MutexGuard<'_, TableState<T>>, CallError> {
+        self.state
+            .lock()
+            .map_err(|_| CallError::trap("resource table lock is poisoned"))
     }
 
     fn validate(&self, resource: &Resource) -> Result<(), CallError> {
