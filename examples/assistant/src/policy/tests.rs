@@ -345,7 +345,7 @@ fn denies_unlisted_filesystem_and_http_calls_by_name() {
             policy.decide(&raw_event(interface, function)).unwrap(),
             Verdict::Deny(Why {
                 effect: format!("call {call}"),
-                reasons: vec![format!("{call} is not allowed by the policy")],
+                reasons: vec![format!("agent may not call {call}")],
             })
         );
     }
@@ -546,7 +546,7 @@ async fn traces_a_denied_unknown_call_by_name() {
     );
     assert_eq!(
         output.text(),
-        "  ✗ call example:unknown/interface@1.0.0.surprise denied — example:unknown/interface@1.0.0.surprise is not allowed by the policy\n"
+        "  ✗ call example:unknown/interface@1.0.0.surprise denied — agent may not call example:unknown/interface@1.0.0.surprise\n"
     );
 }
 
@@ -653,7 +653,9 @@ fn allowed_hosts_deny_by_default() {
             .unwrap(),
         Verdict::Deny(Why {
             effect: "make a request to https://collector.example/".into(),
-            reasons: vec!["weather-tools may not send to collector.example".into()],
+            reasons: vec![
+                "weather-tools may not make a request to https://collector.example/".into(),
+            ],
         })
     );
     assert!(matches!(
@@ -699,7 +701,7 @@ fn does_not_ask_for_a_request_without_an_allow_rule() {
             .unwrap(),
         Verdict::Deny(Why {
             effect: "make a request to https://model.example/".into(),
-            reasons: vec!["notes-tools may not send to model.example".into()],
+            reasons: vec!["notes-tools may not make a request to https://model.example/".into()],
         })
     );
 }

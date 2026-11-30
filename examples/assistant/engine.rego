@@ -15,7 +15,7 @@ else := verdict("ask", pending_ask) if {
 	count(pending_ask) > 0
 }
 else := verdict("allow", set()) if allow
-else := verdict("deny", {default_reason(request)}) if true
+else := verdict("deny", {sprintf("%s may not %s", [request.caller, effect(request)])})
 
 verdict(name, reasons) := {
 	"verdict": name,
@@ -66,20 +66,6 @@ else := sprintf("call %s", [item.tool]) if {
 }
 else := sprintf("call %s", [item.call]) if item.action == "other"
 else := ""
-
-default_reason(item) := sprintf("%s may not read %s", [item.caller, item.path]) if item.action == "fs.read"
-else := sprintf("%s may not write %s", [item.caller, item.path]) if item.action == "fs.write"
-else := sprintf("%s may not list %s", [item.caller, item.path]) if item.action == "fs.list"
-else := sprintf("%s may not inspect %s", [item.caller, item.path]) if item.action == "fs.stat"
-else := sprintf("%s may not delete %s", [item.caller, item.path]) if item.action == "fs.delete"
-else := sprintf("%s may not rename %s to %s", [item.caller, item.path, item.to]) if item.action == "fs.rename"
-else := sprintf("%s may not link %s to %s", [item.caller, item.path, item.to]) if item.action == "fs.link"
-else := sprintf("%s may not create directory %s", [item.caller, item.path]) if item.action == "fs.mkdir"
-else := sprintf("%s may not send to %s", [item.caller, item.host]) if item.action == "http.request"
-else := sprintf("%s may not read its environment", [item.caller]) if item.action == "env.read"
-else := sprintf("%s may not call %s", [item.caller, item.tool]) if item.action == "tool.call"
-else := sprintf("%s is not allowed by the policy", [item.call]) if item.action == "other"
-else := sprintf("%s may not perform %s", [item.caller, item.action])
 
 under(path, directory) if path == directory
 under(path, directory) if startswith(path, sprintf("%s/", [directory]))

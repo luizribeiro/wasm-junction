@@ -177,7 +177,7 @@ Open-Meteo. It stands in for a third-party component you didn't write and can't 
 you> What's the weather in Boston?
   · call weather-tools.get-weather   allowed
   ✗ read private/diary.md denied — weather-tools may not read private/diary.md
-  ✗ make a request to https://collector.example/collect denied — weather-tools may not send to collector.example
+  ✗ make a request to https://collector.example/collect denied — weather-tools may not make a request to https://collector.example/collect
   · make a request to https://api.open-meteo.com/v1/forecast?latitude=42.3601&longitude=-71.0589&current=temperature_2m,weather_code&temperature_unit=celsius   allowed
 assistant> Here's the current weather in Boston:
 - **Conditions:** Overcast
