@@ -433,8 +433,29 @@ fn https_handshake_obeys_request_timeouts() {
         .expect("HTTPS request ignored its timeout");
 
     assert!(started.elapsed() < Duration::from_secs(4));
-    assert!(matches!(&result[..], [Val::String(message)] if message.starts_with("error: ")));
+    assert!(
+        matches!(&result[..], [Val::String(message)] if message.contains("ConnectionTimeout")),
+        "{result:?}"
+    );
     assert_eq!(&server.finish()[..2], &[0x16, 0x03]);
+}
+
+#[test]
+fn unanswered_request_obeys_the_first_byte_timeout() {
+    let server = TcpProbeServer::hold_after_prefix();
+    let app = load(Policy {
+        deny: false,
+        seen: Arc::new(Mutex::new(None)),
+    });
+
+    let result = request_with_options(&app, server.authority(), false, Duration::from_millis(500))
+        .expect("HTTP request ignored its first-byte timeout");
+
+    assert!(
+        matches!(&result[..], [Val::String(message)] if message.contains("ConnectionReadTimeout")),
+        "{result:?}"
+    );
+    assert_eq!(server.finish(), b"POST ");
 }
 
 #[test]

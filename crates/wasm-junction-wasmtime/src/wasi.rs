@@ -10,6 +10,8 @@ use crate::engine::StoreData;
 
 mod gates;
 #[cfg(feature = "wasi-http")]
+mod http_connect;
+#[cfg(feature = "wasi-http")]
 mod http_hooks;
 mod trampoline;
 

@@ -1,3 +1,4 @@
+use http::uri::PathAndQuery;
 use http_body::Body;
 use http_body_util::BodyExt;
 use std::future::Future;
@@ -8,11 +9,42 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::{Instant, Sleep};
 use wasmtime_wasi::runtime::{AbortOnDropJoinHandle, spawn};
-use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks, default_send_request};
+use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
+
+use super::http_connect::{connect, response_error};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(crate) struct HttpHooks;
+
+#[derive(Clone, Copy)]
+struct Timeouts {
+    connect: Duration,
+    first_byte: Duration,
+    between_bytes: Duration,
+}
+
+impl Timeouts {
+    fn new(options: Option<RequestOptions>) -> Self {
+        let options = options.unwrap_or_default();
+        Self {
+            connect: options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT),
+            first_byte: options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT),
+            between_bytes: options.between_bytes_timeout.unwrap_or(DEFAULT_TIMEOUT),
+        }
+    }
+}
+
+/// Drops the scheme and authority, which belong on the wire only when addressing a proxy.
+fn in_origin_form<B>(mut request: http::Request<B>) -> http::Request<B> {
+    let path = request
+        .uri()
+        .path_and_query()
+        .cloned()
+        .unwrap_or_else(|| PathAndQuery::from_static("/"));
+    *request.uri_mut() = http::Uri::from(path);
+    request
+}
 
 impl WasiHttpHooks for HttpHooks {
     fn send_request(
@@ -32,18 +64,25 @@ impl WasiHttpHooks for HttpHooks {
             > + Send,
     > {
         Box::new(async move {
-            let between_bytes = options
-                .and_then(|options| options.between_bytes_timeout)
-                .unwrap_or(DEFAULT_TIMEOUT);
+            let timeouts = Timeouts::new(options);
             let (request, request_result) = RequestBody::wrap(request);
-            let (response, io) = default_send_request(request, options).await?;
+            let (mut sender, io) = tokio::time::timeout(timeouts.connect, connect(request.uri()))
+                .await
+                .map_err(|_| Error::ConnectionTimeout)??;
             let (connection, connection_result) = ConnectionTask::spawn(io);
+            let response = tokio::time::timeout(
+                timeouts.first_byte,
+                sender.send_request(in_origin_form(request)),
+            )
+            .await
+            .map_err(|_| Error::ConnectionReadTimeout)?
+            .map_err(Error::from)?;
             let response = response.map(|body| {
                 ConnectionBody::new(
-                    body.boxed_unsync(),
+                    body.map_err(response_error).boxed_unsync(),
                     connection.clone(),
                     connection_result,
-                    between_bytes,
+                    timeouts.between_bytes,
                 )
                 .boxed_unsync()
             });
