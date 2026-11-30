@@ -1,9 +1,10 @@
-use proc_macro2::TokenStream;
+use heck::ToUpperCamelCase;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
-use wit_parser::{Function, Type, TypeDefKind};
+use wit_parser::{Function, Handle, Type, TypeDefKind, TypeOwner};
 
-use super::Generator;
 use super::collisions::{call_ident, handle_ident, method_ident, parameter_ident};
+use super::{Generator, rust_ident};
 
 impl Generator<'_> {
     pub(super) fn handle<'a>(
@@ -92,6 +93,42 @@ impl Generator<'_> {
                 #convert_output
             }
         })
+    }
+
+    /// Returns the host resource a direct `own` or `borrow` handle of `ty` names.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "typed handles pass host values in a later step")
+    )]
+    fn host_resource(&self, ty: Type, item: &str) -> syn::Result<Option<HostResource>> {
+        let Type::Id(id) = ty else { return Ok(None) };
+        let (target, borrowed) = match &self.resolve.types[id].kind {
+            TypeDefKind::Type(ty) => return self.host_resource(*ty, item),
+            TypeDefKind::Handle(Handle::Own(target)) => (*target, false),
+            TypeDefKind::Handle(Handle::Borrow(target)) => (*target, true),
+            _ => return Ok(None),
+        };
+        let resource = self
+            .aliased_resource(target)
+            .ok_or_else(|| Self::unsupported(item, "handle to a non-resource"))?;
+        let definition = &self.resolve.types[resource];
+        let name = definition
+            .name
+            .clone()
+            .ok_or_else(|| Self::unsupported(item, "anonymous resource"))?;
+        let TypeOwner::Interface(owner) = definition.owner else {
+            return Err(Self::unsupported(item, "world resource"));
+        };
+        let owner = &self.resolve.interfaces[owner];
+        let (Some(package), Some(interface)) = (owner.package, owner.name.as_deref()) else {
+            return Err(Self::unsupported(item, "resource of an inline interface"));
+        };
+        Ok(Some(HostResource {
+            interface: self.resolve.packages[package].name.interface_id(interface),
+            generic: rust_ident(&name.to_upper_camel_case())?,
+            name,
+            borrowed,
+        }))
     }
 
     fn handle_argument(
@@ -286,6 +323,54 @@ impl Generator<'_> {
     }
 }
 
+/// A resource that a host provider defines and a handle passes host values of.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "typed handles pass host values in a later step")
+)]
+struct HostResource {
+    interface: String,
+    name: String,
+    generic: Ident,
+    borrowed: bool,
+}
+
+/// The host values a handle method passes: one type parameter per resource.
+#[derive(Default)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "typed handles pass host values in a later step")
+)]
+struct HostValueUses {
+    generics: Vec<Ident>,
+    resources: Vec<(String, String)>,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "typed handles pass host values in a later step")
+)]
+impl HostValueUses {
+    /// Returns the type parameter for `resource`'s values, refusing a second resource that
+    /// would take the same name.
+    fn generic(&mut self, resource: &HostResource, item: &str) -> syn::Result<Ident> {
+        let key = (resource.interface.clone(), resource.name.clone());
+        match self
+            .generics
+            .iter()
+            .position(|generic| *generic == resource.generic)
+        {
+            Some(index) if self.resources[index] == key => Ok(resource.generic.clone()),
+            Some(_) => Err(Generator::unsupported(item, "two resources with one name")),
+            None => {
+                self.generics.push(resource.generic.clone());
+                self.resources.push(key);
+                Ok(resource.generic.clone())
+            }
+        }
+    }
+}
+
 enum ArgumentKind {
     Value,
     String,
@@ -306,6 +391,152 @@ impl StreamDirection {
         match self {
             Self::Output => quote!(::wasm_junction::OutputStream<#payload>),
             Self::Input => quote!(::wasm_junction::InputStream<#payload>),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+    use std::path::Path;
+
+    use wit_parser::{Resolve, Type, WorldItem};
+
+    use super::{Generator, HostResource, HostValueUses};
+
+    fn generator(resolve: &Resolve) -> Generator<'_> {
+        Generator {
+            resolve,
+            errors: HashSet::default(),
+            selected: HashMap::default(),
+            with: HashMap::default(),
+            in_call_module: false,
+        }
+    }
+
+    fn parse(wit: &str) -> Resolve {
+        let mut resolve = Resolve::default();
+        resolve.push_str("test.wit", wit).unwrap();
+        resolve
+    }
+
+    fn interface_params(resolve: &Resolve, interface: &str, function: &str) -> Vec<Type> {
+        let (_, interface) = resolve
+            .interfaces
+            .iter()
+            .find(|(_, candidate)| candidate.name.as_deref() == Some(interface))
+            .unwrap();
+        let function = &interface.functions[function];
+        function.params.iter().map(|param| param.ty).collect()
+    }
+
+    fn resolved(resolve: &Resolve, ty: Type) -> HostResource {
+        generator(resolve)
+            .host_resource(ty, "item")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn handles_name_the_resource_and_interface_that_define_it() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/foreign-resource");
+        let mut resolve = Resolve::default();
+        resolve.push_path(path).unwrap();
+        let [borrowed] = interface_params(&resolve, "hooks", "review")[..] else {
+            panic!("review takes one call")
+        };
+        let [owned] = interface_params(&resolve, "hooks", "keep")[..] else {
+            panic!("keep takes one call")
+        };
+
+        for (ty, borrows) in [(borrowed, true), (owned, false)] {
+            let resource = resolved(&resolve, ty);
+            assert_eq!(resource.interface, "test:hooks/tools");
+            assert_eq!(resource.name, "paused-call");
+            assert_eq!(resource.generic, "PausedCall");
+            assert_eq!(resource.borrowed, borrows);
+        }
+        assert!(
+            generator(&resolve)
+                .host_resource(Type::String, "item")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn two_resources_with_one_name_cannot_share_a_method() {
+        let resolve = parse(
+            "package test:clash;
+             interface left { resource session; }
+             interface right { resource session; }
+             interface both {
+               use left.{session};
+               use right.{session as other};
+               pair: func(first: session, second: other);
+             }",
+        );
+        let [first, second] = interface_params(&resolve, "both", "pair")[..] else {
+            panic!("pair takes two sessions")
+        };
+        let mut uses = HostValueUses::default();
+
+        let generic = uses.generic(&resolved(&resolve, first), "pair").unwrap();
+        let error = uses
+            .generic(&resolved(&resolve, second), "pair")
+            .unwrap_err();
+
+        assert_eq!(generic, "Session");
+        assert_eq!(
+            uses.generic(&resolved(&resolve, first), "pair").unwrap(),
+            generic
+        );
+        assert!(
+            error.to_string().contains("two resources with one name"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn world_and_inline_interface_resources_are_unsupported() {
+        let resolve = parse(
+            "package test:worlds;
+             world plugin {
+               resource ticket;
+               import tools: interface { resource pass; open: func() -> pass; }
+               import check: func(value: ticket);
+             }",
+        );
+        let world = resolve.worlds.iter().next().unwrap().1;
+        let function = |name: &str| {
+            world
+                .imports
+                .values()
+                .find_map(|item| match item {
+                    WorldItem::Function(function) if function.name == name => {
+                        Some(function.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let ticket = function("check").params[0].ty;
+        let pass = resolve
+            .interfaces
+            .iter()
+            .find_map(|(_, interface)| interface.functions.get("open"))
+            .and_then(|open| open.result)
+            .unwrap();
+
+        for (ty, reason) in [
+            (ticket, "world resource"),
+            (pass, "resource of an inline interface"),
+        ] {
+            let error = generator(&resolve)
+                .host_resource(ty, "item")
+                .map(|_| ())
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
         }
     }
 }
