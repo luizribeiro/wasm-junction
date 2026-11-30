@@ -42,13 +42,14 @@ deny contains reason if {
 host_allowed(hosts, host) if "*" in hosts
 host_allowed(hosts, host) if host in hosts
 
-reading(item) if item.action in {"fs.read", "fs.write"}
-writing(item) if item.action == "fs.write"
+reads_file(item) if item.action in {"fs.read", "fs.read-write"}
+writes_file(item) if item.action in {"fs.write", "fs.read-write"}
 
 consent_key(item, reason) := sprintf("%s|%s|%s", [item.caller, effect(item), reason])
 
-effect(item) := sprintf("write %s", [item.path]) if writing(item)
-else := sprintf("read %s", [item.path]) if reading(item)
+effect(item) := sprintf("read %s", [item.path]) if item.action == "fs.read"
+else := sprintf("write %s", [item.path]) if item.action == "fs.write"
+else := sprintf("read and write %s", [item.path]) if item.action == "fs.read-write"
 else := sprintf("list %s", [item.path]) if item.action == "fs.list"
 else := sprintf("inspect %s", [item.path]) if item.action == "fs.stat"
 else := sprintf("delete %s", [item.path]) if item.action == "fs.delete"

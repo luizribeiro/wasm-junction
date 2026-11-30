@@ -42,7 +42,7 @@ allow if {
 
 allow if {
 	request.caller == "notes-tools"
-	writing(request)
+	writes_file(request)
 	under(request.path, drafts_dir)
 }
 
@@ -64,7 +64,12 @@ allow if {
 allow if request.action == "plumbing"
 
 deny contains sprintf("%s is secret", [request.path]) if {
-	reading(request)
+	reads_file(request)
+	request.path in secret_paths
+}
+
+deny contains sprintf("%s is secret", [request.path]) if {
+	writes_file(request)
 	request.path in secret_paths
 }
 
@@ -73,19 +78,19 @@ deny contains sprintf("%s is secret", [request.path]) if {
 
 turn_private contains earlier.path if {
 	some earlier in history_requests
-	earlier.action == "fs.read"
+	reads_file(earlier)
 	under(earlier.path, private_dir)
 }
 
 turn_private contains earlier.path if {
 	some earlier in history_requests
-	earlier.action == "fs.read"
+	reads_file(earlier)
 	under(earlier.path, drafts_dir)
 }
 
 turn_untrusted contains earlier.path if {
 	some earlier in history_requests
-	earlier.action == "fs.read"
+	reads_file(earlier)
 	under(earlier.path, drafts_dir)
 }
 
@@ -130,7 +135,7 @@ ask contains reason if {
 # such content is in the conversation. A yes covers one write.
 
 ask contains reason if {
-	writing(request)
+	writes_file(request)
 	some source in input.label.untrusted
 	reason := sprintf("conversation includes content from %s", [source])
 }

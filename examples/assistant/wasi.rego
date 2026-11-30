@@ -5,17 +5,12 @@ package assistant
 request := normalize(input.event)
 history_requests := [normalize(event) | some event in input.history]
 
-normalize(event) := {"caller": event.caller, "action": "fs.write", "path": event.arguments[2]} if {
+normalize(event) := {"caller": event.caller, "action": open_action(event), "path": event.arguments[2]} if {
 	open_at(event)
-	mutating_open(event)
 } else := {"caller": event.caller, "action": "fs.write", "path": path} if {
 	path := handle_write_path(event)
 }
 else := {"caller": event.caller, "action": "fs.write", "path": event.arguments[2]} if set_times_at(event)
-else := {"caller": event.caller, "action": "fs.list", "path": event.arguments[2]} if {
-	open_at(event)
-	directory_open(event)
-} else := {"caller": event.caller, "action": "fs.read", "path": event.arguments[2]} if open_at(event)
 else := {"caller": event.caller, "action": "fs.list", "path": event.arguments[1]} if read_directory(event)
 else := {"caller": event.caller, "action": "fs.stat", "path": stat_path(event)} if filesystem_stat(event)
 else := {"caller": event.caller, "action": "fs.delete", "path": event.arguments[1]} if delete_at(event)
@@ -99,10 +94,28 @@ symlink_at(event) if {
 	event.function == "[method]descriptor.symlink-at"
 }
 
-mutating_open(event) if "write" in flag_set(event.arguments[4])
-mutating_open(event) if "create" in flag_set(event.arguments[3])
-mutating_open(event) if "truncate" in flag_set(event.arguments[3])
-directory_open(event) if "directory" in flag_set(event.arguments[3])
+open_action(event) := "fs.read-write" if {
+	changes_on_open(event)
+	reads_on_open(event)
+}
+else := "fs.write" if changes_on_open(event)
+else := "fs.list" if directory_open(event)
+else := "fs.read"
+
+changes_on_open(event) if "write" in descriptor_flags(event)
+changes_on_open(event) if "create" in open_flags(event)
+changes_on_open(event) if "truncate" in open_flags(event)
+
+reads_on_open(event) if {
+	"read" in descriptor_flags(event)
+	not directory_open(event)
+}
+
+directory_open(event) if "directory" in open_flags(event)
+
+open_flags(event) := flag_set(event.arguments[3])
+
+descriptor_flags(event) := flag_set(event.arguments[4])
 
 http_send(event) if {
 	event.interface == "wasi:http/client@0.3.0"

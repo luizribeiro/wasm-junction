@@ -246,6 +246,35 @@ fn every_open_is_a_read_and_mutating_flags_make_it_a_write() {
 }
 
 #[test]
+fn a_read_write_open_is_also_a_read() {
+    let policy = load_policy(&[]);
+    policy.begin_turn().unwrap();
+    assert_eq!(
+        policy
+            .decide(&open_at("drafts/plan.md", &["read", "write"]))
+            .unwrap(),
+        Verdict::Allow("read and write drafts/plan.md".into())
+    );
+    assert_eq!(
+        policy.decide(&http_send("agent", "model.example")).unwrap(),
+        ask(
+            "agent",
+            "make a request to model.example",
+            &["conversation includes drafts/plan.md"],
+        )
+    );
+    assert_eq!(
+        policy
+            .decide(&open_at("private/passwords.md", &["read", "write"]))
+            .unwrap(),
+        Verdict::Deny(Why {
+            effect: "read and write private/passwords.md".into(),
+            reasons: vec!["private/passwords.md is secret".into()],
+        })
+    );
+}
+
+#[test]
 fn allows_only_declared_tool_calls() {
     let policy = load_policy(&[]);
     assert!(matches!(
