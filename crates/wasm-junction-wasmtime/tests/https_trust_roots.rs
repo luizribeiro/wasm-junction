@@ -175,3 +175,17 @@ fn relinking_the_http_provider_changes_the_roots_and_others_keep_them() {
         .unwrap();
     assert_eq!(fetch_notes(&loaded, P2_GUEST, &server), "200:meeting notes");
 }
+
+#[test]
+fn every_certificate_in_a_pem_bundle_becomes_a_root() {
+    let proxy_ca = TestCa::new();
+    let ca = TestCa::new();
+    let server = HttpsServer::start(&ca, "127.0.0.1", b"meeting notes");
+    let app = app();
+    let bundle = format!("{}{}", proxy_ca.pem(), ca.pem());
+    let http = wasi::http::provider().trust_roots_pem(bundle).unwrap();
+
+    let loaded = load(&app, "client", P2_GUEST, http);
+
+    assert_eq!(fetch_notes(&loaded, P2_GUEST, &server), "200:meeting notes");
+}

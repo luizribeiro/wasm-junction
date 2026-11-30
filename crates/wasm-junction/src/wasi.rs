@@ -180,6 +180,7 @@ pub mod http {
     use std::fmt;
 
     use rustls_pki_types::CertificateDer;
+    use rustls_pki_types::pem::PemObject;
 
     use crate::__engine::WasiHttpSettings;
     use crate::Provided;
@@ -237,6 +238,59 @@ pub mod http {
                 .map_err(|error| InvalidTrustRoot(format!("not a usable certificate: {error}")))?;
             self.settings = self.settings.trust_root(der);
             Ok(self)
+        }
+
+        /// Trusts every certificate in a PEM bundle, such as a CA file, for the linked
+        /// component's HTTPS requests.
+        ///
+        /// Each certificate is added as with [`HttpProvider::trust_root_der`]: on top of the
+        /// default roots, never in place of them. Sections other than certificates, such as a
+        /// private key in the same file, are skipped.
+        ///
+        /// ```
+        /// use wasm_junction::{App, Component, Loaded, wasi};
+        ///
+        /// # async fn load(app: &App, component: Component)
+        /// #     -> Result<Loaded, Box<dyn std::error::Error>> {
+        /// let http = wasi::http::provider().trust_roots_pem(std::fs::read("test-ca.pem")?)?;
+        /// let loaded = app
+        ///     .load("client", component)
+        ///     .link(wasi::provider())
+        ///     .link(http)
+        ///     .await?;
+        /// # Ok(loaded)
+        /// # }
+        /// ```
+        ///
+        /// A bundle that is not valid PEM is refused before any component sees it:
+        ///
+        /// ```
+        /// use wasm_junction::wasi;
+        ///
+        /// let truncated = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n";
+        /// assert!(wasi::http::provider().trust_roots_pem(truncated).is_err());
+        /// ```
+        ///
+        /// # Errors
+        ///
+        /// Returns [`InvalidTrustRoot`] when the PEM text is malformed, holds no certificate, or
+        /// holds a certificate that [`HttpProvider::trust_root_der`] refuses. No root from a
+        /// refused bundle is added.
+        pub fn trust_roots_pem(mut self, pem: impl AsRef<[u8]>) -> Result<Self, InvalidTrustRoot> {
+            let mut found = false;
+            for certificate in CertificateDer::pem_slice_iter(pem.as_ref()) {
+                let certificate = certificate
+                    .map_err(|error| InvalidTrustRoot(format!("malformed PEM: {error}")))?;
+                self = self.trust_root_der(certificate.as_ref())?;
+                found = true;
+            }
+            if found {
+                Ok(self)
+            } else {
+                Err(InvalidTrustRoot(
+                    "the PEM text holds no certificate".to_owned(),
+                ))
+            }
         }
     }
 
@@ -311,6 +365,34 @@ pub mod http {
                     .starts_with("invalid HTTPS trust root: not a usable certificate"),
                 "{refused}"
             );
+        }
+
+        #[test]
+        fn malformed_pem_is_refused() {
+            let corrupted = "-----BEGIN CERTIFICATE-----\nnot*base64\n-----END CERTIFICATE-----\n";
+            let truncated = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIU\n";
+
+            for pem in [corrupted, truncated] {
+                let refused = provider().trust_roots_pem(pem).unwrap_err();
+                assert!(
+                    refused
+                        .to_string()
+                        .starts_with("invalid HTTPS trust root: malformed PEM: "),
+                    "{refused}"
+                );
+            }
+        }
+
+        #[test]
+        fn pem_without_a_certificate_is_refused() {
+            let key_only = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+
+            for pem in ["", key_only] {
+                assert_eq!(
+                    provider().trust_roots_pem(pem).unwrap_err().to_string(),
+                    "invalid HTTPS trust root: the PEM text holds no certificate"
+                );
+            }
         }
     }
 }
