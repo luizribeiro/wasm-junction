@@ -1,14 +1,22 @@
 package assistant
 
+# Authority: what each component may touch at all, whatever the conversation holds. Each
+# allow names the files, hosts, tools or settings one component may use, a secret path is
+# never opened, and every call without an allow is denied.
+
 secret_paths := {"private/passwords.md"}
+
 private_dir := "private"
+
 drafts_dir := "drafts"
+
 allowed_hosts := {
-	"agent": {data.model_host},
+	"agent": {model_host},
 	"web-tools": {"*"},
 	"weather-tools": {"api.open-meteo.com"},
 	"notes-tools": set(),
 }
+
 tool_calls := {
 	"host": {"agent.answer"},
 	"agent": {
@@ -19,37 +27,23 @@ tool_calls := {
 		"weather-tools.get-weather",
 	},
 }
-environment := {
-	"agent": {
-		"OPENAI_SCHEME",
-		"OPENAI_AUTHORITY",
-		"OPENAI_PATH_PREFIX",
-		"OPENAI_MODEL",
-	},
-}
 
-default private_data_hosts := set()
-private_data_hosts := data.private_data_hosts
+environment := {"agent": {
+	"OPENAI_SCHEME",
+	"OPENAI_AUTHORITY",
+	"OPENAI_PATH_PREFIX",
+	"OPENAI_MODEL",
+}}
 
 allow if {
-	request.action == "fs.read"
 	request.caller == "notes-tools"
+	request.action in {"fs.read", "fs.list", "fs.stat"}
 }
 
 allow if {
-	request.action == "fs.write"
 	request.caller == "notes-tools"
+	writing(request)
 	under(request.path, drafts_dir)
-}
-
-allow if {
-	request.action == "fs.list"
-	request.caller == "notes-tools"
-}
-
-allow if {
-	request.action == "fs.stat"
-	request.caller == "notes-tools"
 }
 
 allow if {
@@ -57,11 +51,16 @@ allow if {
 	host_allowed(allowed_hosts[request.caller], request.host)
 }
 
-allow if request.tool in tool_calls[request.caller]
+allow if {
+	request.action == "tool.call"
+	request.tool in tool_calls[request.caller]
+}
+
 allow if {
 	request.action == "env.read"
 	request.caller in object.keys(environment)
 }
+
 allow if request.action == "plumbing"
 
 deny contains sprintf("%s is secret", [request.path]) if {
@@ -69,50 +68,31 @@ deny contains sprintf("%s is secret", [request.path]) if {
 	request.path in secret_paths
 }
 
-private_data_host(item) if {
-	item.action == "http.request"
-	item.host in private_data_hosts
-}
+# Provenance: what this turn's allowed calls bring into the conversation. Reading a private
+# file or a draft adds its path, and a draft or a web or weather response adds a source.
 
-ask contains reason if {
-	request.action == "http.request"
-	not private_data_host(request)
-	some path in input.label.private
-	reason := sprintf("conversation includes %s", [path])
-}
-
-ask contains reason if {
-	writing(request)
-	some source in input.label.untrusted
-	reason := sprintf("conversation includes content from %s", [source])
-}
-
-turn_private contains path if {
+turn_private contains earlier.path if {
 	some earlier in history_requests
 	earlier.action == "fs.read"
-	path := earlier.path
-	under(path, private_dir)
+	under(earlier.path, private_dir)
 }
 
-turn_private contains path if {
-	some earlier in history_requests
-	earlier.action == "fs.read"
-	path := earlier.path
-	under(path, drafts_dir)
-}
-
-turn_untrusted contains source if {
+turn_private contains earlier.path if {
 	some earlier in history_requests
 	earlier.action == "fs.read"
 	under(earlier.path, drafts_dir)
-	source := earlier.path
 }
 
-turn_untrusted contains host if {
+turn_untrusted contains earlier.path if {
+	some earlier in history_requests
+	earlier.action == "fs.read"
+	under(earlier.path, drafts_dir)
+}
+
+turn_untrusted contains earlier.host if {
 	some earlier in history_requests
 	earlier.action == "http.request"
 	earlier.caller == "web-tools"
-	host := earlier.host
 }
 
 turn_untrusted contains "weather-tools" if {
@@ -123,11 +103,34 @@ turn_untrusted contains "weather-tools" if {
 
 turn_label := {"private": turn_private, "untrusted": turn_untrusted}
 
-remember(item) := true if {
-	item.caller == "agent"
-	item.action == "http.request"
-	item.host == data.model_host
-} else := false
+# Confidentiality: private data may leave only for hosts allowed to receive it. A host may
+# receive it if it's a private-data host or you said yes. A yes to the agent's request to
+# the model host is remembered for the session.
 
-under(path, directory) if path == directory
-under(path, directory) if startswith(path, sprintf("%s/", [directory]))
+default private_data_hosts := set()
+
+private_data_hosts := data.private_data_hosts
+
+default remember := false
+
+remember if {
+	request.caller == "agent"
+	request.action == "http.request"
+	request.host == model_host
+}
+
+ask contains reason if {
+	request.action == "http.request"
+	not request.host in private_data_hosts
+	some path in input.label.private
+	reason := sprintf("conversation includes %s", [path])
+}
+
+# Integrity: untrusted content can steer the model, so writing a file waits for you while
+# such content is in the conversation. A yes covers one write.
+
+ask contains reason if {
+	writing(request)
+	some source in input.label.untrusted
+	reason := sprintf("conversation includes content from %s", [source])
+}

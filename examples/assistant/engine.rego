@@ -2,6 +2,11 @@ package assistant
 
 # Engine: the decision ladder and the descriptions every rule of the policy shares.
 
+model_host := data.model_host
+
+# METADATA
+# description: Whether to allow input.event, ask you first or deny it, with the reasons.
+# entrypoint: true
 default decision := {"verdict": "deny", "reasons": {"policy has no decision"}, "effect": "evaluate policy", "consent": set(), "remember": false}
 
 decision := verdict("deny", deny) if count(deny) > 0
@@ -17,7 +22,7 @@ verdict(name, reasons) := {
 	"reasons": reasons,
 	"effect": effect(request),
 	"consent": consent,
-	"remember": remember(request),
+	"remember": remember,
 }
 
 consent contains consent_key(request, reason) if some reason in pending_ask
@@ -75,3 +80,6 @@ else := sprintf("%s may not read its environment", [item.caller]) if item.action
 else := sprintf("%s may not call %s", [item.caller, item.tool]) if item.action == "tool.call"
 else := sprintf("%s is not allowed by the policy", [item.call]) if item.action == "other"
 else := sprintf("%s may not perform %s", [item.caller, item.action])
+
+under(path, directory) if path == directory
+under(path, directory) if startswith(path, sprintf("%s/", [directory]))
