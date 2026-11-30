@@ -5,6 +5,7 @@
 
 mod cancel;
 mod consent;
+mod evolve;
 mod hooks;
 mod host;
 mod host_values;
@@ -57,6 +58,7 @@ pub use cancel::{
     run_dropped_stream_transfer, run_guest_abandoned_import, run_session_refused_after_opening,
 };
 pub use consent::ConsentGate;
+pub use evolve::run_older_guest_on_newer_provider;
 pub use hooks::{PausedCall, ToolHost};
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use host_values::{

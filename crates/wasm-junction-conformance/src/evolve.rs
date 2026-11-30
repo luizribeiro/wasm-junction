@@ -1,0 +1,163 @@
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use wasm_junction::__engine::Engine;
+use wasm_junction::{App, CallContext, CallError, Component, LifecycleError, Loaded, Provided};
+
+use crate::{FixtureError, evolve_counter_component, evolve_summariser_component};
+
+mod older {
+    wasm_junction::bindgen!({ path: "evolve-wit" });
+}
+
+mod newer {
+    wasm_junction::bindgen!({ path: "evolve-v2-wit" });
+}
+
+/// A notes host that serves either release of `example:evolve/notes` and records each call.
+#[derive(Clone, Debug, Default)]
+struct NoteShelf(Arc<Mutex<Vec<String>>>);
+
+#[derive(Debug)]
+struct ShelvedNote {
+    name: String,
+}
+
+impl NoteShelf {
+    fn newer(self) -> Provided {
+        newer::notes::provider(self)
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.lock().clone()
+    }
+
+    fn record(&self, call: String) {
+        self.lock().push(call);
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn open(&self, name: String) -> ShelvedNote {
+        self.record(format!("open {name}"));
+        ShelvedNote { name }
+    }
+
+    fn read(&self, name: &str) -> String {
+        self.record(format!("read {name}"));
+        "eggs, milk".to_owned()
+    }
+
+    fn title(&self, note: &ShelvedNote) -> String {
+        self.record(format!("title {}", note.name));
+        note.name.to_uppercase()
+    }
+}
+
+impl newer::notes::Host for NoteShelf {
+    type Note = ShelvedNote;
+
+    fn open(&self, _cx: &CallContext, name: String) -> Result<ShelvedNote, CallError> {
+        Ok(NoteShelf::open(self, name))
+    }
+
+    fn read(&self, _cx: &CallContext, name: String) -> Result<String, CallError> {
+        Ok(NoteShelf::read(self, &name))
+    }
+
+    fn count(&self, _cx: &CallContext) -> Result<u32, CallError> {
+        self.record("count".to_owned());
+        Ok(3)
+    }
+
+    fn note_title(&self, _cx: &CallContext, note: &ShelvedNote) -> Result<String, CallError> {
+        Ok(self.title(note))
+    }
+
+    fn note_body(&self, _cx: &CallContext, note: &ShelvedNote) -> Result<String, CallError> {
+        self.record(format!("body {}", note.name));
+        Ok("eggs, milk".to_owned())
+    }
+}
+
+fn app(engine: impl Engine + 'static) -> Result<App, FixtureError> {
+    App::builder()
+        .__custom_engine(engine)
+        .build()
+        .map_err(FixtureError::source)
+}
+
+async fn load(
+    app: &App,
+    name: &str,
+    component: &[u8],
+    notes: Provided,
+) -> Result<Result<Loaded, LifecycleError>, FixtureError> {
+    let component = Component::from_bytes(component).map_err(FixtureError::source)?;
+    Ok(app.load(name, component).link(notes).await)
+}
+
+fn expect_output(output: Result<String, CallError>, expected: &str) -> Result<(), FixtureError> {
+    let output = output.map_err(FixtureError::source)?;
+    if output == expected {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!("unexpected output: {output}")))
+    }
+}
+
+fn expect_calls(shelf: &NoteShelf, expected: &[&str]) -> Result<(), FixtureError> {
+    let calls = shelf.calls();
+    if calls == expected {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "unexpected notes calls: {calls:?}"
+        )))
+    }
+}
+
+/// Links a guest built against `example:evolve/notes@0.5.0` to a provider of `@0.5.1`, which adds
+/// a `count` function.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if the older guest cannot call the function it imports, or if its
+/// calls reach `count`, which only a guest built against `@0.5.1` reaches.
+pub async fn run_older_guest_on_newer_provider(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let app = app(engine)?;
+    let shelf = NoteShelf::default();
+    let summariser = load(
+        &app,
+        "summariser",
+        evolve_summariser_component(),
+        shelf.clone().newer(),
+    )
+    .await?
+    .map_err(FixtureError::source)?;
+    let plugin = summariser
+        .get::<older::plugin::Plugin>()
+        .map_err(FixtureError::source)?;
+    expect_output(plugin.summarize("groceries").await, "summary of eggs, milk")?;
+    expect_calls(&shelf, &["read groceries"])?;
+
+    let counter = load(
+        &app,
+        "counter",
+        evolve_counter_component(),
+        shelf.clone().newer(),
+    )
+    .await?
+    .map_err(FixtureError::source)?;
+    let plugin = counter
+        .get::<newer::plugin::Plugin>()
+        .map_err(FixtureError::source)?;
+    expect_output(
+        plugin.summarize("groceries").await,
+        "summary of eggs, milk (1 of 3)",
+    )?;
+    expect_calls(&shelf, &["read groceries", "read groceries", "count"])
+}
