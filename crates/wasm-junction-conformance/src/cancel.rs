@@ -1,3 +1,4 @@
+use std::fmt::Debug;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,7 +8,7 @@ use std::task::Poll;
 use wasm_junction::__engine::Engine;
 use wasm_junction::{
     App, Call, CallError, CallErrorKind, Component, Event, InvocationOutcome, Middleware, Next,
-    Response, Val, Vals,
+    Response, Val,
 };
 
 use crate::runner::{expect_pending, expect_resource_drops, expect_sessions, load_session_signer};
@@ -139,7 +140,7 @@ impl Middleware for AuditTrailer {
 }
 
 /// Polls `call` until `reached` holds, failing if the call completes first.
-pub(crate) async fn drive_until<F: Future<Output = Result<Vals, CallError>>>(
+pub(crate) async fn drive_until<T: Debug, F: Future<Output = Result<T, CallError>>>(
     mut call: Pin<&mut F>,
     point: &str,
     reached: impl Fn() -> bool,

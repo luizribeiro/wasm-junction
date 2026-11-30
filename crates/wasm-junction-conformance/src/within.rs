@@ -5,12 +5,13 @@ use wasm_junction::__engine::Engine;
 use wasm_junction::{App, AppBuilder, CallContext, CallError};
 
 use crate::host::lock_or_recover;
+use crate::parked::{HELD, HeldCalls, drop_at_parked_decoration, holding};
 use crate::relink_bindings::gate;
 use crate::relink_bindings::session_client::SessionClient;
-use crate::runner::{expect_sessions, reload_component};
+use crate::runner::{expect_resource_drops, expect_sessions, reload_component};
 use crate::translator::Translator;
 use crate::{
-    FixtureError, RoutedHost, SessionId, SessionKeys, session_signer_component,
+    FixtureError, RoutedHost, SessionId, SessionKeys, Trace, session_signer_component,
     translator_component,
 };
 
@@ -44,6 +45,7 @@ impl gate::Host for TranslatingGate {
 struct GatedSigner {
     signer: SessionClient,
     keys: SessionKeys,
+    host: RoutedHost,
     translations: Arc<Mutex<Vec<String>>>,
     _app: App,
 }
@@ -55,9 +57,10 @@ impl GatedSigner {
         continues_the_invocation: bool,
     ) -> Result<Self, FixtureError> {
         let app = builder.build().map_err(FixtureError::source)?;
+        let host = RoutedHost::default();
         let translator = app
             .load("translator", reload_component(translator_component())?)
-            .link(RoutedHost::default().provided())
+            .link(host.clone().provided())
             .await
             .map_err(FixtureError::source)?
             .get::<Translator>()
@@ -81,6 +84,7 @@ impl GatedSigner {
         Ok(Self {
             signer,
             keys,
+            host,
             translations,
             _app: app,
         })
@@ -164,4 +168,42 @@ pub async fn run_provider_starting_a_fresh_invocation(
              {translations:?}"
         )))
     }
+}
+
+/// Drops a signer's call while its gate provider awaits a translation whose decoration waits to be
+/// reviewed.
+///
+/// The provider's future owns the translation, so dropping the signer's call drops it whether or
+/// not the provider continued the invocation: its parked decoration is dropped and never reaches
+/// the provider, the translator's invocation ends before the signer's, both as cancelled, and the
+/// session the signer held is dropped once.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if setup fails, the cleanup happens in another order, the provider
+/// decorates the dropped text, or the session is not dropped exactly once.
+pub async fn run_dropped_call_awaited_by_a_provider(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let held = HeldCalls::decorations();
+    let trace = Trace::default();
+    let gated = GatedSigner::new(
+        holding(engine, &[&held]).middleware(trace.clone()),
+        HELD,
+        true,
+    )
+    .await?;
+    drop_at_parked_decoration(
+        gated.signer.keep_across_gate(),
+        &held,
+        &gated.host,
+        &[
+            "decoration dropped",
+            "end translator Cancelled",
+            "end signer Cancelled",
+        ],
+    )
+    .await?;
+    expect_sessions(&gated.keys, [1, 0, 1])?;
+    expect_resource_drops(&trace, 1)
 }

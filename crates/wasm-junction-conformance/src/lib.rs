@@ -95,7 +95,8 @@ pub use unloaded::{
 };
 pub use value_stream_host::ValueStreamHost;
 pub use within::{
-    run_provider_continuing_its_invocation, run_provider_starting_a_fresh_invocation,
+    run_dropped_call_awaited_by_a_provider, run_provider_continuing_its_invocation,
+    run_provider_starting_a_fresh_invocation,
 };
 
 /// The fixture's types-only interface.

@@ -35,10 +35,10 @@ use wasm_junction_conformance::{
     reload_v3_component, resource_component, run, run_chain_relink_then_unload,
     run_component_link_signature_mismatch, run_consent_gate,
     run_consumer_reload_signature_mismatch, run_cycle, run_dropped_call,
-    run_dropped_call_into_a_reloaded_component, run_dropped_nested_call, run_dropped_reload,
-    run_dropped_session_holder, run_dropped_sessions_in_flight,
-    run_dropped_stream_reader_after_reload, run_dropped_stream_transfer, run_failed_relinks,
-    run_failed_reloads, run_forced_break_and_heal,
+    run_dropped_call_awaited_by_a_provider, run_dropped_call_into_a_reloaded_component,
+    run_dropped_nested_call, run_dropped_reload, run_dropped_session_holder,
+    run_dropped_sessions_in_flight, run_dropped_stream_reader_after_reload,
+    run_dropped_stream_transfer, run_failed_relinks, run_failed_reloads, run_forced_break_and_heal,
     run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
     run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
     run_many_parked_async_calls, run_many_parked_async_calls_then_unload,
@@ -177,6 +177,14 @@ fn a_session_refused_after_it_was_opened_is_dropped_once() {
 #[test]
 fn a_dropped_call_ends_the_component_it_called_first() {
     block_on(run_dropped_nested_call(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn a_dropped_call_cancels_the_call_its_provider_awaits_first() {
+    block_on(run_dropped_call_awaited_by_a_provider(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
 }
 
 #[test]

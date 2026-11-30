@@ -1,3 +1,4 @@
+use std::fmt::Debug;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -196,29 +197,40 @@ pub async fn run_dropped_nested_call(engine: impl Engine + 'static) -> Result<()
     let held = HeldCalls::decorations();
     let host = RoutedHost::default();
     let (_app, writer, _translator) = routed_app(holding(engine, &[&held]), &host).await?;
-    {
-        let call = writer.call(WRITER, "write", vec![Val::from(HELD)]);
-        let mut call = std::pin::pin!(call);
-        drive_until(call.as_mut(), "the parked decoration", || {
-            held.parked() == 1
-        })
-        .await?;
-    }
-    expect_journal(
+    drop_at_parked_decoration(
+        writer.call(WRITER, "write", vec![Val::from(HELD)]),
         &held,
+        &host,
         &[
             "decoration dropped",
             "end translator Cancelled",
             "end writer Cancelled",
         ],
-    )?;
-    held.release();
-    if !host.callers().is_empty() {
-        return Err(FixtureError::new(
-            "the provider decorated the dropped call's text",
-        ));
+    )
+    .await
+}
+
+/// Drops `call` once a decoration under it is parked in `held`, checks that the journal then
+/// reads `journal`, and releases the decoration, which must never reach `host`.
+pub(crate) async fn drop_at_parked_decoration<T: Debug>(
+    call: impl Future<Output = Result<T, CallError>>,
+    held: &HeldCalls,
+    host: &RoutedHost,
+    journal: &[&str],
+) -> Result<(), FixtureError> {
+    {
+        let call = std::pin::pin!(call);
+        drive_until(call, "the parked decoration", || held.parked() == 1).await?;
     }
-    Ok(())
+    expect_journal(held, journal)?;
+    held.release();
+    if host.callers().is_empty() {
+        Ok(())
+    } else {
+        Err(FixtureError::new(
+            "the provider decorated the dropped call's text",
+        ))
+    }
 }
 
 pub(crate) type PendingCall<'a> = Pin<Box<dyn Future<Output = Result<Vals, CallError>> + 'a>>;
