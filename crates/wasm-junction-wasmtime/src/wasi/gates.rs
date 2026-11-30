@@ -808,7 +808,7 @@ fn resource_to_val<T>(resource: &Resource<T>, interface: &str, name: &str) -> Va
 
 fn resource_from_val<T>(value: Val, interface: &str, name: &str) -> Result<Resource<T>, CallError> {
     match value {
-        Val::Resource(resource) if resource.interface() == interface && resource.name() == name => {
+        Val::Resource(resource) if resource.__has_type(interface, name) => {
             Ok(match resource.ownership() {
                 ResourceOwnership::Own => Resource::new_own(resource.id()),
                 ResourceOwnership::Borrow => Resource::new_borrow(resource.id()),

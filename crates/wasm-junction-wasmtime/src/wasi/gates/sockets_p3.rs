@@ -58,7 +58,7 @@ pub(super) fn drop_owned_resource(
     store: &mut StoreData,
     resource: &JunctionResource,
 ) -> wasmtime::Result<bool> {
-    if resource.interface() != INTERFACE || resource.name() != TCP_SOCKET {
+    if !resource.__has_type(INTERFACE, TCP_SOCKET) {
         return Ok(false);
     }
     let invocation = store

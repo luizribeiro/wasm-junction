@@ -136,7 +136,7 @@ impl<T: HttpResource> TryFrom<HttpVal> for Resource<T> {
         let Val::Resource(resource) = value.0 else {
             return Err(shape(T::NAME));
         };
-        if resource.interface() != T::INTERFACE || resource.name() != T::NAME {
+        if !resource.__has_type(T::INTERFACE, T::NAME) {
             return Err(shape(T::NAME));
         }
         Ok(match resource.ownership() {
