@@ -13,8 +13,14 @@ impl Generator<'_> {
         functions: impl Iterator<Item = &'a Function>,
     ) -> syn::Result<TokenStream> {
         let handle = handle_ident(interface)?;
+        let functions = functions.collect::<Vec<_>>();
         let methods = functions
+            .iter()
             .map(|function| self.handle_method(function))
+            .collect::<syn::Result<Vec<_>>>()?;
+        let calls = functions
+            .iter()
+            .map(|function| call_ident(&function.name))
             .collect::<syn::Result<Vec<_>>>()?;
         Ok(quote! {
             #[doc = concat!("A typed handle for a component's `", #interface, "` export.")]
@@ -47,6 +53,10 @@ impl Generator<'_> {
 
                 fn from_loaded(handle: ::wasm_junction::__private::Handle) -> Self {
                     Self { handle }
+                }
+
+                fn __signatures() -> ::std::vec::Vec<::wasm_junction::Signature> {
+                    ::std::vec![#(call::#calls::signature(),)*]
                 }
             }
         })

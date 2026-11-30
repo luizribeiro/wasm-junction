@@ -2337,6 +2337,13 @@ pub trait InterfaceHandle: Sized {
     #[doc(hidden)]
     #[must_use]
     fn from_loaded(handle: Handle) -> Self;
+
+    /// Returns the signature of each function the handle calls.
+    #[doc(hidden)]
+    #[must_use]
+    fn __signatures() -> Vec<Signature> {
+        Vec::new()
+    }
 }
 
 /// A failure to load, relink, reload, or unload a component.

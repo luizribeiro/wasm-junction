@@ -4,7 +4,7 @@
 
 mod support;
 
-use wasm_junction::{App, CallContext, Component};
+use wasm_junction::{App, CallContext, Component, InterfaceHandle};
 
 wasm_junction::bindgen!({ path: "tests/fixtures/handles/wit" });
 
@@ -73,4 +73,36 @@ fn handles_encode_borrowed_arguments_and_decode_every_result_shape() {
     );
     assert_eq!(support::block_on(handle.with_("value")).unwrap(), "value");
     assert_eq!(support::block_on(handle.within_("scope")).unwrap(), "scope");
+}
+
+#[test]
+fn handles_declare_the_signature_of_every_function_they_call() {
+    let signatures = <summaries::Summaries as InterfaceHandle>::__signatures();
+
+    let functions = signatures
+        .iter()
+        .map(wasm_junction::Signature::function)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        functions,
+        [
+            "summarize",
+            "accepted",
+            "rejected",
+            "f",
+            "g",
+            "inspect",
+            "context",
+            "clone",
+            "from-loaded",
+            "with",
+            "within",
+        ]
+    );
+    assert!(
+        signatures
+            .iter()
+            .all(|signature| signature.interface() == summaries::INTERFACE)
+    );
+    assert_eq!(signatures[0].params().len(), 5);
 }
