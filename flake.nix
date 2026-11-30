@@ -231,7 +231,20 @@
             stages = [ "pre-push" ];
           };
         };
+        regalLint = pkgs.writeShellApplication {
+          name = "regal-lint";
+          runtimeInputs = [ pkgs.regal ];
+          text = ''
+            REGAL_DISABLE_VERSION_CHECK=true regal lint examples/assistant
+          '';
+        };
         toolingHooks = {
+          regal = {
+            enable = true;
+            entry = "${regalLint}/bin/regal-lint";
+            files = "^examples/assistant/.*\\.rego$";
+            pass_filenames = false;
+          };
           typescript = {
             enable = true;
             entry = "${typescriptCheck}/bin/typescript-check";
@@ -262,10 +275,12 @@
               pkgs.nodejs_24
               pkgs.playwright-driver
               pkgs.wasm-bindgen-cli
+              pkgs.regal
               typescriptCheck
             ]
             ++ gitHooks.enabledPackages;
             PLAYWRIGHT_NODE_PATH = "${pkgs.playwright-driver}";
+            REGAL_DISABLE_VERSION_CHECK = "true";
             inherit (gitHooks) shellHook;
           });
           # NixOS can't run the generic Linux browsers Playwright downloads.

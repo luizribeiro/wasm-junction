@@ -128,6 +128,8 @@ label_after_write := joined(input.label, draft_label(request.path, input.drafts)
 
 default private_data_hosts := set()
 
+# The host supplies PRIVATE_DATA_HOSTS as data when it loads the policy.
+# regal ignore:unresolved-reference
 private_data_hosts := data.private_data_hosts
 
 release(tag, host, remember) := {
@@ -196,6 +198,8 @@ act(item, sources) := {
 	"sources": sort(sources),
 }
 
+# Each concern describes its own questions, in its own section.
+# regal ignore:messy-rule
 describe(question) := sprintf("conversation includes content from %s", [concat(", ", question.sources)]) if {
 	question.kind == "act"
 }

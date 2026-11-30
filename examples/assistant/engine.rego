@@ -2,6 +2,8 @@ package assistant
 
 # Engine: the decision ladder, labels and helpers that every section of the policy shares.
 
+# The host supplies the model host as data when it loads the policy.
+# regal ignore:unresolved-reference
 model_host := data.model_host
 
 # METADATA
