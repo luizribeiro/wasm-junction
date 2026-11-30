@@ -46,7 +46,7 @@ wasmtime-wasi-http = { version = "51.0.0", default-features = false, features = 
 
 [dev-dependencies]
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "test-util", "time"] }
 wasm-junction = { path = "../wasm-junction", default-features = false, features = ["wasi"] }
 wasm-junction-conformance = { path = "../wasm-junction-conformance" }
 wasm-junction-test-guests = { path = "../wasm-junction-test-guests" }

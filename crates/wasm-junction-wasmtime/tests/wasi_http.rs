@@ -262,6 +262,47 @@ fn empty_get_observes_response_body_timeout() {
     assert!(server.finish().starts_with("GET /empty HTTP/1.1\r\n"));
 }
 
+/// Approves each send a day after the guest made it, in paused time, as a consent prompt
+/// answered the next morning would.
+struct ApproveNextDay;
+
+impl Middleware for ApproveNextDay {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        if call.interface() == "wasi:http/client@0.3.0" && call.function() == "send" {
+            let request_timeout = tokio::time::Instant::now() + Duration::from_secs(1);
+            tokio::time::pause();
+            tokio::time::sleep(Duration::from_hours(24)).await;
+            tokio::time::resume();
+            assert!(
+                tokio::time::Instant::now() > request_timeout,
+                "the paused clock never jumped past the request's timeouts"
+            );
+        }
+        next.run(call).await
+    }
+}
+
+#[test]
+fn send_approved_a_day_later_starts_its_timeouts_on_approval() {
+    let server = HttpServer::start(b"approved");
+    let app = load(ApproveNextDay);
+    let timeout = u64::try_from(Duration::from_secs(1).as_nanos()).unwrap();
+
+    let result = block_on(app.call(
+        EXPORT,
+        "empty-request",
+        vec![
+            Val::from(server.authority()),
+            Val::from("/empty"),
+            Val::Option(Some(Box::new(Val::from(timeout)))),
+        ],
+    ))
+    .unwrap();
+
+    assert_eq!(result, [Val::from("200:approved")]);
+    assert!(server.finish().starts_with("GET /empty HTTP/1.1\r\n"));
+}
+
 #[test]
 fn early_response_does_not_silently_truncate_request_body() {
     const BODY_SIZE: usize = 512 * 1024;
