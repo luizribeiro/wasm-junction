@@ -1,7 +1,7 @@
 use std::future::Future;
 
 use tokio::sync::{mpsc, oneshot};
-use wasm_junction::{Call, CallError, Middleware, Next, Response};
+use wasm_junction::{Call, CallError, CallErrorKind, Middleware, Next, Response};
 
 use super::{Event, Policy, Verdict, Why};
 use crate::console::{ConsentRequest, Console};
@@ -77,7 +77,7 @@ impl PolicyMiddleware {
                 if !effect.is_empty() && (self.verbose || !self.routine(&event)) {
                     self.trace(&format!("  · {effect}   allowed"))?;
                 }
-                next(call).await
+                self.run(&event, call, next).await
             }
             Verdict::Deny(why) => self.refuse(&why, "denied"),
             Verdict::Ask(why, consent_keys) => {
@@ -104,11 +104,23 @@ impl PolicyMiddleware {
                     .approve(&event, &consent_keys)
                     .map_err(CallError::trap)?
                 {
-                    Verdict::Allow(_) => next(call).await,
+                    Verdict::Allow(_) => self.run(&event, call, next).await,
                     Verdict::Ask(why, _) | Verdict::Deny(why) => self.refuse(&why, "denied"),
                 }
             }
         }
+    }
+
+    async fn run<F, T, R>(&self, event: &Event, call: Call, next: F) -> Result<R, CallError>
+    where
+        F: FnOnce(Call) -> T,
+        T: Future<Output = Result<R, CallError>>,
+    {
+        let result = next(call).await;
+        if !matches!(&result, Err(error) if error.kind() == CallErrorKind::Refused) {
+            self.policy.record(event).map_err(CallError::trap)?;
+        }
+        result
     }
 }
 

@@ -3,7 +3,6 @@ package assistant
 # Normalization: each raw WASI or component call becomes one request with an action.
 
 request := normalize(input.event)
-history_requests := [normalize(event) | some event in input.history]
 
 normalize(event) := {"caller": event.caller, "action": open_action(event), "path": event.arguments[2]} if {
 	open_at(event)

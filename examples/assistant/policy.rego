@@ -73,40 +73,29 @@ deny contains sprintf("%s is secret", [request.path]) if {
 	request.path in secret_paths
 }
 
-# Provenance: what this turn's allowed calls bring into the conversation. Reading a private
-# file or a draft adds its path, and a draft or a web or weather response adds a source.
+# Provenance: what a call brings into the conversation once it returns, ok or error.
+# Reading a private file or a draft brings its path, and a web or weather response brings
+# its source.
 
-turn_private contains earlier.path if {
-	some earlier in history_requests
-	reads_file(earlier)
-	under(earlier.path, private_dir)
+incoming contains private_label(request.path) if {
+	reads_file(request)
+	under(request.path, private_dir)
 }
 
-turn_private contains earlier.path if {
-	some earlier in history_requests
-	reads_file(earlier)
-	under(earlier.path, drafts_dir)
+incoming contains label({request.path}, {request.path}) if {
+	reads_file(request)
+	under(request.path, drafts_dir)
 }
 
-turn_untrusted contains earlier.path if {
-	some earlier in history_requests
-	reads_file(earlier)
-	under(earlier.path, drafts_dir)
+incoming contains untrusted_label(request.host) if {
+	request.action == "http.request"
+	request.caller == "web-tools"
 }
 
-turn_untrusted contains earlier.host if {
-	some earlier in history_requests
-	earlier.action == "http.request"
-	earlier.caller == "web-tools"
+incoming contains untrusted_label("weather-tools") if {
+	request.action == "http.request"
+	request.caller == "weather-tools"
 }
-
-turn_untrusted contains "weather-tools" if {
-	some earlier in history_requests
-	earlier.action == "http.request"
-	earlier.caller == "weather-tools"
-}
-
-turn_label := {"private": turn_private, "untrusted": turn_untrusted}
 
 # Confidentiality: private data may leave only for hosts allowed to receive it. A host may
 # receive it if it's a private-data host or you said yes. A yes to the agent's request to

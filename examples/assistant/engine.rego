@@ -42,6 +42,22 @@ deny contains reason if {
 host_allowed(hosts, host) if "*" in hosts
 host_allowed(hosts, host) if host in hosts
 
+# METADATA
+# description: What input.event brought into the conversation once it returned.
+# entrypoint: true
+recorded := {"incoming": union_of(incoming)}
+
+label(private, untrusted) := {"private": private, "untrusted": untrusted}
+
+private_label(tag) := label({tag}, set())
+
+untrusted_label(source) := label(set(), {source})
+
+union_of(labels) := label(
+	{tag | some part in labels; some tag in part.private},
+	{source | some part in labels; some source in part.untrusted},
+)
+
 reads_file(item) if item.action in {"fs.read", "fs.read-write"}
 writes_file(item) if item.action in {"fs.write", "fs.read-write"}
 

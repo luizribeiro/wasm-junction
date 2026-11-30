@@ -5,18 +5,9 @@ use std::collections::BTreeSet;
 use super::{Decision, Event, Label, State};
 
 pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, String> {
-    let mut label = state
-        .conversation
-        .iter()
-        .fold(Label::default(), |mut label, turn| {
-            label.join(turn);
-            label
-        });
-    label.join(&turn_label(state)?);
     let input = serde_json::json!({
         "event": event.json(),
-        "history": state.turn.iter().map(Event::json).collect::<Vec<_>>(),
-        "label": label.json(),
+        "label": state.label().json(),
         "approved": state.approved,
         "refused": state.refused,
     });
@@ -52,14 +43,18 @@ pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, Str
     })
 }
 
-pub(super) fn turn_label(state: &mut State) -> Result<Label, String> {
+pub(super) fn incoming(state: &mut State, event: &Event) -> Result<Label, String> {
     let input = serde_json::json!({
-        "history": state.turn.iter().map(Event::json).collect::<Vec<_>>(),
+        "event": event.json(),
+        "label": state.label().json(),
     });
-    let value = evaluate_rule(state, &input, "turn_label")?;
+    let recorded = evaluate_rule(state, &input, "recorded")?;
+    let incoming = recorded
+        .get("incoming")
+        .ok_or_else(|| "policy recorded nothing incoming".to_owned())?;
     Ok(Label {
-        private: strings(&value, "private")?,
-        untrusted: strings(&value, "untrusted")?,
+        private: strings(incoming, "private")?,
+        untrusted: strings(incoming, "untrusted")?,
     })
 }
 

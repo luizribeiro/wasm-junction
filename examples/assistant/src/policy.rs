@@ -41,8 +41,8 @@ pub(crate) struct Policy {
 
 pub(super) struct State {
     engine: Engine,
-    turn: Vec<Event>,
-    conversation: Vec<Label>,
+    conversation: Label,
+    turn: Label,
     approved: BTreeSet<String>,
     refused: BTreeSet<String>,
 }
@@ -102,8 +102,8 @@ impl Policy {
         Ok(Self {
             inner: Arc::new(Mutex::new(State {
                 engine,
-                turn: Vec::new(),
-                conversation: Vec::new(),
+                conversation: Label::default(),
+                turn: Label::default(),
                 approved: BTreeSet::new(),
                 refused: BTreeSet::new(),
             })),
@@ -125,7 +125,7 @@ impl Policy {
             consent: BTreeSet::new(),
             remember: false,
         });
-        Ok(apply(&mut state, event, decision))
+        Ok(apply(decision))
     }
 
     pub(crate) fn approve(
@@ -149,7 +149,14 @@ impl Policy {
         if decision.verdict != "allow" || !decision.remember {
             state.approved.retain(|key| !added.contains(key));
         }
-        Ok(apply(&mut state, event, decision))
+        Ok(apply(decision))
+    }
+
+    pub(crate) fn record(&self, event: &Event) -> Result<(), String> {
+        let mut state = self.inner.lock().map_err(|error| error.to_string())?;
+        let incoming = decision::incoming(&mut state, event)?;
+        state.turn.join(&incoming);
+        Ok(())
     }
 
     pub(crate) fn reject(&self, consent: &BTreeSet<String>) -> Result<(), String> {
@@ -160,39 +167,43 @@ impl Policy {
 
     pub(crate) fn begin_turn(&self) -> Result<(), String> {
         let mut state = self.inner.lock().map_err(|error| error.to_string())?;
-        state.turn.clear();
+        state.turn = Label::default();
         state.refused.clear();
         Ok(())
     }
 
     pub(crate) fn end_turn(&self, keep: bool) -> Result<(), String> {
         let mut state = self.inner.lock().map_err(|error| error.to_string())?;
+        let turn = std::mem::take(&mut state.turn);
         if keep {
-            let label = decision::turn_label(&mut state)?;
-            state.conversation.push(label);
+            state.conversation.join(&turn);
         }
-        state.turn.clear();
         state.refused.clear();
         Ok(())
     }
 }
 
-fn apply(state: &mut State, event: &Event, decision: Decision) -> Verdict {
+fn apply(decision: Decision) -> Verdict {
     let why = Why {
         effect: decision.effect,
         reasons: decision.reasons,
     };
     match decision.verdict.as_str() {
-        "allow" => {
-            state.turn.push(event.clone());
-            Verdict::Allow(why.effect)
-        }
+        "allow" => Verdict::Allow(why.effect),
         "ask" => Verdict::Ask(why, decision.consent),
         "deny" => Verdict::Deny(why),
         verdict => Verdict::Deny(Why {
             effect: "evaluate policy".into(),
             reasons: vec![format!("policy returned unknown verdict {verdict}")],
         }),
+    }
+}
+
+impl State {
+    fn label(&self) -> Label {
+        let mut label = self.conversation.clone();
+        label.join(&self.turn);
+        label
     }
 }
 

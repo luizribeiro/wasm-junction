@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Cursor;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use wasm_junction::{Call, CallErrorKind, Caller, Signature, Val, ValType, wasi};
+use wasm_junction::{Call, CallError, CallErrorKind, Caller, Signature, Val, ValType, wasi};
 
 use super::event::{TestFacts, value_text};
 use super::{Event, Policy, PolicyMiddleware, Verdict, Why};
@@ -969,7 +969,11 @@ fn load_policy(private_data_hosts: &[&str]) -> Policy {
 }
 
 fn run(policy: &Policy, event: &Event) -> Verdict {
-    policy.decide(event).unwrap()
+    let verdict = policy.decide(event).unwrap();
+    if matches!(verdict, Verdict::Allow(_)) {
+        policy.record(event).unwrap();
+    }
+    verdict
 }
 
 fn private_conversation() -> Policy {
@@ -1068,6 +1072,57 @@ async fn middleware_owns_policy_and_handles_consent() {
             CallErrorKind::Refused
         );
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn labels_what_a_call_brings_in_once_it_ran() {
+    for (failure, labelled) in [
+        (CallError::trap("disk read failed"), true),
+        (CallError::refused("refused further down"), false),
+    ] {
+        let policy = load_policy(&[]);
+        let console = Console::new(Cursor::new(Vec::<u8>::new()), std::io::sink());
+        let middleware =
+            PolicyMiddleware::new(policy.clone(), console, "model.example".into(), false);
+        let model = http_send("agent", "model.example");
+        let read = filesystem_call("notes-tools", "private/diary.md", &["read"]);
+        let during = policy.clone();
+        let result = middleware
+            .enforce(read, |_| async move {
+                assert!(matches!(during.decide(&model), Ok(Verdict::Allow(_))));
+                Err::<Vec<Val>, _>(failure)
+            })
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            matches!(
+                policy.decide(&http_send("agent", "model.example")),
+                Ok(Verdict::Ask(..))
+            ),
+            labelled
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn records_nothing_for_a_call_dropped_before_it_returned() {
+    let policy = load_policy(&[]);
+    let console = Console::new(Cursor::new(Vec::<u8>::new()), std::io::sink());
+    let middleware = PolicyMiddleware::new(policy.clone(), console, "model.example".into(), false);
+    let read = filesystem_call("notes-tools", "private/diary.md", &["read"]);
+    let mut pending = Box::pin(middleware.enforce(read, |_| {
+        std::future::pending::<Result<Vec<Val>, CallError>>()
+    }));
+    tokio::select! {
+        biased;
+        _ = &mut pending => unreachable!("the read never returns"),
+        () = std::future::ready(()) => {}
+    }
+    drop(pending);
+    assert!(matches!(
+        policy.decide(&http_send("agent", "model.example")),
+        Ok(Verdict::Allow(_))
+    ));
 }
 
 #[tokio::test(flavor = "current_thread")]
