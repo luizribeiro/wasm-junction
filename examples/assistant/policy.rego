@@ -144,12 +144,14 @@ ask contains reason if {
 
 # Integrity: untrusted content can steer the model, so its consequential choices (writing
 # a note, fetching a URL it picked, or any tool not listed as read-only) wait for you while
-# such content is in the conversation. A yes covers one call.
+# such content is in the conversation. A URL you typed yourself is not the model's choice.
+# A yes covers one call.
 
 ask contains reason if {
 	request.action == "tool.call"
 	request.caller == "agent"
 	not request.tool in read_only_tools
+	not url_typed_by_user
 	some source in input.label.untrusted
 	reason := sprintf("conversation includes content from %s", [source])
 }
@@ -158,4 +160,16 @@ read_only_tools := {
 	"notes-tools.list-notes",
 	"notes-tools.read-note",
 	"weather-tools.get-weather",
+}
+
+url_typed_by_user if {
+	request.tool == "web-tools.fetch"
+	request.arguments[0] in typed_urls
+}
+
+typed_urls contains url if {
+	some message in input.user_messages
+	some word in split(strings.replace_n({"\n": " ", "\r": " ", "\t": " "}, message), " ")
+	url := trim(word, `.,;:!?)("'<>`)
+	url != ""
 }

@@ -10,6 +10,7 @@ pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, Str
         "label": state.label().json(),
         "approved": state.approved,
         "refused": state.refused,
+        "user_messages": state.user_messages,
     });
     let value = evaluate_rule(state, &input, "decision")?;
     let text = |name: &str| {

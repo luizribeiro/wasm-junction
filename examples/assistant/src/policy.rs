@@ -46,6 +46,7 @@ pub(super) struct State {
     drafts: BTreeMap<String, Label>,
     approved: BTreeSet<String>,
     refused: BTreeSet<String>,
+    user_messages: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -108,6 +109,7 @@ impl Policy {
                 drafts: BTreeMap::new(),
                 approved: BTreeSet::new(),
                 refused: BTreeSet::new(),
+                user_messages: Vec::new(),
             })),
             base: path.parent().unwrap_or_else(|| Path::new(".")).to_owned(),
             environment,
@@ -168,8 +170,9 @@ impl Policy {
         Ok(())
     }
 
-    pub(crate) fn begin_turn(&self) -> Result<(), String> {
+    pub(crate) fn begin_turn(&self, message: &str) -> Result<(), String> {
         let mut state = self.inner.lock().map_err(|error| error.to_string())?;
+        state.user_messages.push(message.to_owned());
         state.turn = Label::default();
         state.refused.clear();
         Ok(())
@@ -180,6 +183,8 @@ impl Policy {
         let turn = std::mem::take(&mut state.turn);
         if keep {
             state.conversation.join(&turn);
+        } else {
+            state.user_messages.pop();
         }
         state.refused.clear();
         Ok(())

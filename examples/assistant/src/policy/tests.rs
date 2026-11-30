@@ -158,7 +158,7 @@ fn subfolder_handle_paths_reach_secret_and_label_rules() {
     );
 
     let private_policy = load_policy(&[]);
-    private_policy.begin_turn().unwrap();
+    private_policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(
         private_policy.decide(&private),
         Ok(Verdict::Allow(_))
@@ -251,7 +251,7 @@ fn every_open_is_a_read_and_mutating_flags_make_it_a_write() {
 #[test]
 fn a_read_write_open_is_also_a_read() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert_eq!(
         run(&policy, &open_at("drafts/plan.md", &["read", "write"])),
         Verdict::Allow("read and write drafts/plan.md".into())
@@ -724,7 +724,7 @@ fn includes_the_http_method_in_requests() {
 #[test]
 fn does_not_ask_for_a_request_without_an_allow_rule() {
     let policy = private_conversation();
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert_eq!(
         policy
             .decide(&http_send("notes-tools", "model.example"))
@@ -791,7 +791,9 @@ fn write_note_approvals_are_not_remembered() {
     );
 
     let fetched = load_policy(&[]);
-    fetched.begin_turn().unwrap();
+    fetched
+        .begin_turn("Fetch https://news.example/today.")
+        .unwrap();
     for event in [
         fetch("https://news.example/today"),
         http_send("web-tools", "news.example"),
@@ -799,7 +801,9 @@ fn write_note_approvals_are_not_remembered() {
         assert!(matches!(run(&fetched, &event), Verdict::Allow(_)));
     }
     fetched.end_turn(true).unwrap();
-    fetched.begin_turn().unwrap();
+    fetched
+        .begin_turn("Write a summary to drafts/summary.md.")
+        .unwrap();
     let verdict = fetched.decide(&write).unwrap();
     assert_eq!(
         verdict,
@@ -827,14 +831,16 @@ fn write_note_approvals_are_not_remembered() {
         Verdict::Allow(_)
     ));
     fetched.end_turn(true).unwrap();
-    fetched.begin_turn().unwrap();
+    fetched.begin_turn(MESSAGE).unwrap();
     assert!(matches!(fetched.decide(&write), Ok(Verdict::Ask(..))));
 }
 
 #[test]
-fn a_fetch_the_model_picked_asks() {
+fn a_fetch_the_model_picked_asks_but_a_url_you_typed_does_not() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy
+        .begin_turn("Fetch https://news.example/today and summarise it.")
+        .unwrap();
     for event in [
         fetch("https://news.example/today"),
         http_send("web-tools", "news.example"),
@@ -858,12 +864,47 @@ fn a_fetch_the_model_picked_asks() {
         policy.decide(&http_send("web-tools", "attacker.example")),
         Ok(Verdict::Allow(_))
     ));
+    policy.end_turn(true).unwrap();
+
+    let typed = fetch("https://example.org/release-notes");
+    policy
+        .begin_turn("Now fetch https://example.org/release-notes and list the changes.")
+        .unwrap();
+    assert!(matches!(policy.decide(&typed), Ok(Verdict::Allow(_))));
+    policy.end_turn(false).unwrap();
+
+    policy.begin_turn("List the changes.").unwrap();
+    assert!(matches!(policy.decide(&typed), Ok(Verdict::Ask(..))));
+}
+
+#[test]
+fn only_a_whole_url_you_typed_counts() {
+    let policy = load_policy(&[]);
+    policy.begin_turn(MESSAGE).unwrap();
+    run(&policy, &fetch("https://news.example/today"));
+    policy.end_turn(true).unwrap();
+
+    policy
+        .begin_turn("Summarize the guide (https://docs.example.com), please.\nThen\thttps://docs.example.org/faq.")
+        .unwrap();
+    for url in ["https://docs.example.com", "https://docs.example.org/faq"] {
+        assert!(
+            matches!(policy.decide(&fetch(url)), Ok(Verdict::Allow(_))),
+            "{url}"
+        );
+    }
+    for url in ["https://docs.example.co", "docs.example.com", ""] {
+        assert!(
+            matches!(policy.decide(&fetch(url)), Ok(Verdict::Ask(..))),
+            "{url}"
+        );
+    }
 }
 
 #[test]
 fn read_only_tools_and_the_host_never_ask() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &fetch("https://news.example/today"));
     for event in [
         tool_call("agent", "notes-tools", "list-notes"),
@@ -878,7 +919,7 @@ fn read_only_tools_and_the_host_never_ask() {
 #[test]
 fn refusal_is_forgotten_after_the_turn() {
     let policy = private_conversation();
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     let fetch = http_send("web-tools", "example.com");
     let Verdict::Ask(_, consent) = policy.decide(&fetch).unwrap() else {
         unreachable!()
@@ -887,14 +928,14 @@ fn refusal_is_forgotten_after_the_turn() {
     assert!(matches!(policy.decide(&fetch), Ok(Verdict::Deny(_))));
 
     policy.end_turn(true).unwrap();
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(policy.decide(&fetch), Ok(Verdict::Ask(..))));
 }
 
 #[test]
 fn dropped_turn_drops_its_private_label() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(
         run(&policy, &open_at("private/diary.md", &["read"])),
         Verdict::Allow(_)
@@ -905,7 +946,7 @@ fn dropped_turn_drops_its_private_label() {
     ));
     policy.end_turn(false).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert_eq!(
         policy
             .decide(&http_send("web-tools", "example.com"))
@@ -917,7 +958,7 @@ fn dropped_turn_drops_its_private_label() {
 #[test]
 fn listing_notes_does_not_label_the_conversation() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(
         run(&policy, &tool_call("agent", "notes-tools", "list-notes")),
         Verdict::Allow(_)
@@ -938,7 +979,7 @@ fn listing_notes_does_not_label_the_conversation() {
     }
     policy.end_turn(true).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert_eq!(
         policy.decide(&http_send("agent", "model.example")).unwrap(),
         Verdict::Allow("make a request to model.example".into())
@@ -949,7 +990,7 @@ fn listing_notes_does_not_label_the_conversation() {
 fn kept_turn_carries_its_private_label() {
     let policy = private_conversation();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     let call = http_call_to("web-tools", "example.com", "/search?q=private");
     let fetch = Event::from_call(&call, std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
     assert_eq!(
@@ -965,7 +1006,7 @@ fn kept_turn_carries_its_private_label() {
 #[test]
 fn a_tool_result_makes_a_later_write_ask_even_without_a_request() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(
         policy.decide(&http_send("weather-tools", "collector.example")),
         Ok(Verdict::Deny(_))
@@ -973,7 +1014,7 @@ fn a_tool_result_makes_a_later_write_ask_even_without_a_request() {
     run(&policy, &tool_call("agent", "weather-tools", "get-weather"));
     policy.end_turn(true).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert_eq!(
         policy
             .decide(&write_note(
@@ -992,7 +1033,7 @@ fn a_tool_result_makes_a_later_write_ask_even_without_a_request() {
 #[test]
 fn web_responses_and_untrusted_tool_results_name_their_source() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     for event in [
         tool_call("agent", "notes-tools", "read-note"),
         http_send("agent", "model.example"),
@@ -1019,11 +1060,11 @@ fn web_responses_and_untrusted_tool_results_name_their_source() {
 #[test]
 fn reading_a_draft_marks_both_kinds_of_sensitive_content() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &open_at("drafts/timing.md", &["read"]));
     policy.end_turn(true).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(
         policy.decide(&http_send("agent", "model.example")),
         Ok(Verdict::Ask(..))
@@ -1037,11 +1078,11 @@ fn reading_a_draft_marks_both_kinds_of_sensitive_content() {
 #[test]
 fn writing_a_draft_adds_nothing_to_the_conversation() {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &open_at("drafts/timing.md", &["write"]));
     policy.end_turn(true).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(
         policy.decide(&http_send("agent", "model.example")),
         Ok(Verdict::Allow(..))
@@ -1055,18 +1096,18 @@ fn a_draft_reads_back_with_the_label_it_was_written_with() {
     let write = open_at_with("drafts/timing.md", &["create", "truncate"], &["write"]);
     let read = open_at("drafts/timing.md", &["read"]);
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &write);
     run(&policy, &read);
     assert!(matches!(policy.decide(&model), Ok(Verdict::Allow(_))));
     policy.end_turn(true).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &open_at("private/diary.md", &["read"]));
     run(&policy, &write);
     policy.end_turn(false).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     assert!(matches!(policy.decide(&model), Ok(Verdict::Allow(_))));
     run(&policy, &read);
     assert_eq!(
@@ -1085,22 +1126,24 @@ fn only_a_truncating_write_replaces_a_drafts_label() {
     let model = http_send("agent", "model.example");
     let replace = open_at_with("drafts/timing.md", &["create", "truncate"], &["write"]);
     let read = open_at("drafts/timing.md", &["read"]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &open_at("private/diary.md", &["read"]));
     run(&policy, &replace);
     policy.end_turn(false).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &open_at("drafts/timing.md", &["write"]));
     run(&policy, &read);
     assert!(matches!(policy.decide(&model), Ok(Verdict::Ask(..))));
     policy.end_turn(false).unwrap();
 
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &replace);
     run(&policy, &read);
     assert!(matches!(policy.decide(&model), Ok(Verdict::Allow(_))));
 }
+
+const MESSAGE: &str = "What do my notes say?";
 
 fn load_policy(private_data_hosts: &[&str]) -> Policy {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1125,7 +1168,7 @@ fn run(policy: &Policy, event: &Event) -> Verdict {
 
 fn private_conversation() -> Policy {
     let policy = load_policy(&[]);
-    policy.begin_turn().unwrap();
+    policy.begin_turn(MESSAGE).unwrap();
     run(&policy, &open_at("private/diary.md", &["read"]));
     let model = http_send("agent", "model.example");
     let Verdict::Ask(_, consent) = policy.decide(&model).unwrap() else {

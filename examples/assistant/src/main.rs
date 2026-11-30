@@ -108,10 +108,11 @@ async fn repl(
         if line.trim().is_empty() {
             break;
         }
-        policy.begin_turn().map_err(std::io::Error::other)?;
+        let message = line.trim();
+        policy.begin_turn(message).map_err(std::io::Error::other)?;
         conversation.push(Message {
             role: Role::User,
-            content: line.trim().to_owned(),
+            content: message.to_owned(),
         });
         let answer = console
             .wait(agent.answer(&conversation), &mut requests)

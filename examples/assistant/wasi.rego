@@ -103,6 +103,7 @@ tool_call(event) := {
 	"action": "tool.call",
 	"tool": sprintf("%s.%s", [event.callee, event.function]),
 	"callee": event.callee,
+	"arguments": event.arguments,
 }
 
 open_action(event) := "fs.read-write" if {
