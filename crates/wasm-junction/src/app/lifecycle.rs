@@ -662,22 +662,28 @@ fn retained_links(links: &LinkTable, imports: &[String]) -> LinkTable {
         .map(|(interface, provider)| (interface.clone(), provider.clone()))
         .collect();
     #[cfg(feature = "wasi")]
-    let wasi = entries
-        .values()
-        .any(|provider| {
-            matches!(
-                provider,
-                LinkedProvider::Engine {
-                    provider: super::WASI_PROVIDER_NAME,
-                }
-            )
-        })
-        .then(|| links.wasi.clone())
-        .flatten();
+    let serves = |name: &str| {
+        entries.values().any(
+            |provider| matches!(provider, LinkedProvider::Engine { provider } if *provider == name),
+        )
+    };
+    #[cfg(feature = "wasi")]
+    let settings = (
+        links
+            .wasi
+            .clone()
+            .filter(|_| serves(crate::__engine::WASI_PROVIDER_NAME)),
+        links
+            .http
+            .clone()
+            .filter(|_| serves(crate::__engine::WASI_HTTP_PROVIDER_NAME)),
+    );
+    #[cfg(not(feature = "wasi"))]
+    let settings = (None, None);
     LinkTable {
         entries,
-        #[cfg(feature = "wasi")]
-        wasi,
+        wasi: settings.0,
+        http: settings.1,
     }
 }
 

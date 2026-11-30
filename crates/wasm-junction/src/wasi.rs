@@ -177,10 +177,27 @@ mod tests {
 /// Outgoing HTTP support implemented by the selected component engine.
 #[cfg(feature = "wasi-http")]
 pub mod http {
-    use crate::__engine::WASI_HTTP_PROVIDER_NAME;
+    use crate::__engine::WasiHttpSettings;
     use crate::Provided;
 
     pub use wasm_junction_core::wasi::http::{Method, OutgoingRequest, Scheme};
+
+    /// A configurable link to the selected engine's outgoing HTTP implementation.
+    ///
+    /// Build one with [`provider`], then pass it directly to [`crate::Load::link`],
+    /// [`crate::Reload::link`], or [`crate::Loaded::relink`]. Like [`super::WasiProvider`], its
+    /// settings belong to the component it is linked to, and a relink applies them from the next
+    /// call into that component.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct HttpProvider {
+        settings: WasiHttpSettings,
+    }
+
+    impl From<HttpProvider> for Provided {
+        fn from(provider: HttpProvider) -> Self {
+            Self::http(provider.settings)
+        }
+    }
 
     /// Returns a link to the selected engine's WASI outgoing HTTP implementation.
     ///
@@ -211,7 +228,9 @@ pub mod http {
     /// # }
     /// ```
     #[must_use]
-    pub const fn provider() -> Provided {
-        Provided::engine(WASI_HTTP_PROVIDER_NAME)
+    pub const fn provider() -> HttpProvider {
+        HttpProvider {
+            settings: WasiHttpSettings::new(),
+        }
     }
 }

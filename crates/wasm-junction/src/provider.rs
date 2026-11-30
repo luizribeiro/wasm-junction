@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+#[cfg(feature = "wasi-http")]
+use crate::__engine::WasiHttpSettings;
 #[cfg(feature = "wasi")]
 use crate::__engine::WasiSettings;
 use wasm_junction_core::{HostValueTable, ResourceIssuer};
@@ -168,17 +170,26 @@ pub(crate) enum ProvidedKind {
     #[cfg(feature = "wasi")]
     Engine {
         name: &'static str,
-        settings: Option<WasiSettings>,
+        settings: EngineSettings,
     },
+}
+
+/// The configuration a built-in engine link carries to each invocation.
+#[cfg(feature = "wasi")]
+#[derive(Clone)]
+pub(crate) enum EngineSettings {
+    Wasi(WasiSettings),
+    #[cfg(feature = "wasi-http")]
+    Http(WasiHttpSettings),
 }
 
 impl Provided {
     #[cfg(feature = "wasi-http")]
-    pub(crate) const fn engine(name: &'static str) -> Self {
+    pub(crate) const fn http(settings: WasiHttpSettings) -> Self {
         Self {
             kind: ProvidedKind::Engine {
-                name,
-                settings: None,
+                name: crate::__engine::WASI_HTTP_PROVIDER_NAME,
+                settings: EngineSettings::Http(settings),
             },
         }
     }
@@ -188,7 +199,7 @@ impl Provided {
         Self {
             kind: ProvidedKind::Engine {
                 name: crate::__engine::WASI_PROVIDER_NAME,
-                settings: Some(settings),
+                settings: EngineSettings::Wasi(settings),
             },
         }
     }
@@ -241,9 +252,7 @@ impl std::fmt::Debug for Provided {
                 .field("provider", &Arc::as_ptr(provider.get()))
                 .field("signature_count", &signatures.len()),
             #[cfg(feature = "wasi")]
-            ProvidedKind::Engine { name, settings } => debug
-                .field("engine_provider", name)
-                .field("configured", &settings.is_some()),
+            ProvidedKind::Engine { name, .. } => debug.field("engine_provider", name),
         }
         .finish()
     }

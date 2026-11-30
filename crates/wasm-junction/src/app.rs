@@ -9,17 +9,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, TryLockError};
 use std::task::{Context, Poll};
 
-#[cfg(feature = "wasi")]
-use crate::__engine::WASI_PROVIDER_NAME;
 use crate::__engine::{
     CompiledComponent, Engine, EngineEvent, ImportDispatcher, ImportTarget, InvocationContext,
-    Liveness, WasiSettings,
+    Liveness, WasiHttpSettings, WasiSettings,
 };
 use crate::__engine::{EngineCall, EngineTargetCall};
 use wasm_junction_core::CleanupPanics;
 
 use crate::component::ComponentParts;
 use crate::middleware::{CallTarget, ErasedMiddleware};
+#[cfg(feature = "wasi")]
+use crate::provider::EngineSettings;
 use crate::provider::{HostProvider, ProvidedKind, Provider};
 use crate::{
     AppEngine, BoxFuture, Call, CallContext, CallError, Caller, Component, EngineError, Event,
@@ -40,6 +40,7 @@ use nested::{find_leaf, try_for_each_leaf_mut};
 static HOST: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("host"));
 static DEFAULT_WASI: LazyLock<Arc<WasiSettings>> =
     LazyLock::new(|| Arc::new(WasiSettings::default()));
+static DEFAULT_HTTP: LazyLock<Arc<WasiHttpSettings>> = LazyLock::new(Arc::default);
 
 /// An application assembled from middleware and WebAssembly components.
 #[derive(Clone)]
@@ -581,12 +582,12 @@ impl App {
         let export = self
             .check_call_depth(&context)
             .and_then(|()| self.export_to_call(component, binding, interface, &function));
-        let (imports, wasi, signature) = match export {
+        let (imports, settings, signature) = match export {
             Ok(export) => export,
             Err(error) => return in_flight.settle(Err(error)),
         };
         let component_name = imports.component.clone();
-        let context = context.with_wasi(wasi);
+        let context = settings.apply(&context);
         let call = call_for_invocation(
             &context,
             Call::new(Caller::Host, component_name.clone(), signature, args),
@@ -613,7 +614,7 @@ impl App {
         binding: ExportBinding<'_>,
         interface: &str,
         function: &str,
-    ) -> Result<(GenerationImports, Arc<WasiSettings>, Arc<Signature>), CallError> {
+    ) -> Result<(GenerationImports, LinkSettings, Arc<Signature>), CallError> {
         let components = self.lock_components();
         let loaded = components
             .get(component)
@@ -651,7 +652,7 @@ impl App {
         }
         Ok((
             GenerationImports::new(self, loaded),
-            wasi_settings(loaded),
+            LinkSettings::of(loaded),
             signature,
         ))
     }
@@ -735,7 +736,7 @@ impl App {
                     ResolvedImport::Component {
                         callee,
                         interface,
-                        wasi,
+                        settings,
                         generation_changed,
                     },
                     expected,
@@ -743,9 +744,8 @@ impl App {
                     let name = callee.component.clone();
                     let expected =
                         expected.ok_or_else(|| missing_signature(&interface, &function))?;
-                    let context = context
-                        .descend()
-                        .with_wasi(wasi)
+                    let context = settings
+                        .apply(&context.descend())
                         .with_invocation_id(self.next_invocation_id()?);
                     self.check_call_depth(&context)?;
                     let invocation = context
@@ -1123,7 +1123,7 @@ impl App {
                         }
                     })?,
                     callee: GenerationImports::new(&caller.app, component),
-                    wasi: wasi_settings(component),
+                    settings: LinkSettings::of(component),
                     generation_changed: !Arc::ptr_eq(
                         &component.generation.validation_identity,
                         &target.validated_generation,
@@ -1221,20 +1221,6 @@ enum ResolveError {
     ComponentUnloaded(String),
 }
 
-#[cfg(feature = "wasi")]
-fn wasi_settings(component: &LoadedComponent) -> Arc<WasiSettings> {
-    component
-        .links
-        .wasi_settings()
-        .cloned()
-        .unwrap_or_else(|| DEFAULT_WASI.clone())
-}
-
-#[cfg(not(feature = "wasi"))]
-fn wasi_settings(_component: &LoadedComponent) -> Arc<WasiSettings> {
-    DEFAULT_WASI.clone()
-}
-
 fn linked_provider<'a>(
     components: &'a BTreeMap<String, LoadedComponent>,
     caller: &GenerationImports,
@@ -1264,7 +1250,7 @@ enum ResolvedImport {
     Component {
         callee: GenerationImports,
         interface: Arc<str>,
-        wasi: Arc<WasiSettings>,
+        settings: LinkSettings,
         generation_changed: bool,
     },
 }
@@ -1509,7 +1495,7 @@ impl ComponentTarget {
         Ok(Reached {
             imports: current,
             interface,
-            context: context.with_wasi(wasi_settings(loaded)),
+            context: LinkSettings::of(loaded).apply(&context),
         })
     }
 }
@@ -2782,8 +2768,25 @@ enum LinkedProvider {
 #[derive(Clone, Default)]
 struct LinkTable {
     entries: HashMap<String, LinkedProvider>,
-    #[cfg(feature = "wasi")]
     wasi: Option<Arc<WasiSettings>>,
+    http: Option<Arc<WasiHttpSettings>>,
+}
+
+/// The built-in link settings that an invocation entering a component runs with.
+#[derive(Clone)]
+struct LinkSettings {
+    wasi: Arc<WasiSettings>,
+    http: Arc<WasiHttpSettings>,
+}
+
+impl LinkSettings {
+    fn of(component: &LoadedComponent) -> Self {
+        component.links.settings()
+    }
+
+    fn apply(self, context: &InvocationContext) -> InvocationContext {
+        context.with_wasi(self.wasi).with_http(self.http)
+    }
 }
 
 impl LinkTable {
@@ -2804,9 +2807,27 @@ impl LinkTable {
         self.entries
             .retain(|interface, _| replacement.serves(interface).is_none());
         self.entries.extend(replacement.entries.clone());
-        #[cfg(feature = "wasi")]
         if replacement.wasi.is_some() {
             self.wasi.clone_from(&replacement.wasi);
+        }
+        if replacement.http.is_some() {
+            self.http.clone_from(&replacement.http);
+        }
+    }
+
+    #[cfg(feature = "wasi")]
+    fn apply(&mut self, settings: EngineSettings) {
+        match settings {
+            EngineSettings::Wasi(wasi) => self.wasi = Some(Arc::new(wasi)),
+            #[cfg(feature = "wasi-http")]
+            EngineSettings::Http(http) => self.http = Some(Arc::new(http)),
+        }
+    }
+
+    fn settings(&self) -> LinkSettings {
+        LinkSettings {
+            wasi: self.wasi.clone().unwrap_or_else(|| DEFAULT_WASI.clone()),
+            http: self.http.clone().unwrap_or_else(|| DEFAULT_HTTP.clone()),
         }
     }
 
@@ -2819,11 +2840,6 @@ impl LinkTable {
             .collect::<Vec<_>>();
         links.sort();
         links
-    }
-
-    #[cfg(feature = "wasi")]
-    fn wasi_settings(&self) -> Option<&Arc<WasiSettings>> {
-        self.wasi.as_ref()
     }
 }
 
@@ -2846,7 +2862,7 @@ impl LinkedProvider {
 fn provided_entries(
     kind: ProvidedKind,
     interfaces: &[&'static str],
-) -> (Vec<(String, LinkedProvider)>, Option<Arc<WasiSettings>>) {
+) -> (Vec<(String, LinkedProvider)>, Option<EngineSettings>) {
     match kind {
         ProvidedKind::Interface {
             interface,
@@ -2873,10 +2889,7 @@ fn provided_entries(
                     )
                 })
                 .collect(),
-            (name == WASI_PROVIDER_NAME)
-                .then_some(settings)
-                .flatten()
-                .map(Arc::new),
+            Some(settings),
         ),
     }
 }
@@ -2915,13 +2928,13 @@ fn linked_providers(
             .map_err(|provider| LifecycleError::UnsupportedLink { provider })?
             .to_vec();
         register_link(&linked, imports, &interfaces)?;
-        let (entries, wasi) = provided_entries(provided.into_kind(), &interfaces);
+        let (entries, settings) = provided_entries(provided.into_kind(), &interfaces);
         #[cfg(feature = "wasi")]
-        if wasi.is_some() {
-            linked.wasi = wasi;
+        if let Some(settings) = settings {
+            linked.apply(settings);
         }
         #[cfg(not(feature = "wasi"))]
-        debug_assert!(wasi.is_none());
+        debug_assert!(settings.is_none());
         for (interface, provider) in entries {
             linked.entries.insert(interface, provider);
         }
@@ -3352,8 +3365,7 @@ mod tests {
                                 validated_generation: validated_generation.clone(),
                             }),
                         )]),
-                        #[cfg(feature = "wasi")]
-                        wasi: None,
+                        ..LinkTable::default()
                     },
                 },
             ),
@@ -4286,7 +4298,7 @@ mod tests {
                     provider: "settings",
                 },
             )]),
-            wasi: None,
+            ..LinkTable::default()
         };
         let imports = guest_importing(&app, SETTINGS, links, Arc::new(StreamGeneration));
 
@@ -4567,7 +4579,7 @@ mod tests {
                             provider: "settings",
                         },
                     )]),
-                    wasi: None,
+                    ..LinkTable::default()
                 },
             },
         );
@@ -4626,7 +4638,7 @@ mod tests {
                         provider: "settings",
                     },
                 )]),
-                wasi: None,
+                ..LinkTable::default()
             },
         };
         let pinned = GenerationImports::new(&app, &component);
