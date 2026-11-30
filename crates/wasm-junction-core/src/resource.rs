@@ -410,6 +410,7 @@ impl<T: HostBound> Clone for ResourceTable<T> {
 struct TableState<T> {
     next: Option<u32>,
     values: HashMap<u32, Arc<T>>,
+    lent: HashSet<u32>,
 }
 
 impl<T: HostBound> ResourceTable<T> {
@@ -449,16 +450,58 @@ impl<T: HostBound> ResourceTable<T> {
     ///
     /// Returns a [`CallError`] after all `u32` ids have been allocated.
     pub fn insert(&self, value: T) -> Result<Resource, CallError> {
-        let id = self.state()?.insert(Arc::new(value)).ok_or_else(|| {
-            CallError::trap(format!(
-                "resource table for `{}/{}` is exhausted",
-                self.interface, self.name
-            ))
-        })?;
         Ok(Resource::__owned(
             self.interface.clone(),
             self.name.clone(),
+            self.state()?
+                .insert(Arc::new(value))
+                .ok_or_else(|| self.exhausted())?,
+        ))
+    }
+
+    /// Stores a value its owner keeps and returns a handle that borrows it, for lending the value
+    /// to one call.
+    ///
+    /// The table shares `value` until [`Self::end_loan`], so it never drops the value and never
+    /// hands it out by [`Self::take`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CallError`] after all `u32` ids have been allocated.
+    pub fn lend(&self, value: Arc<T>) -> Result<Resource, CallError> {
+        let mut state = self.state()?;
+        let id = state.insert(value).ok_or_else(|| self.exhausted())?;
+        state.lent.insert(id);
+        Ok(Resource::__borrowed(
+            self.interface.clone(),
+            self.name.clone(),
             id,
+        ))
+    }
+
+    /// Forgets a value lent with [`Self::lend`]; any other id changes nothing.
+    pub fn end_loan(&self, resource: &Resource) {
+        if self.validate(resource).is_ok()
+            && let Ok(mut state) = self.state()
+            && state.lent.remove(&resource.id)
+        {
+            state.values.remove(&resource.id);
+        }
+    }
+
+    /// Returns whether the table holds the value `resource` identifies.
+    #[must_use]
+    pub fn holds(&self, resource: &Resource) -> bool {
+        self.validate(resource).is_ok()
+            && self
+                .state()
+                .is_ok_and(|state| state.values.contains_key(&resource.id))
+    }
+
+    fn exhausted(&self) -> CallError {
+        CallError::trap(format!(
+            "resource table for `{}/{}` is exhausted",
+            self.interface, self.name
         ))
     }
 
@@ -504,6 +547,12 @@ impl<T: HostBound> ResourceTable<T> {
             )));
         }
         let mut state = self.state()?;
+        if state.lent.contains(&resource.id) {
+            return Err(CallError::trap(format!(
+                "cannot take resource `{}/{}` id {}, which its owner only lent",
+                self.interface, self.name, resource.id
+            )));
+        }
         let value = state
             .values
             .remove(&resource.id)
@@ -558,6 +607,7 @@ impl<T> TableState<T> {
         Self {
             next,
             values: HashMap::new(),
+            lent: HashSet::new(),
         }
     }
 
@@ -787,6 +837,48 @@ mod tests {
                 .to_string()
                 .contains("file")
         );
+    }
+
+    #[test]
+    fn a_lent_value_is_shared_until_the_loan_ends() {
+        let table = ResourceTable::new("example:hooks/tools@0.1.0", "paused-call");
+        let call = Arc::new(String::from("read-file"));
+        let lent = table.lend(call.clone()).unwrap();
+
+        assert_eq!(lent.ownership(), ResourceOwnership::Borrow);
+        assert!(Arc::ptr_eq(&table.borrow(&lent).unwrap(), &call));
+        assert!(table.take(&lent).is_err());
+        let owned = table.insert(String::from("write-file")).unwrap();
+        table.end_loan(&owned);
+        assert!(table.holds(&owned), "ending a loan dropped an owned value");
+
+        table.end_loan(&lent);
+        assert!(!table.holds(&lent));
+        assert_eq!(Arc::strong_count(&call), 1);
+    }
+
+    #[test]
+    fn a_lent_value_cannot_be_taken_even_when_the_table_shares_it_alone() {
+        let table = ResourceTable::new("example:hooks/tools@0.1.0", "paused-call");
+        let lent = table.lend(Arc::new(String::from("read-file"))).unwrap();
+        let forged = Resource::__owned(lent.interface(), lent.name(), lent.id());
+
+        let error = table.take(&forged).unwrap_err();
+
+        assert!(error.to_string().contains("only lent"), "{error}");
+        assert!(table.holds(&lent));
+    }
+
+    #[test]
+    fn holds_tracks_owned_values_until_taken() {
+        let table = ResourceTable::new("example:hooks/tools@0.1.0", "paused-call");
+        let owned = table.insert(String::from("read-file")).unwrap();
+        let other = Resource::__owned("example:hooks/tools@0.1.0", "plan", owned.id());
+
+        assert!(table.holds(&owned));
+        assert!(!table.holds(&other));
+        table.take(&owned).unwrap();
+        assert!(!table.holds(&owned));
     }
 
     #[test]
