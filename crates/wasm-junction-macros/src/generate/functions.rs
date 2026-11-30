@@ -98,6 +98,12 @@ impl Generator<'_> {
                     ::std::vec![#(#encoded,)*]
                 }
 
+                fn __signature() -> ::std::option::Option<&'static ::wasm_junction::Signature> {
+                    static SIGNATURE: ::std::sync::OnceLock<::wasm_junction::Signature> =
+                        ::std::sync::OnceLock::new();
+                    ::std::option::Option::Some(SIGNATURE.get_or_init(Self::signature))
+                }
+
                 fn __encode_output(value: Self::Output) -> ::wasm_junction::Vals { #encode_output }
 
                 fn __decode_output(values: &[::wasm_junction::Val]) ->

@@ -120,6 +120,41 @@ fn typed_views_round_trip_arguments_and_results() {
 }
 
 #[test]
+fn generated_views_read_only_calls_of_a_compatible_shape() {
+    let search = |interface: &str, limit| {
+        let generated = notes::call::Search::signature();
+        Call::new(
+            Caller::Host,
+            "journal",
+            Arc::new(wasm_junction::Signature::new(
+                interface,
+                "search",
+                true,
+                [
+                    (Arc::from("query"), wasm_junction::ValType::String),
+                    (Arc::from("limit"), limit),
+                ],
+                generated.result().cloned(),
+            )),
+            vec!["rust".into(), wasm_junction::Val::U32(2)],
+        )
+    };
+    let newer = notes::INTERFACE.replace("@0.1.0", "@0.1.3");
+
+    let compatible = search(&newer, wasm_junction::ValType::U32);
+    assert_eq!(
+        compatible
+            .view::<notes::call::Search>()
+            .unwrap()
+            .map(|search| search.limit),
+        Some(2)
+    );
+    let reshaped = search(notes::INTERFACE, wasm_junction::ValType::U64);
+    assert!(reshaped.view::<notes::call::Search>().unwrap().is_none());
+    assert!(reshaped.respond::<notes::call::Search>(Vec::new()).is_err());
+}
+
+#[test]
 fn generated_views_expose_named_signatures() {
     let signature = notes::call::Read::signature();
     assert_eq!(signature.interface(), notes::INTERFACE);

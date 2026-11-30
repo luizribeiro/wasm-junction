@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::{
     CallError, EditableFact, Extensions, Facts, InvocationId, Response, Signature, TypeError, Val,
-    ValType, Vals,
+    ValType, Vals, interfaces_compatible,
 };
 use wasm_junction_core::EngineFacts;
 
@@ -443,6 +443,10 @@ impl Call {
 
     /// Decodes this call as `T`, or returns `None` when it names another function.
     ///
+    /// A view generated from one release of an interface also reads calls to a compatible release,
+    /// as [`interfaces_compatible`] decides, as long as the function there has a compatible
+    /// signature; a call to a function of the same name in another shape is not `T`.
+    ///
     /// # Errors
     ///
     /// Returns [`TypeError`] when the call names `T` but its arguments have the wrong structure.
@@ -509,9 +513,16 @@ impl Display for Call {
     }
 }
 
-/// Returns whether `signature` describes the function that `T` views.
+/// Returns whether `signature` describes the function that `T` views: the same function, in a
+/// compatible release of its interface and with a compatible shape.
 pub(crate) fn names_function<T: TypedCall>(signature: &Signature) -> bool {
-    signature.interface() == T::INTERFACE && signature.function() == T::FUNCTION
+    T::__signature().map_or_else(
+        || {
+            interfaces_compatible(signature.interface(), T::INTERFACE)
+                && signature.function() == T::FUNCTION
+        },
+        |expected| expected.matches(signature, interfaces_compatible),
+    )
 }
 
 /// Refuses a typed view of `T` for a call or result of the function `signature` describes.
@@ -561,6 +572,13 @@ pub trait TypedCall: Sized {
     /// Returns [`TypeError`] when the results have the wrong arity or structure.
     #[doc(hidden)]
     fn __decode_output(values: &[Val]) -> Result<Self::Output, TypeError>;
+
+    /// Returns the WIT signature of the function, when the view was generated from WIT.
+    #[doc(hidden)]
+    #[must_use]
+    fn __signature() -> Option<&'static Signature> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -701,6 +719,43 @@ mod tests {
         assert_eq!(response.get(), Ok(Some(&Val::from("buy tea"))));
         assert!(read.respond_with(Some(Val::U32(7))).is_err());
         assert!(read.respond_with(None).is_err());
+    }
+
+    #[test]
+    fn views_read_calls_of_a_compatible_release_only() {
+        let read = |interface| {
+            Call::new(
+                Caller::Host,
+                "notebook",
+                Arc::new(Signature::new(
+                    interface,
+                    "read",
+                    false,
+                    [(Arc::from("name"), ValType::String)],
+                    Some(ValType::String),
+                )),
+                vec![Val::from("daily")],
+            )
+        };
+
+        let newer = read("example:notes/notes@1.2.0");
+        let incompatible = read("example:notes/notes@2.0.0");
+
+        assert_eq!(
+            newer.view::<test_views::Read>().unwrap().map(|read| read.0),
+            Some("daily".to_owned())
+        );
+        let response = newer.respond::<test_views::Read>("buy tea".to_owned());
+        assert_eq!(
+            response.unwrap().view::<test_views::Read>(),
+            Ok(Some("buy tea".to_owned()))
+        );
+        assert!(incompatible.view::<test_views::Read>().unwrap().is_none());
+        assert!(
+            incompatible
+                .respond::<test_views::Read>("buy tea".to_owned())
+                .is_err()
+        );
     }
 
     #[test]
