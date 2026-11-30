@@ -59,8 +59,8 @@ pub use cancel::{
 };
 pub use consent::ConsentGate;
 pub use evolve::{
-    run_newer_guest_on_older_provider, run_older_guest_on_newer_provider,
-    run_older_guest_with_newer_resources,
+    run_incompatible_resource_versions, run_newer_guest_on_older_provider,
+    run_older_guest_on_newer_provider, run_older_guest_with_newer_resources,
 };
 pub use hooks::{PausedCall, ToolHost};
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};

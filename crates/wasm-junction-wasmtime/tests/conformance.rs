@@ -41,7 +41,8 @@ use wasm_junction_conformance::{
     run_dropped_stream_reader_after_reload, run_dropped_stream_transfer, run_failed_relinks,
     run_failed_reloads, run_forced_break_and_heal,
     run_forced_reload_while_parked_before_instantiation, run_guest_abandoned_import,
-    run_guest_resource_forgery, run_host_owned_resource_lending, run_lent_borrow_bound_to_issuer,
+    run_guest_resource_forgery, run_host_owned_resource_lending,
+    run_incompatible_resource_versions, run_lent_borrow_bound_to_issuer,
     run_many_parked_async_calls, run_many_parked_async_calls_then_unload,
     run_many_parked_sync_calls, run_many_parked_sync_calls_then_unload,
     run_middleware_calling_the_app_while_a_call_waits, run_name_reuse_during_call,
@@ -348,6 +349,14 @@ fn newer_guest_is_refused_by_an_older_provider() {
 #[test]
 fn older_guest_uses_resources_of_a_newer_compatible_provider() {
     block_on(run_older_guest_with_newer_resources(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn resources_of_an_incompatible_release_are_refused() {
+    block_on(run_incompatible_resource_versions(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

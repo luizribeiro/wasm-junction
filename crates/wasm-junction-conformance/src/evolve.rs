@@ -1,7 +1,11 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wasm_junction::__engine::Engine;
-use wasm_junction::{App, CallContext, CallError, Component, LifecycleError, Loaded, Provided};
+use wasm_junction::__private::{Provider, provided};
+use wasm_junction::{
+    App, BoxFuture, Call, CallContext, CallError, Component, LifecycleError, Loaded, Provided,
+    Resource, Response, Val,
+};
 
 use crate::{
     FixtureError, evolve_counter_component, evolve_reader_component, evolve_summariser_component,
@@ -285,4 +289,72 @@ pub async fn run_older_guest_with_newer_resources(
             "archive chores",
         ],
     )
+}
+
+/// A raw notes provider whose notes belong to `example:evolve/notes@0.6.0`, an incompatible
+/// release.
+struct MisversionedShelf;
+
+impl Provider for MisversionedShelf {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
+        let note = Resource::__owned("example:evolve/notes@0.6.0", "note", 0);
+        let response = if call.function() == "open" {
+            call.respond_with(Some(Val::Resource(note)))
+                .map_err(CallError::from)
+        } else {
+            Err(CallError::trap(format!(
+                "the guest used an incompatible note: `{}`",
+                call.function()
+            )))
+        };
+        Box::pin(std::future::ready(response))
+    }
+}
+
+/// Offers a guest built against `example:evolve/notes@0.5.0` notes from the incompatible `@0.6.0`.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a provider of `@0.6.0` links, or the guest receives its note.
+pub async fn run_incompatible_resource_versions(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let app = app(engine)?;
+    let linked = load(
+        &app,
+        "linked",
+        evolve_summariser_component(),
+        provided("example:evolve/notes@0.6.0", MisversionedShelf),
+    )
+    .await?;
+    if !matches!(&linked, Err(LifecycleError::MissingImports(missing)) if missing == &[older::notes::INTERFACE])
+    {
+        return Err(FixtureError::new(format!(
+            "an incompatible provider linked: {:?}",
+            linked.err()
+        )));
+    }
+    let summariser = load(
+        &app,
+        "summariser",
+        evolve_summariser_component(),
+        provided(newer::notes::INTERFACE, MisversionedShelf),
+    )
+    .await?
+    .map_err(FixtureError::source)?;
+    let headline = summariser
+        .get::<older::plugin::Plugin>()
+        .map_err(FixtureError::source)?
+        .headline("groceries")
+        .await;
+    match headline {
+        Err(error) if error.message().contains("example:evolve/notes@0.6.0") => Ok(()),
+        other => Err(FixtureError::new(format!(
+            "an incompatible note reached the guest: {other:?}"
+        ))),
+    }
 }
