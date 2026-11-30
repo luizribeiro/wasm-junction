@@ -36,7 +36,7 @@ pub use context::{Extensions, InvocationContext};
 pub use engine::{
     Access, ChannelDirection, CompiledComponent, Engine, EngineCall, EngineCallParts, EngineError,
     EngineEvent, EngineTargetCall, ImportDispatcher, ImportTarget, WASI_HTTP_PROVIDER_NAME,
-    WASI_PROVIDER_NAME, WasiSettings,
+    WASI_PROVIDER_NAME, WasiHttpSettings, WasiSettings,
 };
 pub use error::{CallError, CallErrorKind, GuestBacktrace, GuestFrame, TrapCode};
 pub use facts::wasi;

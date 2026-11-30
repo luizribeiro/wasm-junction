@@ -151,6 +151,82 @@ impl WasiSettings {
     }
 }
 
+/// Engine-neutral settings carried by one component's outgoing HTTP link.
+///
+/// Engine implementations read this when an invocation starts. Application code configures it
+/// through `wasm_junction::wasi::http::provider()`, which checks each root before it reaches this
+/// type. The default adds nothing to the engine's own certificate trust.
+///
+/// ```
+/// use wasm_junction_core::WasiHttpSettings;
+///
+/// # let test_ca_der = vec![0x30, 0x82];
+/// let settings = WasiHttpSettings::new().trust_root(test_ca_der.clone());
+/// assert_eq!(settings.trust_roots().collect::<Vec<_>>(), [test_ca_der.as_slice()]);
+/// ```
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct WasiHttpSettings {
+    trust_roots: Vec<Vec<u8>>,
+}
+
+impl fmt::Debug for WasiHttpSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("WasiHttpSettings")
+            .field("trust_roots", &self.trust_roots.len())
+            .finish()
+    }
+}
+
+impl WasiHttpSettings {
+    /// Creates settings that add no trust roots.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            trust_roots: Vec::new(),
+        }
+    }
+
+    /// Adds one DER-encoded certificate that the engine trusts as an HTTPS root.
+    ///
+    /// Extra roots add to the engine's default set and never replace it. An engine that cannot
+    /// add roots, because the platform owns certificate trust, refuses the link instead of
+    /// ignoring them.
+    #[must_use]
+    pub fn trust_root(mut self, der: impl Into<Vec<u8>>) -> Self {
+        self.trust_roots.push(der.into());
+        self
+    }
+
+    /// Returns the extra DER-encoded trust roots in insertion order.
+    #[must_use]
+    pub fn trust_roots(&self) -> impl ExactSizeIterator<Item = &[u8]> {
+        self.trust_roots.iter().map(Vec::as_slice)
+    }
+}
+
+#[cfg(test)]
+mod wasi_http_settings_tests {
+    use super::WasiHttpSettings;
+
+    #[test]
+    fn trust_roots_start_empty_and_keep_their_order() {
+        assert_eq!(WasiHttpSettings::new().trust_roots().len(), 0);
+        let settings = WasiHttpSettings::new()
+            .trust_root(b"company proxy CA".to_vec())
+            .trust_root(b"local test CA".to_vec());
+
+        assert_eq!(
+            settings.trust_roots().collect::<Vec<_>>(),
+            [&b"company proxy CA"[..], &b"local test CA"[..]]
+        );
+        assert_eq!(
+            format!("{settings:?}"),
+            "WasiHttpSettings { trust_roots: 2 }"
+        );
+    }
+}
+
 #[cfg(test)]
 mod wasi_settings_tests {
     use super::{Access, WasiSettings};
