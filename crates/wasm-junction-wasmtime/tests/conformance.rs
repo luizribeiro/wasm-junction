@@ -27,7 +27,6 @@ use wasm_junction::{
     InterfaceHandle, LifecycleError, Loaded, Middleware, Next, Resource, Response, Signature,
     TrapCode, Val, ValType, Vals,
 };
-use wasm_junction_conformance::run_given_host_values;
 use wasm_junction_conformance::{
     CYCLE_A, CYCLE_B, ConsentGate, DECORATION, Fixture, FixtureHost, ForcedUnloadEnd,
     LifecycleStressShape, NOTES, RELOAD_GREETER, RESOURCE_CLIENT, RESOURCE_HOST, ReloadGreeter,
@@ -60,6 +59,7 @@ use wasm_junction_conformance::{
     run_stream_across_forced_unload, run_typed_handles, sample_note, translator_component,
     trap_component, writer_component,
 };
+use wasm_junction_conformance::{run_given_host_values, run_unconsumed_host_values};
 use wasm_junction_wasmtime::WasmtimeEngine;
 
 // Scenarios compile components inside this window, which can take tens of seconds on a loaded
@@ -802,6 +802,11 @@ fn host_resource_calls_cross_middleware_and_the_engine() {
 #[test]
 fn typed_calls_give_host_values_to_guests() {
     block_on(run_given_host_values(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn host_values_a_call_never_consumes_are_dropped_once() {
+    block_on(run_unconsumed_host_values(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

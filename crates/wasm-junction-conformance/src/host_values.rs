@@ -1,35 +1,103 @@
 use std::fmt::Debug;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use wasm_junction::__engine::Engine;
-use wasm_junction::{App, CallError, CallErrorKind, Component, Loaded, Provided};
+use wasm_junction::{
+    App, Call, CallError, CallErrorKind, Component, Loaded, Middleware, Next, Provided, Response,
+};
 
-use crate::hooks::hooks;
-use crate::{FixtureError, PausedCall, ToolHost, Trace, hook_component};
+use crate::hooks::{hooks, tools};
+use crate::runner::expect_pending;
+use crate::{ConsentGate, FixtureError, PausedCall, ToolHost, Trace, hook_component};
 
-/// The hook, loaded with the tools host and a tracer.
+/// Refuses the calls to one function, once told which.
+#[derive(Clone, Default)]
+struct Veto(Arc<Mutex<Option<&'static str>>>);
+
+impl Veto {
+    fn refuse(&self, function: &'static str) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(function);
+    }
+}
+
+impl Middleware for Veto {
+    async fn call(&self, call: Call, next: Next) -> Result<Response, CallError> {
+        let vetoed = *self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if vetoed.is_some_and(|vetoed| vetoed == call.function()) {
+            return Err(CallError::refused(format!(
+                "`{}` is vetoed",
+                call.function()
+            )));
+        }
+        next.run(call).await
+    }
+}
+
+/// The hook, loaded with the tools host and middleware that traces, vetoes and parks its calls.
 struct Hook {
     hooks: hooks::Hooks,
     host: ToolHost,
     trace: Trace,
+    veto: Veto,
+    discard_gate: ConsentGate,
+    resume_gate: ConsentGate,
+    review_gate: ConsentGate,
 }
 
 impl Hook {
     async fn load(engine: impl Engine + 'static) -> Result<Self, FixtureError> {
-        let (host, trace) = (ToolHost::default(), Trace::default());
+        let (host, trace, veto) = (ToolHost::default(), Trace::default(), Veto::default());
+        let discard_gate = ConsentGate::new(hooks::INTERFACE, "discard");
+        let resume_gate = ConsentGate::new(tools::INTERFACE, "resume");
+        let review_gate = ConsentGate::new(tools::INTERFACE, "[method]paused-call.tool");
         let app = App::builder()
             .__custom_engine(engine)
             .middleware(trace.clone())
+            .middleware(veto.clone())
+            .middleware(discard_gate.clone())
+            .middleware(resume_gate.clone())
+            .middleware(review_gate.clone())
             .build()
             .map_err(FixtureError::source)?;
         let hooks = load(&app, "hook", hook_component(), host.clone().provided())
             .await?
             .get::<hooks::Hooks>()
             .map_err(FixtureError::source)?;
-        Ok(Self { hooks, host, trace })
+        Ok(Self {
+            hooks,
+            host,
+            trace,
+            veto,
+            discard_gate,
+            resume_gate,
+            review_gate,
+        })
     }
 
     fn expect_events(&self, expected: &[&str]) -> Result<(), FixtureError> {
         expect_eq("tool events", &self.host.events(), expected)
+    }
+
+    /// Checks that each paused call was dropped within the invocation that owned it, where
+    /// audit middleware still sees it, and returns how many were.
+    fn drops_within_invocations(&self) -> Result<usize, FixtureError> {
+        let entries = self.trace.entries();
+        let (mut open, mut drops) = (false, 0);
+        for entry in &entries {
+            if entry.starts_with("invocation start ") {
+                open = true;
+            } else if entry.starts_with("invocation end ") {
+                open = false;
+            } else if entry.starts_with("resource drop ") {
+                if !open {
+                    return Err(FixtureError::new(format!(
+                        "a paused call was dropped outside its invocation: {entries:#?}"
+                    )));
+                }
+                drops += 1;
+            }
+        }
+        Ok(drops)
     }
 }
 
@@ -85,6 +153,51 @@ pub async fn run_given_host_values(engine: impl Engine + 'static) -> Result<(), 
         "dropped write-file",
         "dropped delete-file",
     ])
+}
+
+/// Gives the hook paused calls that the call never consumes: one middleware refuses, one dropped
+/// before it reaches the guest, one dropped while the guest passes it on, and one dropped while
+/// the guest still holds it. Checks that each is dropped at the tools host exactly once, within
+/// its invocation.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a paused call is dropped twice, not at all, or after its invocation
+/// ended.
+pub async fn run_unconsumed_host_values(engine: impl Engine + 'static) -> Result<(), FixtureError> {
+    let hook = Hook::load(engine).await?;
+    hook.veto.refuse("abandon");
+    let vetoed = hook.hooks.abandon(PausedCall::new("write-file")).await;
+    expect_refusal(vetoed, "`abandon` is vetoed")?;
+    let discard = hook.hooks.discard(PausedCall::new("read-file"));
+    drop_parked(&hook.discard_gate, discard).await?;
+    let resume = hook.hooks.resume_now(PausedCall::new("list-files"));
+    drop_parked(&hook.resume_gate, resume).await?;
+    let review = hook.hooks.review_owned(PausedCall::new("delete-file"));
+    drop_parked(&hook.review_gate, review).await?;
+
+    hook.expect_events(&[
+        "dropped write-file",
+        "dropped read-file",
+        "dropped list-files",
+        "dropped delete-file",
+    ])?;
+    expect_eq("resource drops", &hook.drops_within_invocations()?, &4)
+}
+
+/// Drops `call` once `gate` parks it.
+async fn drop_parked<T: Debug>(
+    gate: &ConsentGate,
+    call: impl Future<Output = Result<T, CallError>>,
+) -> Result<(), FixtureError> {
+    gate.park_next().map_err(FixtureError::source)?;
+    {
+        let mut call = std::pin::pin!(call);
+        expect_pending(call.as_mut(), "the gate").await?;
+        gate.wait_until_entered().await;
+    }
+    gate.release();
+    Ok(())
 }
 
 async fn load(

@@ -2841,7 +2841,7 @@ async fn expect_unavailable_summary(handle: &summarizer::Summarizer) -> Result<(
     }
 }
 
-pub(crate) async fn expect_pending<F: Future<Output = Result<Vals, CallError>>>(
+pub(crate) async fn expect_pending<T: fmt::Debug, F: Future<Output = Result<T, CallError>>>(
     mut future: std::pin::Pin<&mut F>,
     point: &str,
 ) -> Result<(), FixtureError> {
