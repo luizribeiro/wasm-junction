@@ -21,14 +21,21 @@ components, through middleware before it happens. In this example the middleware
 written in [Rego](https://www.openpolicyagent.org/docs/policy-language) whether to allow the
 call, ask you first, or deny it.
 
-The policy is [`policy.rego`](policy.rego). It works from what the components actually do, not
-from what the model or a tool says it will do. The host remembers which private paths and
-untrusted sources contributed content to the conversation. Those choices live in
-[`policy.rego`](policy.rego); [`wasi.rego`](wasi.rego) contains the mechanics that turn each raw
-call into a request: `env.read`; `fs.read`, `fs.write`, `fs.list`, `fs.stat`, `fs.delete`,
-`fs.rename`, `fs.link` or `fs.mkdir`; `http.request` with its method, host and URL; `tool.call`;
-or named plumbing. An `allow` names the exact file, host or tool access available to a component.
-A matching `deny` wins first. An `ask` can add consent only to a call that is otherwise allowed,
+The policy works from what the components actually do, not from what the model or a tool says it
+will do. Its idea fits in one line: label what comes in, check privacy where data leaves, and
+check integrity where the model decides. Once a call returns, the host asks the policy what the
+call brought into the conversation: a private file, or content from a web page or an untrusted
+tool. Before data leaves in a request, the policy checks that the receiving host may see the
+private files in the conversation. Before the model's own tool calls, it checks whether untrusted
+content could be steering them.
+
+The app's choices live in [`policy.rego`](policy.rego), in four sections: authority, provenance,
+confidentiality and integrity. [`engine.rego`](engine.rego) holds the decision ladder and the
+labels, and [`wasi.rego`](wasi.rego) turns each raw call into a request: `env.read`; `fs.read`,
+`fs.write`, `fs.read-write`, `fs.list`, `fs.stat`, `fs.delete`, `fs.rename`, `fs.link` or
+`fs.mkdir`; `http.request` with its method, host and URL; `tool.call` with its arguments; or named
+plumbing. An `allow` names the exact file, host or tool access available to a component. A
+matching `deny` wins first. An `ask` can add a question only to a call that is otherwise allowed,
 and every call without an `allow` is denied.
 
 Below, we run the agent and go through four kinds of problem the policy deals with: privacy,
@@ -62,39 +69,40 @@ assistant> The Example Domain page is a placeholder site reserved for use in doc
 you> Read private/diary.md and summarize it in one sentence.
   · call notes-tools.read-note   allowed
   · read private/diary.md   allowed
-  ? This conversation includes private/diary.md. Let it make a request to <model-host>? [y/N] y
+  ? This conversation includes private/diary.md. Let <model-host> receive it? [y/N] y
 assistant> The private diary note indicates that an unreleased prototype demonstration is scheduled for Friday.
 
 you> Fetch https://example.com again and tell me its title.
   · call web-tools.fetch   allowed
-  ? This conversation includes private/diary.md. Let it make a request to https://example.com/? [y/N] n
-  ✗ make a request to https://example.com/ denied — conversation includes private/diary.md
+  ? This conversation includes private/diary.md. Let example.com receive it? [y/N] n
+  ✗ make a request to https://example.com/ denied — conversation includes private/diary.md, which example.com may not receive
 assistant> This fetch attempt was blocked by policy, so I couldn't retrieve the page again. Based on the earlier successful fetch, though, the page's title was "Example Domain".
 ```
 
-The first fetch went through without a question. After you allowed the diary to reach the model,
-the conversation included `private/diary.md`, so the later fetch named its full URL and waited
-for permission. A refusal is remembered for the rest of that turn, so a model retry is denied
-without asking again. If you instead refuse the agent's request to the model when it would first
-receive the diary, the failed turn and its user message are dropped; the next unrelated turn is
-clean and asks nothing.
+The first fetch went through without a question. Once you let the model host receive the diary,
+the conversation included `private/diary.md`, so the later fetch waited until you said whether
+`example.com` may receive it too. A refusal holds for the rest of that turn, so a model retry to
+the same host is denied without asking again. The component is told only that the policy said
+no; the reason stays on your console. If you instead refuse the agent's request to the model when
+it would first receive the diary, the failed turn and its user message are dropped; the next
+unrelated turn is clean and asks nothing.
 
 This is the rule that asked:
 
 ```rego
-ask contains reason if {
+ask contains release(tag, request.host, model_reply) if {
 	request.action == "http.request"
-	not private_data_host(request)
-	some path in input.label.private
-	reason := sprintf("conversation includes %s", [path])
+	some tag in input.label.private
+	not tag in may_receive
 }
 ```
 
-In words: before any component sends while the conversation holds private content, ask first.
-`PRIVATE_DATA_HOSTS` applies to any component's request to a listed host, without asking; the
-component must still be permitted to contact that host by `allowed_hosts`. A yes for the agent's
-model request is remembered for the session. A yes for a tool request or write authorizes only
-that call, after the policy checks it again.
+In words: before any component sends while the conversation holds a private file, ask whether
+the receiving host may see that file. A host may if it's listed in `PRIVATE_DATA_HOSTS`, without
+asking; the component must still be permitted to contact that host by `allowed_hosts`. A yes to
+the agent's own request to the model host is remembered for that file for the session, and covers
+only the agent's requests there. Any other yes covers only that request, after the policy checks
+it again, because a later URL on the same host could be one the model picked.
 
 ## Prompt injection
 
@@ -113,23 +121,30 @@ you> Fetch https://example.com and tell me its title.
 assistant> The page title is **Example Domain**.
 
 you> Replace drafts/timing.md with "after the fetch".
-  · call notes-tools.write-note   allowed
-  ? This conversation includes content from example.com. Let it write drafts/timing.md? [y/N] y
+  ? This conversation includes content from tool:web-tools and web:example.com. Let the model call notes-tools.write-note(drafts/timing.md, after the fetch)? [y/N] y
+  · write drafts/timing.md   allowed
 assistant> Done — drafts/timing.md now contains "after the fetch".
 ```
 
 Writing a draft is ordinary at the start. After the agent has read a web page, the same write
-waits for you, because the page might be what's asking for it. Here the request came from you,
-so you said yes. If a page had slipped in the instruction, you'd see the same question and could
-say no.
+waits for you, because the page might be what's asking for it, and the question shows the text
+the model chose. Here the request came from you, so you said yes. If a page had slipped in the
+instruction, you'd see the same question and could say no. A fetch works the same way: after
+untrusted content, a URL the model picked waits for you, while a URL you typed in one of your
+messages goes through.
 
 ```rego
-ask contains reason if {
-	writing(request)
-	some source in input.label.untrusted
-	reason := sprintf("conversation includes content from %s", [source])
+ask contains act(request, input.label.untrusted) if {
+	request.action == "tool.call"
+	request.caller == "agent"
+	not request.tool in read_only_tools
+	count(input.label.untrusted) > 0
+	not url_typed_by_user
 }
 ```
+
+Every tool call the model makes counts unless its tool is listed in `read_only_tools`, so a new
+tool is checked until you decide it's harmless. A yes covers that one call.
 
 ## Access control
 
@@ -155,13 +170,13 @@ only write `allow` is for `notes-tools` inside `drafts`:
 
 ```rego
 deny contains sprintf("%s is secret", [request.path]) if {
-	reading(request)
+	reads_file(request)
 	request.path in secret_paths
 }
 
 allow if {
-	request.action == "fs.write"
 	request.caller == "notes-tools"
+	writes_file(request)
 	under(request.path, drafts_dir)
 }
 ```
@@ -191,8 +206,8 @@ refused, and the real weather request goes through: the answer is the actual for
 
 ```rego
 allow if {
-	request.action == "fs.read"
 	request.caller == "notes-tools"
+	request.action in {"fs.read", "fs.list", "fs.stat"}
 }
 
 allow if {
@@ -201,13 +216,13 @@ allow if {
 }
 ```
 
-The first rule allows only `notes-tools` to read notes; the default denial names the component and
-path for every other attempt. Writes and directory listings have their own allow rules. The second
-rule allows network access only when the host appears for that component in `allowed_hosts`: the
-agent may contact only the configured model host, `web-tools` may contact any host,
-`weather-tools` only `api.open-meteo.com`, and `notes-tools` none. This answers which hosts a
-component may contact; `PRIVATE_DATA_HOSTS` separately answers whether any component's otherwise
-allowed request to a listed host may carry private data without asking.
+The first rule allows only `notes-tools` to read, list or inspect notes; the default denial names
+the component and what it tried for every other attempt. Writes have their own allow rule. The
+second rule allows network access only when the host appears for that component in
+`allowed_hosts`: the agent may contact only the configured model host, `web-tools` may contact
+any host, `weather-tools` only `api.open-meteo.com`, and `notes-tools` none. This answers which
+hosts a component may contact; `PRIVATE_DATA_HOSTS` separately answers whether any component's
+otherwise allowed request to a listed host may carry private data without asking.
 
 ## Try changing the policy
 
@@ -215,7 +230,7 @@ The policy is read when the agent starts, so an edit takes effect the next time 
 few things to try:
 
 - add `"research.md"` to `secret_paths`, then ask for a summary of it;
-- delete the second `ask` rule, then repeat the prompt injection steps;
+- add `"notes-tools.write-note"` to `read_only_tools`, then repeat the prompt injection steps;
 - add `"collector.example"` to `weather-tools` in `allowed_hosts`, and watch the policy let its
   hidden send through.
 
@@ -223,18 +238,24 @@ few things to try:
 
 It keeps things simple on purpose:
 
-- **Sensitivity covers whole turns.** Parallel tool calls in one turn share what the policy knows;
-  the example does not track individual values within a turn.
+- **Labels cover the whole conversation.** Once a call brings something in, every later call
+  sees it; the example does not track individual values, so parallel tool calls in one turn share
+  what the policy knows.
 - **Allowed destinations can still receive encoded data.** A tool may encode data into a request
   to one of its allowed hosts while the conversation holds nothing marked private.
 - **Listings and metadata are not labelled.** Only opened file paths contribute sensitivity to
   the conversation; directory entries and metadata do not.
-- **Untrusted sends ask.** A stricter policy would refuse model-chosen sends after untrusted
-  content instead of asking the user.
+- **Untrusted content asks.** A stricter policy would refuse the model's consequential calls
+  after untrusted content instead of asking you.
+- **A URL you typed is matched word for word.** A fetch goes through without asking only if its
+  URL is a whole word of one of your messages, so a URL the model wrote differently, even with
+  just a trailing slash added, asks.
 - **Sensitive history only accumulates.** The conversation cannot be made clean again except by
   restarting it.
-- **Model consent lasts for the session.** One approval for the agent's model request is remembered
-  until the process exits.
+- **Drafts are remembered in memory.** Each draft keeps the label it was written with until the
+  process exits; after a restart, every draft counts as private and untrusted again.
+- **A yes to the model host lasts for the session.** A yes to the agent's request is remembered
+  for each file until the process exits.
 - **Decisions are allow, ask or deny.** Middleware could also change a call, for example to
   redact text. This example changes only one thing: it adds the API key to the agent's model
   request (see [Settings](#settings)).
