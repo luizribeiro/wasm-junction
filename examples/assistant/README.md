@@ -129,7 +129,8 @@ assistant> Done — drafts/timing.md now contains "after the fetch".
 Writing a draft is ordinary at the start. After the agent has read a web page, the same write
 waits for you, because the page might be what's asking for it, and the question shows the text
 the model chose. Here the request came from you, so you said yes. If a page had slipped in the
-instruction, you'd see the same question and could say no. A fetch works the same way: after
+instruction, you'd see the same question and could say no. A no ends that turn, like a refused
+request to the model: the turn and its message are dropped. A fetch works the same way: after
 untrusted content, a URL the model picked waits for you, while a URL you typed in one of your
 messages goes through.
 
