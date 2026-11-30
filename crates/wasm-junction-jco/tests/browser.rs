@@ -35,7 +35,8 @@ use wasm_junction_conformance::{
     run_provider_starting_a_fresh_invocation, run_rerouted_result_type, run_resource_refusal,
     run_resources, run_rewritten_result, run_routed, run_session_refusals_drop_at_issuer,
     run_session_refused_after_opening, run_session_signing, run_settled_export_handles,
-    sample_note, sample_summary, translator_component, trap_component, writer_component,
+    run_typed_handles_across_releases, sample_note, sample_summary, translator_component,
+    trap_component, writer_component,
 };
 use wasm_junction_conformance::{
     run_given_host_values, run_host_value_results_by_issuer, run_host_values_of_failed_calls,
@@ -1048,6 +1049,13 @@ async fn older_guest_uses_resources_of_a_newer_compatible_provider() {
 #[wasm_bindgen_test]
 async fn resources_of_an_incompatible_release_are_refused() {
     run_incompatible_resource_versions(JcoEngine::new())
+        .await
+        .unwrap();
+}
+
+#[wasm_bindgen_test]
+async fn typed_handles_check_every_function_across_releases() {
+    run_typed_handles_across_releases(JcoEngine::new())
         .await
         .unwrap();
 }

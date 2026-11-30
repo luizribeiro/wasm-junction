@@ -58,8 +58,8 @@ use wasm_junction_conformance::{
     run_session_cleanup_after_link_removed, run_session_refusals_drop_at_issuer,
     run_session_refused_after_opening, run_session_signing, run_settled_export_handles,
     run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload,
-    run_stream_across_forced_unload, run_typed_handles, sample_note, translator_component,
-    trap_component, writer_component,
+    run_stream_across_forced_unload, run_typed_handles, run_typed_handles_across_releases,
+    sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_conformance::{
     run_given_host_values, run_host_value_results_by_issuer, run_host_values_of_failed_calls,
@@ -357,6 +357,14 @@ fn older_guest_uses_resources_of_a_newer_compatible_provider() {
 #[test]
 fn resources_of_an_incompatible_release_are_refused() {
     block_on(run_incompatible_resource_versions(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn typed_handles_check_every_function_across_releases() {
+    block_on(run_typed_handles_across_releases(
         WasmtimeEngine::new().unwrap(),
     ))
     .unwrap();

@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use wasm_junction::__engine::Engine;
 use wasm_junction::__private::{Provider, provided};
 use wasm_junction::{
-    App, BoxFuture, Call, CallContext, CallError, Component, LifecycleError, Loaded, Provided,
-    Resource, Response, Val,
+    App, BoxFuture, Call, CallContext, CallError, CallErrorKind, Component, LifecycleError, Loaded,
+    LookupError, Provided, Resource, Response, Val,
 };
 
 use crate::{
@@ -356,5 +356,92 @@ pub async fn run_incompatible_resource_versions(
         other => Err(FixtureError::new(format!(
             "an incompatible note reached the guest: {other:?}"
         ))),
+    }
+}
+
+/// Looks up typed handles across releases of `example:evolve/plugin`: a host built against
+/// `@0.5.1` asks a guest that exports `@0.5.0` for its plugin, and a host built against `@0.5.0`
+/// asks a guest that exports `@0.5.1`.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if a newer handle is handed out, by `get` or `all`, for a guest
+/// without `outline`, untyped calls change, or the older handle cannot reach a newer guest.
+pub async fn run_typed_handles_across_releases(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let app = app(engine)?;
+    let summariser = load(
+        &app,
+        "summariser",
+        evolve_summariser_component(),
+        NoteShelf::default().newer(),
+    )
+    .await?
+    .map_err(FixtureError::source)?;
+    let refused = summariser.get::<newer::plugin::Plugin>();
+    let expected = LookupError::MissingFunction {
+        component: "summariser".to_owned(),
+        interface: newer::plugin::INTERFACE.to_owned(),
+        function: "outline".to_owned(),
+    };
+    if refused.as_ref().err() != Some(&expected) {
+        return Err(FixtureError::new(format!(
+            "a newer handle reached an older guest: {:?}",
+            refused.err()
+        )));
+    }
+    let summary = summariser
+        .call(
+            newer::plugin::INTERFACE,
+            "summarize",
+            vec![Val::from("groceries")],
+        )
+        .await
+        .map_err(FixtureError::source)?;
+    if summary != [Val::from("summary of eggs, milk")] {
+        return Err(FixtureError::new(format!(
+            "unexpected summary: {summary:?}"
+        )));
+    }
+    let outline = summariser
+        .call(
+            newer::plugin::INTERFACE,
+            "outline",
+            vec![Val::from("groceries")],
+        )
+        .await;
+    if !outline.is_err_and(|error| error.kind() == CallErrorKind::Refused) {
+        return Err(FixtureError::new(
+            "an untyped call reached a missing export",
+        ));
+    }
+
+    let counter = load(
+        &app,
+        "counter",
+        evolve_counter_component(),
+        NoteShelf::default().newer(),
+    )
+    .await?
+    .map_err(FixtureError::source)?;
+    let plugin = counter
+        .get::<older::plugin::Plugin>()
+        .map_err(FixtureError::source)?;
+    expect_output(
+        plugin.summarize("groceries").await,
+        "summary of eggs, milk (1 of 3)",
+    )?;
+    let served = app
+        .all::<newer::plugin::Plugin>()
+        .into_iter()
+        .map(|(loaded, _)| loaded.name().to_owned())
+        .collect::<Vec<_>>();
+    if served == ["counter"] {
+        Ok(())
+    } else {
+        Err(FixtureError::new(format!(
+            "newer handles reached the wrong guests: {served:?}"
+        )))
     }
 }
