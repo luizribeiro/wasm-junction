@@ -771,8 +771,8 @@ pub(crate) fn lower_resource(
         .held_resources
         .retain_lowered(resource.clone())
         .map_err(wasmtime::Error::new)?;
-    // Constructing a Wasmtime borrow is valid here, but registering it in the host table requires
-    // a canonical call scope that does not exist until Wasmtime lowers the declared borrow.
+    // Wasmtime lowers an owned host resource into a `borrow<T>` parameter as a loan that ends
+    // when the call returns, so one path serves both ownerships.
     let dynamic = ResourceDynamic::new_own(resource.id(), runtime_type);
     dynamic.try_into_resource_any(store.as_context_mut())
 }
