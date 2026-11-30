@@ -100,3 +100,78 @@ fn a_server_signed_by_an_unknown_ca_is_refused() {
         assert!(answer.contains("TlsCertificateError"), "{answer}");
     }
 }
+
+#[test]
+fn an_extra_root_lets_the_link_reach_its_test_server() {
+    let ca = TestCa::new();
+    let server = HttpsServer::start(&ca, "127.0.0.1", b"meeting notes");
+    let app = app();
+    let http = wasi::http::provider().trust_root_der(ca.der()).unwrap();
+
+    for (index, guest) in guests().into_iter().enumerate() {
+        let loaded = load(&app, &format!("client-{index}"), guest, http.clone());
+        assert_eq!(fetch_notes(&loaded, guest, &server), "200:meeting notes");
+    }
+}
+
+#[test]
+fn an_extra_root_stays_with_the_link_that_carries_it() {
+    let ca = TestCa::new();
+    let server = HttpsServer::start(&ca, "127.0.0.1", b"meeting notes");
+    let app = app();
+    let trusting = load(
+        &app,
+        "trusting",
+        P2_GUEST,
+        wasi::http::provider().trust_root_der(ca.der()).unwrap(),
+    );
+    let default = load(&app, "default", P2_GUEST, wasi::http::provider());
+
+    assert_eq!(
+        fetch_notes(&trusting, P2_GUEST, &server),
+        "200:meeting notes"
+    );
+    assert!(fetch_notes(&default, P2_GUEST, &server).contains("TlsCertificateError"));
+}
+
+#[test]
+fn a_trusted_ca_still_cannot_vouch_for_another_host_name() {
+    let ca = TestCa::new();
+    let server = HttpsServer::start(&ca, "localhost", b"meeting notes");
+    let app = app();
+    let http = wasi::http::provider().trust_root_der(ca.der()).unwrap();
+
+    for (index, guest) in guests().into_iter().enumerate() {
+        let loaded = load(&app, &format!("client-{index}"), guest, http.clone());
+        let answer = fetch_notes(&loaded, guest, &server);
+        assert!(answer.contains("TlsCertificateError"), "{answer}");
+    }
+}
+
+#[test]
+fn relinking_the_http_provider_changes_the_roots_and_others_keep_them() {
+    let ca = TestCa::new();
+    let server = HttpsServer::start(&ca, "127.0.0.1", b"meeting notes");
+    let app = app();
+    let loaded = load(&app, "client", P2_GUEST, wasi::http::provider());
+    assert!(fetch_notes(&loaded, P2_GUEST, &server).contains("TlsCertificateError"));
+
+    loaded
+        .relink(wasi::http::provider().trust_root_der(ca.der()).unwrap())
+        .unwrap();
+    assert_eq!(fetch_notes(&loaded, P2_GUEST, &server), "200:meeting notes");
+
+    loaded
+        .relink(wasi::provider().env("MODE", "preview"))
+        .unwrap();
+    assert_eq!(fetch_notes(&loaded, P2_GUEST, &server), "200:meeting notes");
+
+    runtime()
+        .block_on(
+            loaded
+                .reload(Component::from_bytes(P2_GUEST.0).unwrap())
+                .into_future(),
+        )
+        .unwrap();
+    assert_eq!(fetch_notes(&loaded, P2_GUEST, &server), "200:meeting notes");
+}

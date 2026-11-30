@@ -36,10 +36,12 @@ jco = ["dep:wasm-junction-jco"]
 parallel-compilation = ["wasm-junction-wasmtime?/parallel-compilation"]
 wasi = ["wasm-junction-wasmtime?/wasi"]
 wasi-p3 = ["wasi", "wasm-junction-wasmtime?/wasi-p3"]
-wasi-http = ["wasi", "wasm-junction-wasmtime?/wasi-http"]
+wasi-http = ["wasi", "dep:rustls-pki-types", "dep:rustls-webpki", "wasm-junction-wasmtime?/wasi-http"]
 wasmtime = ["dep:wasm-junction-wasmtime"]
 
 [dependencies]
+rustls-pki-types = { version = "1", default-features = false, features = ["alloc"], optional = true }
+rustls-webpki = { version = "0.103", default-features = false, optional = true }
 wasm-junction-core = { path = "../wasm-junction-core", version = "=0.1.0" }
 wasm-junction-macros = { path = "../wasm-junction-macros", version = "=0.1.0" }
 wasmparser = { version = "0.259.0", default-features = false, features = ["component-model", "std", "validate"] }

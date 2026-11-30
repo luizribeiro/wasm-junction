@@ -2128,6 +2128,8 @@ dependencies = [
 name = "wasm-junction"
 version = "0.1.0"
 dependencies = [
+ "rustls-pki-types",
+ "rustls-webpki",
  "serde_json",
  "wasm-junction-core",
  "wasm-junction-jco",

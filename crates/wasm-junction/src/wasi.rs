@@ -177,6 +177,10 @@ mod tests {
 /// Outgoing HTTP support implemented by the selected component engine.
 #[cfg(feature = "wasi-http")]
 pub mod http {
+    use std::fmt;
+
+    use rustls_pki_types::CertificateDer;
+
     use crate::__engine::WasiHttpSettings;
     use crate::Provided;
 
@@ -193,11 +197,68 @@ pub mod http {
         settings: WasiHttpSettings,
     }
 
+    impl HttpProvider {
+        /// Trusts one more root certificate, given in DER, for the linked component's HTTPS
+        /// requests.
+        ///
+        /// Use this when a component must reach a server whose certificate chains to a CA outside
+        /// the engine's default roots: a local test server with its own CA, or a TLS-inspecting
+        /// proxy. The root adds to the default set and never replaces it, so public servers still
+        /// verify. It applies only to the component this provider is linked to. Junction never
+        /// chooses or discovers roots itself.
+        ///
+        /// The Wasmtime engine honors these roots. In the browser, certificate trust belongs to the
+        /// browser and the jco engine offers no outgoing HTTP link, so loading with any HTTP
+        /// provider reports [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink)
+        /// rather than ignoring the roots.
+        ///
+        /// ```
+        /// use wasm_junction::{App, Component, Loaded, wasi};
+        ///
+        /// # async fn load(app: &App, component: Component, test_ca_der: Vec<u8>)
+        /// #     -> Result<Loaded, Box<dyn std::error::Error>> {
+        /// let http = wasi::http::provider().trust_root_der(test_ca_der)?;
+        /// let loaded = app
+        ///     .load("client", component)
+        ///     .link(wasi::provider())
+        ///     .link(http)
+        ///     .await?;
+        /// # Ok(loaded)
+        /// # }
+        /// ```
+        ///
+        /// # Errors
+        ///
+        /// Returns [`InvalidTrustRoot`] when `der` is not an X.509 certificate that can serve as a
+        /// trust anchor.
+        pub fn trust_root_der(mut self, der: impl Into<Vec<u8>>) -> Result<Self, InvalidTrustRoot> {
+            let der = der.into();
+            webpki::anchor_from_trusted_cert(&CertificateDer::from(der.as_slice()))
+                .map_err(|error| InvalidTrustRoot(format!("not a usable certificate: {error}")))?;
+            self.settings = self.settings.trust_root(der);
+            Ok(self)
+        }
+    }
+
     impl From<HttpProvider> for Provided {
         fn from(provider: HttpProvider) -> Self {
             Self::http(provider.settings)
         }
     }
+
+    /// A trust root refused when configuring an [`HttpProvider`].
+    ///
+    /// The provider is not built, so a bad root never reaches a component.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct InvalidTrustRoot(String);
+
+    impl fmt::Display for InvalidTrustRoot {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(formatter, "invalid HTTPS trust root: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for InvalidTrustRoot {}
 
     /// Returns a link to the selected engine's WASI outgoing HTTP implementation.
     ///
@@ -231,6 +292,25 @@ pub mod http {
     pub const fn provider() -> HttpProvider {
         HttpProvider {
             settings: WasiHttpSettings::new(),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::provider;
+
+        #[test]
+        fn der_bytes_that_are_not_a_certificate_are_refused() {
+            let refused = provider()
+                .trust_root_der(b"company proxy CA".to_vec())
+                .unwrap_err();
+
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("invalid HTTPS trust root: not a usable certificate"),
+                "{refused}"
+            );
         }
     }
 }
