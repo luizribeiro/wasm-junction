@@ -518,7 +518,7 @@ impl Compiled {
                 #[cfg(feature = "wasi")]
                 wasi,
                 resources: self.resources.clone(),
-                held_resources: HeldResources::default(),
+                held_resources: held_arguments(&args),
                 active_streams: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 active_futures: ActiveFutures::default(),
             },
@@ -606,6 +606,17 @@ impl Compiled {
             },
         }
     }
+}
+
+/// Holds the owned handles a call gives its guest from the call's start, so that the call's
+/// cleanup drops at their issuers those that never reach the guest because instantiation or
+/// lowering fails first.
+fn held_arguments(args: &[Val]) -> HeldResources {
+    let mut held = HeldResources::default();
+    for resource in Val::__owned_resources(args) {
+        held.insert_owned(resource);
+    }
+    held
 }
 
 /// The store of one call, which releases what the call still holds exactly once: when the call

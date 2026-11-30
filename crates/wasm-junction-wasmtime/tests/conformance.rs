@@ -60,8 +60,8 @@ use wasm_junction_conformance::{
     trap_component, writer_component,
 };
 use wasm_junction_conformance::{
-    run_given_host_values, run_host_value_results_by_issuer, run_lent_host_values,
-    run_returned_host_values, run_unconsumed_host_values,
+    run_given_host_values, run_host_value_results_by_issuer, run_host_values_of_failed_calls,
+    run_lent_host_values, run_returned_host_values, run_unconsumed_host_values,
 };
 use wasm_junction_wasmtime::WasmtimeEngine;
 
@@ -813,6 +813,14 @@ fn host_values_a_call_never_consumes_are_dropped_once() {
 }
 
 #[test]
+fn host_values_of_calls_that_fail_before_the_guest_are_dropped() {
+    block_on(run_host_values_of_failed_calls(
+        WasmtimeEngine::new().unwrap(),
+    ))
+    .unwrap();
+}
+
+#[test]
 fn typed_calls_lend_host_values_for_one_call() {
     block_on(run_lent_host_values(WasmtimeEngine::new().unwrap(), true)).unwrap();
 }
@@ -915,12 +923,8 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
         "open-file",
         vec![Val::from("notes.txt")],
     ));
-    let error = block_on(component.call(
-        RESOURCE_CLIENT,
-        "round-trip",
-        vec![Val::Resource(file.clone())],
-    ))
-    .unwrap_err();
+    let error = block_on(component.call(RESOURCE_CLIENT, "round-trip", vec![Val::Resource(file)]))
+        .unwrap_err();
     assert_eq!(error.kind(), CallErrorKind::Refused);
     assert!(
         error
@@ -928,8 +932,7 @@ fn resources_cross_guest_exports_as_borrows_and_owned_values() {
             .contains("does not match the resource type"),
         "{error}"
     );
-    assert_eq!(host.active_resources(), 1);
-    drop_host_resource(&component, file);
+    assert_eq!(host.active_resources(), 0);
 }
 
 #[test]

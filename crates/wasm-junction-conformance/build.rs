@@ -25,10 +25,12 @@ fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=resource-forger.wat");
     println!("cargo::rerun-if-changed=owned-resource.wat");
     println!("cargo::rerun-if-changed=hook-tricks.wat");
+    println!("cargo::rerun-if-changed=unstartable-hook.wat");
     parse_component("trap-component.wat", "trap-component.wasm")?;
     parse_component("resource-forger.wat", "resource-forger.wasm")?;
     parse_component("owned-resource.wat", "owned-resource.wasm")?;
     parse_component("hook-tricks.wat", "hook-tricks.wasm")?;
+    parse_component("unstartable-hook.wat", "unstartable-hook.wasm")?;
     build(
         "guest/Cargo.toml",
         "notes_summary_guest.wasm",

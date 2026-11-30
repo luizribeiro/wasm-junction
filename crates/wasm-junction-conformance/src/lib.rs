@@ -60,8 +60,8 @@ pub use consent::ConsentGate;
 pub use hooks::{PausedCall, ToolHost};
 pub use host::{FixtureHost, RoutedHost, sample_note, sample_summary};
 pub use host_values::{
-    run_given_host_values, run_host_value_results_by_issuer, run_lent_host_values,
-    run_returned_host_values, run_unconsumed_host_values,
+    run_given_host_values, run_host_value_results_by_issuer, run_host_values_of_failed_calls,
+    run_lent_host_values, run_returned_host_values, run_unconsumed_host_values,
 };
 pub use parked::{
     run_dropped_nested_call, run_many_parked_async_calls, run_many_parked_sync_calls,
@@ -258,6 +258,12 @@ pub fn hook_component() -> &'static [u8] {
 #[must_use]
 pub fn hook_tricks_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/hook-tricks.wasm"))
+}
+
+/// Returns a hook whose instance traps while it starts, so no call reaches its guest.
+#[must_use]
+pub fn unstartable_hook_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/unstartable-hook.wasm"))
 }
 
 /// Returns the component that exchanges resource streams with its host.

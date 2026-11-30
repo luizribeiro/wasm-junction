@@ -11,6 +11,7 @@ use crate::hooks::{hooks, tools, tricks};
 use crate::runner::expect_pending;
 use crate::{
     ConsentGate, FixtureError, PausedCall, ToolHost, Trace, hook_component, hook_tricks_component,
+    unstartable_hook_component,
 };
 
 /// Refuses the calls to one function, once told which.
@@ -387,6 +388,53 @@ pub async fn run_host_value_results_by_issuer(
         "our tool events",
         &ours.events(),
         &["dropped mine", "dropped also-mine"],
+    )
+}
+
+/// Gives paused calls to calls that fail before the guest holds them, one to a hook that traps
+/// while it starts and one whose arguments don't fit the export, and checks that the tools host
+/// drops each once.
+///
+/// # Errors
+///
+/// Returns [`FixtureError`] if either call succeeds, or a paused call leaks.
+pub async fn run_host_values_of_failed_calls(
+    engine: impl Engine + 'static,
+) -> Result<(), FixtureError> {
+    let host = ToolHost::default();
+    let app = App::builder()
+        .__custom_engine(engine)
+        .build()
+        .map_err(FixtureError::source)?;
+    let tools = host.clone().provided();
+    let unstartable = load(
+        &app,
+        "unstartable",
+        unstartable_hook_component(),
+        tools.clone(),
+    )
+    .await?
+    .get::<hooks::Hooks>()
+    .map_err(FixtureError::source)?;
+    let trapped = unstartable.abandon(PausedCall::new("write-file")).await;
+    expect_failure(trapped, CallErrorKind::Trap, "")?;
+    expect_eq("tool events", &host.events(), &["dropped write-file"])?;
+
+    let hook = load(&app, "hook", hook_component(), tools).await?;
+    let paused = hook
+        .call(hooks::INTERFACE, "pause", vec![Val::from("read-file")])
+        .await
+        .map_err(FixtureError::source)?;
+    let misfit = [vec![Val::from("stray")], paused].concat();
+    if let Ok(values) = hook.call(hooks::INTERFACE, "abandon", misfit).await {
+        return Err(FixtureError::new(format!(
+            "a call with a stray argument returned {values:?}"
+        )));
+    }
+    expect_eq(
+        "tool events",
+        &host.events(),
+        &["dropped write-file", "dropped read-file"],
     )
 }
 
