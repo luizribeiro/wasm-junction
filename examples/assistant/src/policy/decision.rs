@@ -20,16 +20,7 @@ pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, Str
         "approved": state.approved,
         "refused": state.refused,
     });
-    state
-        .engine
-        .set_input(Value::from_json_str(&input.to_string()).map_err(|error| error.to_string())?);
-    let value = state
-        .engine
-        .eval_rule("data.assistant.decision".into())
-        .map_err(|error| error.to_string())?;
-    let value: serde_json::Value =
-        serde_json::from_str(&value.to_json_str().map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
+    let value = evaluate_rule(state, &input, "decision")?;
     let text = |name: &str| {
         value
             .get(name)
@@ -65,20 +56,27 @@ pub(super) fn turn_label(state: &mut State) -> Result<Label, String> {
     let input = serde_json::json!({
         "history": state.turn.iter().map(Event::json).collect::<Vec<_>>(),
     });
+    let value = evaluate_rule(state, &input, "turn_label")?;
+    Ok(Label {
+        private: strings(&value, "private")?,
+        untrusted: strings(&value, "untrusted")?,
+    })
+}
+
+fn evaluate_rule(
+    state: &mut State,
+    input: &serde_json::Value,
+    rule: &str,
+) -> Result<serde_json::Value, String> {
     state
         .engine
         .set_input(Value::from_json_str(&input.to_string()).map_err(|error| error.to_string())?);
     let value = state
         .engine
-        .eval_rule("data.assistant.turn_label".into())
+        .eval_rule(format!("data.assistant.{rule}"))
         .map_err(|error| error.to_string())?;
-    let value: serde_json::Value =
-        serde_json::from_str(&value.to_json_str().map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())?;
-    Ok(Label {
-        private: strings(&value, "private")?,
-        untrusted: strings(&value, "untrusted")?,
-    })
+    serde_json::from_str(&value.to_json_str().map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())
 }
 
 fn strings(value: &serde_json::Value, name: &str) -> Result<BTreeSet<String>, String> {
