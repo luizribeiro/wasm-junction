@@ -77,10 +77,7 @@ else := sprintf("make a request to %s", [item.host]) if {
 	item.caller == "agent"
 } else := sprintf("make a request to %s", [item.url]) if item.action == "http.request"
 else := "read its environment" if item.action == "env.read"
-else := sprintf("call %s", [item.tool]) if {
-	item.action == "tool.call"
-	item.caller != "host"
-}
+else := sprintf("call %s", [item.tool]) if item.action == "tool.call"
 else := sprintf("call %s", [item.call]) if item.action == "other"
 else := ""
 

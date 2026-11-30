@@ -601,6 +601,25 @@ async fn tells_the_component_only_that_the_policy_said_no() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn traces_the_hosts_own_call_only_when_verbose() {
+    for (verbose, trace) in [(false, ""), (true, "  · call agent.answer   allowed\n")] {
+        let output = SharedOutput::default();
+        let console = Console::new(Cursor::new(Vec::<u8>::new()), output.clone());
+        let middleware =
+            PolicyMiddleware::new(load_policy(&[]), console, "model.example".into(), verbose);
+        let answer = test_call(
+            Caller::Host,
+            "agent",
+            "example:assistant/agent@0.1.0",
+            "answer",
+            Vec::new(),
+        );
+        assert!(middleware.enforce(answer, stub_next).await.is_ok());
+        assert_eq!(output.text(), trace);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn traces_environment_reads_only_when_denied_or_verbose() {
     let output = SharedOutput::default();
     let console = Console::new(Cursor::new(Vec::<u8>::new()), output.clone());
