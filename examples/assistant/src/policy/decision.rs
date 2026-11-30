@@ -20,21 +20,9 @@ pub(super) fn evaluate(state: &mut State, event: &Event) -> Result<Decision, Str
             .map(str::to_owned)
             .ok_or_else(|| format!("policy decision has no {name}"))
     };
-    let reasons = value
-        .get("reasons")
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| "policy decision has no reasons".to_owned())?
-        .iter()
-        .map(|reason| {
-            reason
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| "policy reason is not text".to_owned())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     Ok(Decision {
         verdict: text("verdict")?,
-        reasons,
+        reasons: texts(&value, "reasons")?,
         effect: text("effect")?,
         consent: strings(&value, "consent")?,
         remember: value
@@ -97,15 +85,19 @@ fn evaluate_rule(
 }
 
 fn strings(value: &serde_json::Value, name: &str) -> Result<BTreeSet<String>, String> {
+    Ok(texts(value, name)?.into_iter().collect())
+}
+
+fn texts(value: &serde_json::Value, name: &str) -> Result<Vec<String>, String> {
     value
         .get(name)
         .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| format!("policy label has no {name}"))?
+        .ok_or_else(|| format!("policy result has no {name}"))?
         .iter()
         .map(|item| {
             item.as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| format!("policy label {name} is not text"))
+                .ok_or_else(|| format!("policy {name} are not text"))
         })
         .collect()
 }
