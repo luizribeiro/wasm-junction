@@ -249,6 +249,12 @@ pub fn hook_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/hook.wasm"))
 }
 
+/// Returns a hook that forges a paused call, and steals or keeps one it borrows.
+#[must_use]
+pub fn hook_tricks_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/hook-tricks.wasm"))
+}
+
 /// Returns the component that exchanges resource streams with its host.
 #[must_use]
 pub fn resource_stream_component() -> &'static [u8] {
@@ -441,6 +447,13 @@ mod tests {
         let component = Component::from_bytes(hook_component()).unwrap();
         assert_eq!(component.imports(), [hooks::tools::INTERFACE]);
         assert_eq!(component.exports(), [hooks::hooks::INTERFACE]);
+    }
+
+    #[test]
+    fn hook_tricks_component_imports_the_tools_it_abuses() {
+        let component = Component::from_bytes(hook_tricks_component()).unwrap();
+        assert_eq!(component.imports(), [hooks::tools::INTERFACE]);
+        assert_eq!(component.exports(), [hooks::tricks::INTERFACE]);
     }
 
     #[test]
