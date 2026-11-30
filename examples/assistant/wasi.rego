@@ -2,41 +2,97 @@ package assistant
 
 # Normalization: each raw WASI or component call becomes one request with an action.
 
-request := normalize(input.event)
+request := object.union({"caller": input.event.caller}, normalize(input.event))
 
-normalize(event) := {
-	"caller": event.caller,
+normalize(event) := filesystem if {
+	filesystem := filesystem_request(event)
+}
+
+else := http_request(event) if http_send(event)
+
+else := {"action": "env.read"} if environment_read(event)
+
+else := tool_call(event) if startswith(event.interface, "example:assistant/")
+
+else := {"action": "plumbing"} if plumbing(event)
+
+else := {"action": "other", "call": call_name(event)}
+
+filesystem_request(event) := {
 	"action": open_action(event),
 	"path": event.arguments[2],
 	"replaces": truncates(event),
 } if {
 	open_at(event)
-} else := {"caller": event.caller, "action": "fs.write", "path": path, "replaces": false} if {
+}
+
+else := {"action": "fs.write", "path": path, "replaces": false} if {
 	path := handle_write_path(event)
 }
-else := {"caller": event.caller, "action": "fs.write", "path": event.arguments[2], "replaces": false} if set_times_at(event)
-else := {"caller": event.caller, "action": "fs.list", "path": event.arguments[1]} if read_directory(event)
-else := {"caller": event.caller, "action": "fs.stat", "path": stat_path(event)} if filesystem_stat(event)
-else := {"caller": event.caller, "action": "fs.delete", "path": event.arguments[1]} if delete_at(event)
-else := {"caller": event.caller, "action": "fs.rename", "path": event.arguments[1], "to": event.arguments[3]} if rename_at(event)
-else := {"caller": event.caller, "action": "fs.link", "path": event.arguments[2], "to": event.arguments[4]} if link_at(event)
-else := {"caller": event.caller, "action": "fs.link", "path": event.arguments[1], "to": event.arguments[2]} if symlink_at(event)
-else := {"caller": event.caller, "action": "fs.mkdir", "path": event.arguments[1]} if create_directory_at(event)
-else := {"caller": event.caller, "action": "http.request", "method": lower(event.arguments[1]), "host": event.arguments[3], "url": sprintf("%s://%s%s", [lower(event.arguments[2]), event.arguments[3], event.arguments[4]])} if http_send(event)
-else := {"caller": event.caller, "action": "env.read"} if get_environment(event)
-else := tool_call(event) if startswith(event.interface, "example:assistant/")
-else := {"caller": event.caller, "action": "plumbing"} if plumbing(event)
-else := {"caller": event.caller, "action": "other", "call": call_name(event)}
 
-open_at(event) if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.open-at"
+else := {"action": "fs.write", "path": event.arguments[2], "replaces": false} if set_times_at(event)
+
+else := {"action": "fs.list", "path": event.arguments[1]} if read_directory(event)
+
+else := {"action": "fs.stat", "path": stat_path(event)} if filesystem_stat(event)
+
+else := {"action": "fs.delete", "path": event.arguments[1]} if delete_at(event)
+
+else := {"action": "fs.rename", "path": event.arguments[1], "to": event.arguments[3]} if rename_at(event)
+
+else := {"action": "fs.link", "path": event.arguments[2], "to": event.arguments[4]} if link_at(event)
+
+else := {"action": "fs.link", "path": event.arguments[1], "to": event.arguments[2]} if symlink_at(event)
+
+else := {"action": "fs.mkdir", "path": event.arguments[1]} if create_directory_at(event)
+
+http_request(event) := {
+	"action": "http.request",
+	"method": lower(event.arguments[1]),
+	"host": event.arguments[3],
+	"url": sprintf("%s://%s%s", [lower(event.arguments[2]), event.arguments[3], event.arguments[4]]),
 }
 
-read_directory(event) if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.read-directory"
+tool_call(event) := {
+	"action": "tool.call",
+	"tool": sprintf("%s.%s", [event.callee, event.function]),
+	"callee": event.callee,
+	"arguments": event.arguments,
 }
+
+open_action(event) := "fs.read-write" if {
+	changes_on_open(event)
+	reads_on_open(event)
+}
+
+else := "fs.write" if changes_on_open(event)
+
+else := "fs.list" if directory_open(event)
+
+else := "fs.read"
+
+changes_on_open(event) if "write" in descriptor_flags(event)
+
+changes_on_open(event) if "create" in open_flags(event)
+
+changes_on_open(event) if "truncate" in open_flags(event)
+
+reads_on_open(event) if {
+	"read" in descriptor_flags(event)
+	not directory_open(event)
+}
+
+directory_open(event) if "directory" in open_flags(event)
+
+truncates(event) := "truncate" in open_flags(event)
+
+open_flags(event) := flag_set(event.arguments[3])
+
+descriptor_flags(event) := flag_set(event.arguments[4])
+
+open_at(event) if filesystem_call(event, "[method]descriptor.open-at")
+
+read_directory(event) if filesystem_call(event, "[method]descriptor.read-directory")
 
 filesystem_stat(event) if {
 	event.interface == "wasi:filesystem/types@0.3.0"
@@ -55,88 +111,38 @@ stat_path(event) := event.arguments[2] if event.function in {
 	"[method]descriptor.metadata-hash-at",
 	"[method]descriptor.is-same-object",
 }
+
 else := event.arguments[1]
 
-delete_at(event) if {
+delete_at(event) if filesystem_call(event, "[method]descriptor.unlink-file-at")
+
+delete_at(event) if filesystem_call(event, "[method]descriptor.remove-directory-at")
+
+create_directory_at(event) if filesystem_call(event, "[method]descriptor.create-directory-at")
+
+handle_write_path(event) := event.arguments[2] if filesystem_call(event, "[method]descriptor.set-size")
+
+else := event.arguments[3] if filesystem_call(event, "[method]descriptor.set-times")
+
+set_times_at(event) if filesystem_call(event, "[method]descriptor.set-times-at")
+
+rename_at(event) if filesystem_call(event, "[method]descriptor.rename-at")
+
+link_at(event) if filesystem_call(event, "[method]descriptor.link-at")
+
+symlink_at(event) if filesystem_call(event, "[method]descriptor.symlink-at")
+
+filesystem_call(event, function) if {
 	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function in {
-		"[method]descriptor.unlink-file-at",
-		"[method]descriptor.remove-directory-at",
-	}
+	event.function == function
 }
-
-create_directory_at(event) if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.create-directory-at"
-}
-
-handle_write_path(event) := event.arguments[2] if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.set-size"
-} else := event.arguments[3] if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.set-times"
-}
-
-set_times_at(event) if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.set-times-at"
-}
-
-rename_at(event) if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.rename-at"
-}
-
-link_at(event) if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.link-at"
-}
-
-symlink_at(event) if {
-	event.interface == "wasi:filesystem/types@0.3.0"
-	event.function == "[method]descriptor.symlink-at"
-}
-
-tool_call(event) := {
-	"caller": event.caller,
-	"action": "tool.call",
-	"tool": sprintf("%s.%s", [event.callee, event.function]),
-	"callee": event.callee,
-	"arguments": event.arguments,
-}
-
-open_action(event) := "fs.read-write" if {
-	changes_on_open(event)
-	reads_on_open(event)
-}
-else := "fs.write" if changes_on_open(event)
-else := "fs.list" if directory_open(event)
-else := "fs.read"
-
-changes_on_open(event) if "write" in descriptor_flags(event)
-changes_on_open(event) if "create" in open_flags(event)
-changes_on_open(event) if "truncate" in open_flags(event)
-
-reads_on_open(event) if {
-	"read" in descriptor_flags(event)
-	not directory_open(event)
-}
-
-directory_open(event) if "directory" in open_flags(event)
-
-truncates(event) := "truncate" in open_flags(event)
-
-open_flags(event) := flag_set(event.arguments[3])
-
-descriptor_flags(event) := flag_set(event.arguments[4])
 
 http_send(event) if {
 	event.interface == "wasi:http/client@0.3.0"
 	event.function == "send"
 }
 
-get_environment(event) if call_name(event) == "wasi:cli/environment@0.3.0.get-environment"
+environment_read(event) if call_name(event) == "wasi:cli/environment@0.3.0.get-environment"
 
 plumbing(event) if call_name(event) in plumbing_calls
 
