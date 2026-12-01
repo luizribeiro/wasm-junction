@@ -3,6 +3,11 @@
 //! Nothing is linked by default. A component can use only the WASI capabilities configured on the
 //! [`WasiProvider`] linked at its load site, and middleware observes every resulting WASI call.
 //!
+//! WASI is native-only in 0.1: Wasmtime implements it and the browser engine does not. In the
+//! browser, linking a WASI provider at a load, reload or relink fails with
+//! [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink). Browser WASI is
+//! tracked in [issue #20](https://github.com/luizribeiro/wasm-junction/issues/20).
+//!
 #![cfg_attr(
     not(feature = "wasi-http"),
     doc = "Outgoing HTTP is absent unless its feature is enabled:\n\n```compile_fail\nlet _ = wasm_junction::wasi::http::provider();\n```"
