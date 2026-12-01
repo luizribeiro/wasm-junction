@@ -6,8 +6,8 @@ targets without any setup and re-exports it as `wasm_junction::wasmtime::Wasmtim
 this crate directly only for engine-level tests.
 
 Each call owns its Wasmtime store. Returned streams must originate in the host and have no items
-left in Wasmtime's buffer. A guest-created stream, or a partially consumed host stream with
-buffered items, is refused because its remaining data cannot outlive that store.
+left in Wasmtime's buffer. A guest-created stream or future, or a partially consumed host stream
+with buffered items, is refused because its remaining data cannot outlive that store.
 
 - [Documentation](https://docs.rs/wasm-junction-wasmtime)
 - [Project README](https://github.com/luizribeiro/wasm-junction#readme)
