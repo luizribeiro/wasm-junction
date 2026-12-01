@@ -121,22 +121,24 @@ fn define_concurrent(
     instance.func_new_concurrent(&function.clone(), move |accessor, ty, params, results| {
         let interface = interface.clone();
         let function = function.clone();
-        let parameter_types = ty.params().map(|(_, ty)| ty).collect::<Vec<_>>();
-        let result_types = ty.results().collect::<Vec<_>>();
         Box::pin(async move {
-            let args = convert_params(params, &parameter_types, &mut |value, expected| {
-                from_wasmtime(value, expected, &mut |value| match value {
-                    LiftValue::Resource(resource) => accessor
-                        .with(|store| lift_resource(resource, store))
-                        .map(Val::Resource),
-                    LiftValue::Future(future) => accessor
-                        .with(|mut store| lift_future(future, store.data_mut()))
-                        .map(Val::Future),
-                    LiftValue::Stream(stream, item_type) => accessor
-                        .with(|store| lift_stream(stream, item_type, store))
-                        .map(Val::Stream),
-                })
-            })?;
+            let args = convert_params(
+                params,
+                ty.params().map(|(_, ty)| ty),
+                &mut |value, expected| {
+                    from_wasmtime(value, expected, &mut |value| match value {
+                        LiftValue::Resource(resource) => accessor
+                            .with(|store| lift_resource(resource, store))
+                            .map(Val::Resource),
+                        LiftValue::Future(future) => accessor
+                            .with(|mut store| lift_future(future, store.data_mut()))
+                            .map(Val::Future),
+                        LiftValue::Stream(stream, item_type) => accessor
+                            .with(|store| lift_stream(stream, item_type, store))
+                            .map(Val::Stream),
+                    })
+                },
+            )?;
             let (imports, context, component) = accessor.with(|mut store| {
                 let data = store.get();
                 (
@@ -146,7 +148,7 @@ fn define_concurrent(
                 )
             });
             let values = call(imports, context, component, interface, function, args).await?;
-            set_results(results, values, &result_types, &mut |value, expected| {
+            set_results(results, values, ty.results(), &mut |value, expected| {
                 to_wasmtime(value, expected, &mut |value| match value {
                     LowerValue::Resource(resource, expected) => accessor
                         .with(|store| lower_resource(&resource, expected, store))
@@ -176,22 +178,24 @@ fn define_plain(
     instance.func_new_async(&function.clone(), move |mut store, ty, params, results| {
         let interface = interface.clone();
         let function = function.clone();
-        let parameter_types = ty.params().map(|(_, ty)| ty).collect::<Vec<_>>();
-        let result_types = ty.results().collect::<Vec<_>>();
         Box::new(async move {
-            let args = convert_params(params, &parameter_types, &mut |value, expected| {
-                from_wasmtime(value, expected, &mut |value| match value {
-                    LiftValue::Resource(resource) => {
-                        lift_resource(resource, store.as_context_mut()).map(Val::Resource)
-                    }
-                    LiftValue::Future(future) => {
-                        lift_future(future, store.data_mut()).map(Val::Future)
-                    }
-                    LiftValue::Stream(stream, item_type) => {
-                        lift_stream(stream, item_type, store.as_context_mut()).map(Val::Stream)
-                    }
-                })
-            })?;
+            let args = convert_params(
+                params,
+                ty.params().map(|(_, ty)| ty),
+                &mut |value, expected| {
+                    from_wasmtime(value, expected, &mut |value| match value {
+                        LiftValue::Resource(resource) => {
+                            lift_resource(resource, store.as_context_mut()).map(Val::Resource)
+                        }
+                        LiftValue::Future(future) => {
+                            lift_future(future, store.data_mut()).map(Val::Future)
+                        }
+                        LiftValue::Stream(stream, item_type) => {
+                            lift_stream(stream, item_type, store.as_context_mut()).map(Val::Stream)
+                        }
+                    })
+                },
+            )?;
             let (imports, context, component) = {
                 let mut store = store.as_context_mut();
                 let data = store.data_mut();
@@ -202,7 +206,7 @@ fn define_plain(
                 )
             };
             let values = call(imports, context, component, interface, function, args).await?;
-            set_results(results, values, &result_types, &mut |value, expected| {
+            set_results(results, values, ty.results(), &mut |value, expected| {
                 to_wasmtime(value, expected, &mut |value| match value {
                     LowerValue::Resource(resource, expected) => {
                         lower_resource(&resource, expected, store.as_context_mut())
@@ -224,14 +228,13 @@ fn define_plain(
 
 fn convert_params(
     params: &[WasmtimeVal],
-    parameter_types: &[Type],
+    mut parameter_types: impl Iterator<Item = Type>,
     convert: &mut impl FnMut(WasmtimeVal, Option<&Type>) -> Result<Val, wasmtime::Error>,
 ) -> Result<Vals, wasmtime::Error> {
     params
         .iter()
         .cloned()
-        .enumerate()
-        .map(|(index, value)| convert(value, parameter_types.get(index)))
+        .map(|value| convert(value, parameter_types.next().as_ref()))
         .collect()
 }
 
@@ -256,7 +259,7 @@ async fn call(
 fn set_results(
     results: &mut [WasmtimeVal],
     values: Vals,
-    result_types: &[Type],
+    mut result_types: impl Iterator<Item = Type>,
     convert: &mut impl FnMut(Val, Option<&Type>) -> Result<WasmtimeVal, wasmtime::Error>,
 ) -> Result<(), Unlowered> {
     let owned = Val::__owned_resources(&values);
@@ -271,8 +274,8 @@ fn set_results(
             results.len()
         ))));
     }
-    for (index, (result, value)) in results.iter_mut().zip(values).enumerate() {
-        *result = convert(value, result_types.get(index)).map_err(unlowered)?;
+    for (result, value) in results.iter_mut().zip(values) {
+        *result = convert(value, result_types.next().as_ref()).map_err(unlowered)?;
     }
     Ok(())
 }
@@ -315,7 +318,7 @@ mod tests {
                 Val::Resource(lowered.clone()),
                 Val::Resource(unlowered.clone()),
             ],
-            &[],
+            std::iter::empty(),
             &mut |value, _| match value {
                 Val::Resource(file) if file.id() == 1 => {
                     held.borrow_mut().retain_lowered(file).unwrap();
