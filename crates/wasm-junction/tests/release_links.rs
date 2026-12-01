@@ -38,11 +38,13 @@ fn version_at(text: &str) -> &str {
     &text[..end]
 }
 
-/// The versions named by `tree/vX.Y.Z` links and versioned `docs.rs/<crate>/X.Y.Z/` links.
+/// The versions named by `tree/vX.Y.Z` and `blob/vX.Y.Z` links and versioned
+/// `docs.rs/<crate>/X.Y.Z/` links.
 fn pinned_versions(text: &str) -> Vec<&str> {
-    let tags = text
-        .match_indices("/tree/v")
-        .map(|(start, pattern)| version_at(&text[start + pattern.len()..]));
+    let tags = ["/tree/v", "/blob/v"].into_iter().flat_map(|pattern| {
+        text.match_indices(pattern)
+            .map(|(start, pattern)| version_at(&text[start + pattern.len()..]))
+    });
     let docs = text
         .match_indices("https://docs.rs/")
         .filter_map(|(start, pattern)| {
@@ -83,7 +85,9 @@ fn reads_versions_from_tag_and_docs_links_only() {
         [b]: https://docs.rs/wasm-junction/0.2.1/wasm_junction/\n\
         [c]: https://docs.rs/wasm-junction/latest/wasm_junction/\n\
         [d]: https://docs.rs/wasm-junction-core\n\
-        [e]: https://github.com/o/r/tree/main/examples";
+        [e]: https://github.com/o/r/tree/main/examples\n\
+        [f]: https://github.com/o/r/blob/v0.2.2/README.md\n\
+        [g]: https://github.com/o/r/blob/main/README.md";
 
-    assert_eq!(pinned_versions(text), ["0.2.0", "0.2.1"]);
+    assert_eq!(pinned_versions(text), ["0.2.0", "0.2.2", "0.2.1"]);
 }
