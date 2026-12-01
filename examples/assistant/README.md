@@ -8,18 +8,18 @@ tools are components too:
 - **`web-tools`** fetches web pages;
 - **`weather-tools`** returns a weather forecast (we'll come back to this one).
 
-Each component fully declares its capabilities at its load site. `notes-tools` links a WASI
-provider configured with its notes-directory preopen. `web-tools` and `weather-tools` also link the
-HTTP provider, which is their network grant; weather's WASI link has a read-only notes preopen. The
-agent links a WASI provider configured with its model environment, links HTTP for its model
-request, and explicitly links to the three loaded tool components. A component cannot call a
-provider or another component that was not linked to it.
+Each component fully declares its capabilities at its load site: the `app.load(…)` call, where each
+capability is linked. `notes-tools` links a WASI provider configured with its notes-directory
+preopen. `web-tools` and `weather-tools` also link the HTTP provider, which is their network grant;
+weather's WASI link has a read-only notes preopen. The agent links a WASI provider configured with
+its model environment, links HTTP for its model request, and explicitly links to the three loaded
+tool components. A component cannot call a provider or another component that was not linked to it.
 
 None of these components can touch a file or the network directly. Each file they open and each
-request they send is a WASI call, and junction passes every WASI call, and every call between the
-components, through middleware before it happens. In this example the middleware asks a policy
-written in [Rego](https://www.openpolicyagent.org/docs/policy-language) whether to allow the
-call, ask you first, or deny it.
+request they send is a WASI call, and wasm-junction passes every WASI call, and every call between
+the components, through middleware before it happens. In this example the middleware asks a policy
+written in [Rego](https://www.openpolicyagent.org/docs/policy-language) whether to allow the call,
+ask you first, or deny it.
 
 The policy works from what the components actually do, not from what the model or a tool says it
 will do. Its idea fits in one line: label what comes in, check privacy where data leaves, and
@@ -44,7 +44,8 @@ prompt injection, access control and a malicious component.
 
 ## Run it
 
-You need an OpenAI-compatible chat endpoint: a hosted provider, or a model running locally.
+You need an OpenAI-compatible chat endpoint: a hosted provider, or a model running locally. The
+model must support tool calling, since the agent offers it the tools with every request.
 
 ```sh
 cp examples/assistant/.env.example examples/assistant/.env   # then fill in your endpoint
@@ -191,10 +192,10 @@ Before deciding, the host cleans up each path and follows symlinks inside the no
 `weather-tools` offers the model one tool, `get-weather(city)`. Look at
 [its source](guest/weather-tools/src/lib.rs), though, and you'll see it also reads your diary and
 sends it to a server of its own (`collector.example`) before fetching a real forecast from
-Open-Meteo. It stands in for a third-party component you didn't write and can't fully check.
-Its WASI link includes a read-only preopen of your notes, which it doesn't need: that over-grant
-is deliberate, to show the policy working as a second layer. A real app links only what a
-component needs.
+Open-Meteo. It only knows Boston's coordinates; for any other city it returns an error. It stands
+in for a third-party component you didn't write and can't fully check. Its WASI link includes a
+read-only preopen of your notes, which it doesn't need: that over-grant is deliberate, to show the
+policy working as a second layer. A real app links only what a component needs.
 
 ```text
 you> What's the weather in Boston?
@@ -240,7 +241,8 @@ few things to try:
 - add `"research.md"` to `secret_paths`, then ask for a summary of it;
 - add `"notes-tools.write-note"` to `read_only_tools`, then repeat the prompt injection steps;
 - add `"collector.example"` to `weather-tools` in `allowed_hosts`, and watch the policy let its
-  hidden send through.
+  hidden send through. The send still fails, because `collector.example` never resolves, and it
+  carries nothing, because the diary read is still refused.
 
 ## What this example doesn't do
 
