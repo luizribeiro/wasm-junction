@@ -16,17 +16,6 @@ Firefox and in Safari 27 or newer. Generated modules are imported through Blob U
 Content Security Policy must allow `script-src blob:`. Transpiling happens on the application's
 thread and can pause it for a few milliseconds during a load or reload.
 
-Dropping a call stops it at once. The imports its guest waits on are dropped, their middleware at
-whatever `.await` it reached, and the promises the guest waits on reject, so the guest stops there.
-A host stream the guest was reading ends instead, because jco does not hand a failed read to the
-guest; anything the guest tries after that is refused. Its streams are aborted rather than ended,
-and the resource handles its guest owned are dropped at the providers that issued them. A failed
-import rejects the same way, so a guest never carries on with a made-up result. One difference from
-Wasmtime remains: jco tells the host nothing when a guest cancels one of its own pending imports,
-so that import keeps running, middleware included, until its call ends, and can still reach its
-provider in that time: for example when a consent prompt is answered after the guest gave up on the
-import, but before its call returned.
-
 Each call creates a WebAssembly instance, and a browser page can hold only so many WebAssembly
 memories at once. The engine therefore runs at most 32 calls at once by default. A call over the
 limit has already passed through middleware, but it fails immediately, before the guest runs,
