@@ -9,6 +9,9 @@ Each call owns its Wasmtime store. Returned streams must originate in the host a
 left in Wasmtime's buffer. A guest-created stream or future, or a partially consumed host stream
 with buffered items, is refused because its remaining data cannot outlive that store.
 
+Features: `wasi`, `wasi-p3`, `wasi-http` and `parallel-compilation`; `wasi` and
+`parallel-compilation` are on by default.
+
 - [Documentation](https://docs.rs/wasm-junction-wasmtime)
 - [Project README](https://github.com/luizribeiro/wasm-junction#readme)
 - [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples)
