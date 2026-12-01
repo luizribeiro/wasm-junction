@@ -77,14 +77,15 @@ ships, not a Safari release, and the test stops counting at 4,096:
 | Firefox 155                    | 998           |
 | Playwright's WebKit build 26.6 | 4,096 or more |
 
-To measure a browser again, from the repository root:
+To measure a browser again, in a clone of the repository (on NixOS, use `nix develop .#nixos`):
 
 ```sh
-nix develop .#nixos -c node scripts/browser-test.ts chromium -p wasm-junction-jco \
+nix develop -c scripts/browser-test chromium -- -p wasm-junction-jco \
   --test browser -- --include-ignored live_webassembly_memory_cap
 ```
 
-Browser tests run in dedicated Workers on Chromium, Firefox, and WebKit. From the repository root:
+Browser tests run in dedicated Workers on Chromium, Firefox, and WebKit. In a clone of the
+repository:
 
 ```sh
 nix develop -c scripts/browser-test all -- --workspace-tests
