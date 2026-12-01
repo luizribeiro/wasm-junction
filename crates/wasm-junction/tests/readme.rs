@@ -1,4 +1,4 @@
-//! Keeps the quick start in the repository README identical to the crate documentation's.
+//! Keeps the README's quick start and middleware example identical to the crate documentation's.
 
 const CRATE_SOURCE: &str = include_str!("../src/lib.rs");
 const README: &str = include_str!("../../../README.md");
@@ -50,6 +50,21 @@ fn readme_quick_start_matches_crate_docs() {
         "expected the WIT package and the host program"
     );
     assert_eq!(readme, docs);
+}
+
+#[test]
+fn readme_middleware_starts_the_crate_docs_middleware_example() {
+    let docs = fenced_blocks_under(&crate_docs(), "# Middleware");
+    let readme = fenced_blocks_under(README, "### Add middleware");
+
+    assert_eq!(readme.len(), 1, "expected one middleware example");
+    let example = docs
+        .first()
+        .expect("the crate docs show a middleware example");
+    assert!(
+        example.starts_with(&readme[0]),
+        "the README's middleware is not the start of the crate docs' example"
+    );
 }
 
 #[test]
