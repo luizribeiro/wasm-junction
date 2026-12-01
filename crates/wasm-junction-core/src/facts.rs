@@ -247,5 +247,4 @@ mod tests {
     }
 }
 
-/// Engine-neutral WASI facts used by engine implementations.
 pub mod wasi;
