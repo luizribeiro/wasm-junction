@@ -41,20 +41,9 @@ let app = App::builder()
     .build()?;
 ```
 
-The limit counts operations, not instances. Calls made inside a call, between linked components or
-through a host provider continuing the call, share its slot, yet each of those instances still
-uses browser memory. The default assumes an operation uses a handful of instances; one that fans
-out past the browser's memory fails with the same `Unavailable` kind, saying the browser ran out
-of WebAssembly memory. The memory of finished calls stays reserved until garbage collection frees
-it, so a call that runs out of memory while instantiating retries up to ten times, pausing up to about
-0.5 s in total; that is the only time a call waits. A stack overflow
-in a start function is also reported as a `RangeError` and goes through the same retries. A
-dropped call keeps its slot until its guest stops, which happens promptly: dropping the call
-rejects the imports its guest waits on.
-
-On Chromium, sustained bursts of calls can get this transient out-of-memory `Unavailable` even under
-the limit, because the browser frees the memory of finished calls late. Retry such a call, or lower
-your own fan-out.
+The [documentation](https://docs.rs/wasm-junction-jco/latest/wasm_junction_jco/) covers what
+the limit counts, when a call retries, what dropping a call does, and the rest of the engine's
+behaviour.
 
 The default comes from the lowest of these caps, measured on 2026-11-13 by counting live
 WebAssembly memories until the browser refused one. The WebKit row is the engine build Playwright
