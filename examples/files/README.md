@@ -15,11 +15,11 @@ let loaded = app.load("files", component)
     .await?;
 ```
 
-Every filesystem call still passes through middleware. `open-at` carries the guest path of the
-preopen that produced its descriptor after the declared WIT arguments. The policy allows
-`/allowed` and refuses `/blocked`; it does not make its decision from the relative `note.txt` path.
-The refusal becomes WASI `error-code.access`, which Rust reports to the guest as
-`ErrorKind::PermissionDenied`.
+Every filesystem call still passes through middleware. The engine attaches a
+`wasi::filesystem::Preopen` fact to each `open-at` call, naming the guest preopen its descriptor
+came from. The policy reads that fact, allowing `/allowed` and refusing `/blocked`, rather than
+looking at the relative `note.txt` path. The refusal becomes WASI `error-code.access`, which Rust
+reports to the guest as `ErrorKind::PermissionDenied`.
 
 Run it from the repository root:
 
