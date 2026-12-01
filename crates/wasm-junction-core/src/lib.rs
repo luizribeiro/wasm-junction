@@ -1,13 +1,17 @@
 //! The engine contract and the engine-neutral value model of [wasm-junction].
 //!
-//! Most applications depend on [wasm-junction] instead: it re-exports the values, errors,
+//! Applications depend on [wasm-junction], not on this crate: it re-exports the values, errors,
 //! streams and resources they use, and picks an engine for them.
 //!
-//! Depend on this crate directly to implement an engine. An engine implements [`Engine`] to
-//! compile components into a [`CompiledComponent`], runs their exports, and sends every guest
-//! import to the [`ImportDispatcher`] it is given, so that middleware sees it. This crate names
-//! no engine's types and builds for `wasm32-unknown-unknown`, so one engine can serve native
-//! targets and another the browser.
+//! This crate is the contract that wasm-junction's two engines, Wasmtime natively and jco in the
+//! browser, implement. An engine implements [`Engine`] to compile components into a
+//! [`CompiledComponent`], runs their exports, and sends every guest import to the
+//! [`ImportDispatcher`] it is given, so that middleware sees it. This crate names no engine's
+//! types and builds for `wasm32-unknown-unknown`, so one engine can serve native targets and
+//! another the browser.
+//!
+//! Applications can't plug in an engine of their own in 0.1: wasm-junction runs only the two
+//! engines it bundles.
 //!
 //! [wasm-junction]: https://docs.rs/wasm-junction
 
