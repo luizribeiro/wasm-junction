@@ -28,10 +28,11 @@ impl<T> MaybeSend for T {}
 /// `Sync`. Browser providers stay on one thread and may contain values such as `Rc`.
 ///
 /// ```compile_fail
+/// # extern crate wasm_junction_core as wasm_junction;
 /// # #[cfg(not(target_arch = "wasm32"))]
 /// # {
 /// use std::rc::Rc;
-/// use wasm_junction_core::HostBound;
+/// use wasm_junction::HostBound;
 ///
 /// fn require_host<T: HostBound>() {}
 /// require_host::<Rc<()>>();

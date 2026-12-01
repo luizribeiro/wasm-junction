@@ -94,7 +94,8 @@ impl Display for TrapCode {
 /// A guest WebAssembly backtrace, independent of the engine that captured it.
 ///
 /// ```
-/// use wasm_junction_core::{GuestBacktrace, GuestFrame};
+/// # extern crate wasm_junction_core as wasm_junction;
+/// use wasm_junction::{GuestBacktrace, GuestFrame};
 ///
 /// let trace = GuestBacktrace::new(vec![GuestFrame::new(
 ///     "summarizer",
@@ -266,7 +267,8 @@ impl CallError {
     /// Attaches a cleanup failure without changing this error's kind or message.
     ///
     /// ```
-    /// use wasm_junction_core::{CallError, CallErrorKind};
+    /// # extern crate wasm_junction_core as wasm_junction;
+    /// use wasm_junction::{CallError, CallErrorKind};
     ///
     /// let error = CallError::refused("private note")
     ///     .with_cleanup_error(CallError::trap("resource drop failed"));

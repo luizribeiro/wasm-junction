@@ -185,14 +185,15 @@ impl StreamHandle {
     /// Keeps engine-neutral items that satisfy `predicate` when the stream is read.
     ///
     /// ```
-    /// use wasm_junction_core::{InputStream, OutputStream, StreamHandle, Val};
+    /// # extern crate wasm_junction_core as wasm_junction;
+    /// use wasm_junction::{InputStream, OutputStream, StreamHandle, Val};
     ///
     /// let stream = OutputStream::from_items(["public".to_owned(), ".hidden".to_owned()]);
     /// let visible = StreamHandle::from(stream).filter_items(|item| {
     ///     !matches!(item, Val::String(name) if name.starts_with('.'))
     /// });
     /// let _reader = InputStream::<String>::from_handle(visible)?;
-    /// # Ok::<(), wasm_junction_core::StreamError>(())
+    /// # Ok::<(), wasm_junction::StreamError>(())
     /// ```
     #[must_use]
     pub fn filter_items(mut self, predicate: impl Fn(&Val) -> bool + HostBound + 'static) -> Self {
@@ -215,9 +216,10 @@ impl StreamHandle {
     /// hop, so match only the import or export boundary that should transform it.
     ///
     /// ```
+    /// # extern crate wasm_junction_core as wasm_junction;
     /// # use std::future::Future;
     /// # use std::task::{Context, Poll, Waker};
-    /// use wasm_junction_core::{InputStream, OutputStream, StreamError, StreamHandle};
+    /// use wasm_junction::{InputStream, OutputStream, StreamError, StreamHandle};
     ///
     /// # fn block_on<F: Future>(future: F) -> F::Output {
     /// #     let mut future = std::pin::pin!(future);
