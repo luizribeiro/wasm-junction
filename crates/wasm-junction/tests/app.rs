@@ -115,6 +115,12 @@ const NOTES_PROVIDER_WIT: &str = r"
     interface notes { read: func(name: string) -> string; }
     world provider { export notes; }
 ";
+const NOTES_RELEASE: &str = "example:journal/notes@0.1.5";
+const NOTES_RELEASE_PROVIDER_WIT: &str = r"
+    package example:journal@0.1.5;
+    interface notes { read: func(name: string) -> string; }
+    world provider { export notes; }
+";
 const CYCLE_WIT: &str = r"
     package example:cycle@1.0.0;
     interface first-api { run: func(); }
@@ -789,6 +795,66 @@ fn two_component_links_for_one_import_conflict() {
         LifecycleError::LinkConflict {
             interface: NOTES.to_owned(),
         }
+    );
+}
+
+#[test]
+fn a_host_link_for_a_compatible_release_conflicts_with_one_already_linked() {
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
+    let error = block_on(
+        app.load("summarizer", component("summarizer"))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link(provided(NOTES_RELEASE, OfflineStub)),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        LifecycleError::LinkConflict {
+            interface: NOTES.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn a_component_link_for_a_compatible_release_conflicts_with_a_host_link() {
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
+    let notes = block_on(app.load(
+        "notes",
+        wit_component(NOTES_RELEASE_PROVIDER_WIT, "provider", "notes"),
+    ))
+    .unwrap();
+    let error = block_on(
+        app.load("tools", component("tools"))
+            .link(journal_bindings::clock::provider(UnusedHost))
+            .link(journal_bindings::notes::provider(UnusedHost))
+            .link_component(&notes),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        LifecycleError::LinkConflict {
+            interface: NOTES.to_owned(),
+        }
+    );
+}
+
+#[test]
+fn relinking_a_compatible_release_replaces_the_linked_one() {
+    let app = App::builder().__custom_engine(FakeEngine).build().unwrap();
+    let loaded = block_on(
+        app.load("service", component("service"))
+            .link(journal_bindings::notes::provider(Notebook::new("old")))
+            .link(journal_bindings::clock::provider(UnusedHost)),
+    )
+    .unwrap();
+
+    loaded.relink(provided(NOTES_RELEASE, OfflineStub)).unwrap();
+
+    assert_eq!(
+        block_on(loaded.get::<Summaries>().unwrap().summarize("today")).unwrap(),
+        [Val::from("offline")]
     );
 }
 

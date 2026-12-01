@@ -2854,8 +2854,12 @@ impl LinkSettings {
 impl LinkTable {
     fn serves(&self, requested: &str) -> Option<(&str, &LinkedProvider)> {
         self.entries
-            .iter()
-            .find(|(provided, _)| interfaces_compatible(requested, provided))
+            .get_key_value(requested)
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .find(|(provided, _)| interfaces_compatible(requested, provided))
+            })
             .map(|(interface, provider)| (interface.as_str(), provider))
     }
 
@@ -4537,6 +4541,46 @@ mod tests {
                 signatures: Arc::from([signature]),
             },
         );
+        links
+    }
+
+    #[test]
+    fn a_link_table_serves_an_import_by_its_exact_name_or_a_compatible_release() {
+        let notes = "example:journal/notes@1.2.0";
+        let keys = "example:keys/sessions@0.1.0";
+        let links = host_links(&[notes, keys]);
+
+        let served = |requested| links.serves(requested).map(|(interface, _)| interface);
+        assert_eq!(served(keys), Some(keys));
+        assert_eq!(served(notes), Some(notes));
+        assert_eq!(served("example:journal/notes@1.0.0"), Some(notes));
+        assert_eq!(served("example:keys/sessions@0.2.0"), None);
+        assert_eq!(served("example:journal/notes@2.0.0"), None);
+    }
+
+    #[test]
+    fn a_link_table_prefers_the_exact_name_over_a_compatible_release() {
+        let exact = "example:journal/notes@1.2.0";
+        for _ in 0..32 {
+            let links = host_links(&["example:journal/notes@1.0.0", exact]);
+            assert_eq!(
+                links.serves(exact).map(|(interface, _)| interface),
+                Some(exact)
+            );
+        }
+    }
+
+    fn host_links(interfaces: &[&str]) -> LinkTable {
+        let mut links = LinkTable::default();
+        for interface in interfaces {
+            links.entries.extend(
+                signature_links(
+                    interface,
+                    resource_signature(interface, "example:journal/notes@1.2.0", false),
+                )
+                .entries,
+            );
+        }
         links
     }
 
