@@ -162,10 +162,10 @@ import with dynamic values (`func_new_async`), as wasm-junction does. With a typ
 
 | | Plain Wasmtime | wasm-junction on Wasmtime 51 | Chromium 153 | Firefox 155 | WebKit 26.6 |
 |---|---:|---:|---:|---:|---:|
-| Host import call | 96 ns | 810 ns | 8.2 µs | 66 µs | 10 µs |
-| Each middleware on a call | | 60 ns | | | |
-| Fresh instance plus a trivial call | 19 µs | 21 µs | 160 µs | 1.2 ms | 1.2 ms |
-| Reload (compile and swap) | | 6.6 ms | 7.4 ms | 15 ms | 9.5 ms |
+| Host import call | 94 ns | 700 ns | 7.7 µs | 61 µs | 10 µs |
+| Each middleware on a call | | 45 ns | | | |
+| Fresh instance plus a trivial call | 20 µs | 21 µs | 144 µs | 1.0 ms | 1.2 ms |
+| Reload (compile and swap) | | 6.1 ms | 7.0 ms | 12 ms | 9.5 ms |
 
 Each exported call runs in a fresh instance, so no state carries over from one call to the next.
 Rerun the numbers with `cargo bench -p wasm-junction-wasmtime --bench dispatch`,
