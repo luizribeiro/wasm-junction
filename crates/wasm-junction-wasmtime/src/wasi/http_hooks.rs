@@ -112,6 +112,13 @@ impl WasiHttpHooks for HttpHooks {
     }
 }
 
+// wasmtime-wasi-http's `default_send_request` resolves a Preview 3 request's `transmit` future
+// only when the whole connection is done, so a guest awaiting it before reading a stalled response
+// body hangs and the between-bytes timeout never fires. This body resolves it as soon as the
+// request body has been fully sent.
+// TODO: drop this once wasmtime-wasi-http resolves `transmit` when the request is sent
+// (https://github.com/bytecodealliance/wasmtime/issues/15495) and we use its sender again
+// (https://github.com/bytecodealliance/wasmtime/issues/8748).
 struct RequestBody {
     body: WasiBody,
     result: Option<oneshot::Sender<bool>>,
