@@ -13,6 +13,47 @@
 //! Each guest import dispatches through the link table supplied for that loaded component, so no
 //! matching export or host provider is wired implicitly. Built-in WASI provider links are
 //! unsupported in the browser engine.
+//!
+//! # Call limit
+//!
+//! Each call creates a WebAssembly instance, and a browser page can reserve only so many
+//! WebAssembly memories at once, so [`JcoEngine`] runs at most
+//! [`max_calls_in_flight`](JcoEngine::max_calls_in_flight) calls at once. A call that would exceed
+//! the limit fails immediately with
+//! [`CallErrorKind::Unavailable`](wasm_junction_core::CallErrorKind::Unavailable), naming the
+//! component, the function and the limit. It has already passed through middleware, but it never
+//! reaches the guest or its imports, and it never waits: waiting is the application's choice, at
+//! its own entry points. Use one engine per page, since the browser's cap is per page. The default
+//! sits well below the lowest per-page cap measured across browsers (see the [README] for the
+//! numbers and the command that measures them).
+//!
+//! The limit counts operations, not instances. One operation never refuses itself: a call made
+//! inside a call, whether a guest calling another component through a link or a host provider
+//! continuing the call that reached it, runs under the slot of the outermost call, yet every such
+//! nested instance still uses browser memory. The default assumes an operation uses a handful of
+//! instances; one that fans out past the browser's memory fails with the same `Unavailable` kind,
+//! reporting that the browser ran out of WebAssembly memory. Host code that starts a fresh call
+//! through the application takes a slot of its own. A `CallContext` kept and used to continue a
+//! call after that call ended, or from another task, runs without a slot.
+//!
+//! There is one exception to never waiting: a call that already holds its slot and finds the
+//! browser out of WebAssembly memory retries up to ten times, pausing up to about 0.5 s in total,
+//! because the memory of finished calls stays reserved until garbage collection frees it. It waits
+//! only for the browser, never for another call, so it cannot deadlock. A stack overflow in a start
+//! function is also reported by browsers as a `RangeError`, so it goes through the same retries
+//! before failing as `Unavailable`. The default relies on these retries, and on operations using
+//! few instances.
+//!
+//! On Chromium, sustained bursts of calls can get this transient out-of-memory `Unavailable` even
+//! under the limit, because the browser frees the memory of finished calls late. Retry such a
+//! call, or lower your own fan-out.
+//!
+//! A slot is released exactly once, when the guest's side of its call settles: with a result or
+//! with an error. Dropping a call future drops its pending imports and rejects the promises its
+//! guest waits on, so the guest stops at those imports and the slot returns once the browser has
+//! resumed it with the rejection, shortly after the drop. Until then a dropped call keeps its slot.
+//! A stream the call returns does not keep the slot: guest streams end with their call, and a host
+//! stream passed back through the guest holds no instance.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -30,47 +71,12 @@ macro_rules! max_calls_in_flight_doc {
     () => {
         r"Sets how many calls this engine runs at once; the default is 32.
 
-Each call creates a WebAssembly instance, and a browser page can reserve only so many WebAssembly
-memories at once. A call that would exceed the limit fails immediately with
-[`CallErrorKind::Unavailable`](wasm_junction_core::CallErrorKind::Unavailable), naming the
-component, the function and the limit. It has already passed through middleware, but it never
-reaches the guest or its imports, and it never waits: waiting is the application's choice, at its
-own entry points. Retry once calls finish, or raise the limit when the components are small: set
-it on the facade's `wasm_junction::jco::JcoEngine` and pass the engine to `AppBuilder::engine`.
-
-There is one exception to never waiting: a call that already holds its slot and finds the browser
-out of WebAssembly memory retries up to ten times, pausing up to about 0.5 s in total, because the
-memory of finished calls stays reserved until garbage collection frees it. It waits only for the browser, never for another call, so it cannot deadlock. A stack overflow
-in a start function is also reported by browsers as a `RangeError`, so it goes through the same
-retries before failing as `Unavailable`. The default relies on these retries, and on operations
-using few instances.
-
-On Chromium, sustained bursts of calls can get this transient out-of-memory `Unavailable` even
-under the limit, because the browser frees the memory of finished calls late. Retry such a call, or
-lower your own fan-out.
-
-The default sits well below the lowest per-page cap measured across browsers (see the crate
-README for the numbers and the command that measures them).
-
-The limit counts operations, not instances. One operation never refuses itself: a call made inside
-a call, whether a guest calling another component through a link or a host provider continuing the
-call that reached it, runs under the slot of the outermost call, yet every such nested instance
-still uses browser memory. The default assumes an operation uses a handful of instances; one that
-fans out past the browser's memory fails with the same `Unavailable` kind, reporting that the
-browser ran out of WebAssembly memory. Host code that starts a fresh call through the application
-takes a slot of its own. A `CallContext` kept and used to continue a call after that call ended, or
-from another task, runs without a slot.
-
-The limit belongs to the engine value it is set on. Set it before passing the engine to
-`AppBuilder::engine`, and use one engine per page, since the browser's cap is per page: setting it on a
-clone gives that clone a limit and a count of its own.
-
-A slot is released exactly once, when the guest's side of its call settles: with a result or with
-an error. Dropping a call future drops its pending imports and rejects the promises its guest waits
-on, so the guest stops at those imports and the slot returns once the browser has resumed it with
-the rejection, shortly after the drop. Until then a dropped call keeps its slot. A stream the call
-returns does not keep the slot: guest streams end with their call, and a host stream passed back
-through the guest holds no instance.
+A call over the limit fails immediately with
+[`CallErrorKind::Unavailable`](wasm_junction_core::CallErrorKind::Unavailable) instead of waiting:
+retry it once calls finish, or raise the limit when the components are small. Set it before passing
+the engine to `AppBuilder::engine`; setting it on a clone gives that clone a limit and a count of
+its own. The [call limit](crate#call-limit) section says what the limit counts and when a call
+waits.
 
 ```
 use std::num::NonZeroUsize;
