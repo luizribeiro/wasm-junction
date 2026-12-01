@@ -350,6 +350,7 @@
     not(feature = "wasi-http"),
     doc = "[`wasi::http::provider()`]: https://docs.rs/wasm-junction/0.1.0/wasm_junction/wasi/http/fn.provider.html"
 )]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
