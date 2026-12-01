@@ -137,24 +137,99 @@ so one middleware can cover every interface.
 The [documentation](https://docs.rs/wasm-junction) goes on from here: linking, middleware,
 reloads, engines and errors.
 
+## Supported platforms
+
+wasm-junction picks its engine from the compilation target: Wasmtime for native targets, and jco
+for `wasm32-unknown-unknown`, which runs in the browser. Application code is the same on both.
+
+|                  | Native                 | Browser                                                  |
+| ---------------- | ---------------------- | -------------------------------------------------------- |
+| Engine           | Wasmtime 51            | jco                                                      |
+| Platforms        | Linux, macOS           | Chromium, Firefox, Safari 27 or newer (needs JSPI)       |
+| Tested in CI     | yes                    | Chromium, Firefox and WebKit, through Playwright         |
+| WASI             | Preview 2, Preview 3   | Not yet: a WASI link is refused when the component loads |
+| Component reload | yes                    | yes                                                      |
+
+The browser engine imports generated modules from Blob URLs, so a strict Content Security Policy
+must allow `script-src blob:`.
+
+## Performance
+
+Release builds on an Apple M3 Ultra, medians of five, with the same guest everywhere. Plain
+Wasmtime runs the same guest and host import with no wasm-junction in the path, defining the
+import with dynamic values (`func_new_async`), as wasm-junction does. With a typed import
+(`func_wrap_async`), plain Wasmtime takes 38 ns per call.
+
+| | Plain Wasmtime | wasm-junction on Wasmtime 51 | Chromium 153 | Firefox 155 | WebKit 26.6 |
+|---|---:|---:|---:|---:|---:|
+| Host import call | 96 ns | 810 ns | 8.2 µs | 66 µs | 10 µs |
+| Each middleware on a call | | 60 ns | | | |
+| Fresh instance plus a trivial call | 19 µs | 21 µs | 160 µs | 1.2 ms | 1.2 ms |
+| Reload (compile and swap) | | 6.6 ms | 7.4 ms | 15 ms | 9.5 ms |
+
+Each exported call runs in a fresh instance, so no state carries over from one call to the next.
+Rerun the numbers with `cargo bench -p wasm-junction-wasmtime --bench dispatch`,
+`--bench baseline` and `--bench reload`, and `scripts/browser-bench all`.
+
 ## Examples
 
-- [`examples/greeter`](examples/greeter) calls a component that reads users from a host provider.
-- [`examples/clock`](examples/clock) intercepts WASI clock calls with middleware.
-- [`examples/files`](examples/files) gives a guest one directory and keeps it out of another.
-- [`examples/http`](examples/http) shows middleware an outgoing WASI HTTP request before it is sent.
-- [`examples/translate`](examples/translate) routes calls from one component to either of two
-  component providers.
-- [`examples/audit`](examples/audit) combines host resources, byte streams, and per-call data.
-- [`examples/reload`](examples/reload) replaces a component while an earlier call is still running.
-- [`examples/streams`](examples/streams) redacts and filters streams in middleware.
-- [`examples/assistant`](examples/assistant) assembles a chat model, notes, and web access from
-  three components.
+Each example is a self-contained directory with its own README, and a test checks its output.
+They are grouped by what their middleware does.
 
-Run all checks with:
+**Observing calls**
+- [`greeter`](examples/greeter): a host provider gives a component its users; middleware traces
+  every call. Start here.
+- [`audit`](examples/audit): host resources, byte streams and per-call data, logged by
+  middleware.
+
+**Testing**
+- [`clock`](examples/clock): middleware gives an ordinary `wasm32-wasip2` guest a fixed clock.
+
+**Access policy**
+- [`files`](examples/files): a guest gets one directory and is kept out of another.
+- [`http`](examples/http): middleware sees an outgoing HTTP request before it is sent.
+- [`assistant`](examples/assistant): an LLM agent assembled from three components. A policy in
+  middleware tracks what each tool call brings into the conversation, and asks you before a later
+  call could send private data out or act on untrusted content.
+
+**Changing data in flight**
+- [`streams`](examples/streams): middleware redacts and filters byte and typed streams.
+
+**Linking and replacing components**
+- [`translate`](examples/translate): routes a component's import to either of two components.
+- [`reload`](examples/reload): replaces a component while an earlier call is still running.
+
+The [crate documentation](https://docs.rs/wasm-junction) explains the design: what is
+guaranteed, and why middleware runs in the host rather than in wrapper components.
+
+## Status
+
+0.1 is the first release. The API will change before 1.0, and a minor version may break it. Not
+supported yet:
+
+- WASI in the browser ([#20](https://github.com/luizribeiro/wasm-junction/issues/20)). The
+  browser engine refuses a WASI link when the component loads.
+- On Wasmtime, a call can't return a stream or future its guest created.
+- Per-link HTTP timeouts ([#15](https://github.com/luizribeiro/wasm-junction/issues/15)) and
+  typed nested resources in handles
+  ([#17](https://github.com/luizribeiro/wasm-junction/issues/17)).
+
+The native engine works around two open Wasmtime issues,
+[wasmtime#15495](https://github.com/bytecodealliance/wasmtime/issues/15495) and
+[wasmtime#8748](https://github.com/bytecodealliance/wasmtime/issues/8748), in its HTTP support.
+
+## Contributing
+
+Everything builds in the flake's dev shell. Run the full checks, including the browser tests,
+with:
 
 ```sh
 nix develop -c pre-commit run --all-files --hook-stage pre-push
 ```
 
 On NixOS, use `nix develop .#nixos` instead, which supplies browsers that NixOS can run.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your
+option.
