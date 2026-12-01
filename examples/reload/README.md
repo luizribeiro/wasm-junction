@@ -10,9 +10,30 @@ Run it from the repository root:
 nix develop -c cargo run -p wasm-junction-example-reload
 ```
 
+The output is deterministic:
+
+```text
+load greeter [example:reload/greeter@0.1.0]
+call host → greeter example:reload/greeter@0.1.0.greet(name="Ada")
+return host → greeter example:reload/greeter@0.1.0.greet("v1: hello, Ada")
+first: v1: hello, Ada
+starting slow call
+call host → greeter example:reload/greeter@0.1.0.greet-slow(name="Grace")
+call greeter → host example:reload/gate@0.1.0.wait()
+slow call is waiting on v1
+reload greeter [example:reload/greeter@0.1.0] -> [example:reload/greeter@0.1.0]
+call host → greeter example:reload/greeter@0.1.0.greet(name="Lin")
+return host → greeter example:reload/greeter@0.1.0.greet("v2: hello, Lin")
+after reload: v2: hello, Lin
+return greeter → host example:reload/gate@0.1.0.wait()
+return host → greeter example:reload/greeter@0.1.0.greet-slow("v1: hello, Grace")
+slow call finished: v1: hello, Grace
+```
+
 ## In the browser
 
-Run the dedicated-Worker browser test in Chromium, Firefox, and WebKit:
+Run the browser test, which runs the example inside a Web Worker, in Chromium, Firefox, and
+WebKit. The first run downloads each browser.
 
 ```sh
 nix develop -c scripts/browser-test all -- -p wasm-junction-example-reload --lib
