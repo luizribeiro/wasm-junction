@@ -2,22 +2,29 @@
 //!
 //! Most applications depend on [wasm-junction] instead, which uses this engine on native targets
 //! without any setup and re-exports [`WasmtimeEngine`] as `wasm_junction::wasmtime::WasmtimeEngine`
-//! for passing to `AppBuilder::engine`. Depend on this crate directly only for engine-level tests.
+//! for passing to [`AppBuilder::engine`]. Depend on this crate directly only for engine-level tests.
+//!
+//! | Feature                | Default | Enables                                                              |
+//! | ---------------------- | ------- | -------------------------------------------------------------------- |
+//! | `wasi`                 | yes     | WASI Preview 2, linked with [`wasi::provider()`].                    |
+//! | `parallel-compilation` | yes     | Wasmtime compiles on every core. Turn it off for steadier CPU use.   |
+//! | `wasi-p3`              | no      | The supported WASI Preview 3 interfaces. Implies `wasi`.             |
+//! | `wasi-http`            | no      | Outgoing HTTP, linked with [`wasi::http::provider()`]. Implies `wasi`. |
+//!
+//! Linking `wasi::http::provider()` is the component's outgoing HTTP grant. Raw TCP, UDP, and name
+//! lookup are a separate capability, off by default and enabled with
+//! [`wasi::provider().sockets(true)`][sockets]. Every linked WASI call passes through application
+//! middleware.
+//!
+//! Applications turn off `parallel-compilation` through wasm-junction's feature of the same name,
+//! which enables this one. Calls made during compilation can take longer while the cores are
+//! occupied; `cargo bench -p wasm-junction-wasmtime --bench reload` measures them.
 //!
 //! [wasm-junction]: https://docs.rs/wasm-junction
-//!
-//! With the default `wasi` feature, a component can receive WASI Preview 2 interfaces through its
-//! explicit `wasi::provider()` link. The opt-in `wasi-p3` feature adds the supported Preview 3
-//! interfaces. The `wasi-http` feature makes the separate `wasi::http::provider()` link available;
-//! linking it is the component's outgoing HTTP grant. Raw TCP, UDP, and name lookup are a separate
-//! capability enabled with `wasi::provider().sockets(true)` and are off by default. Every linked
-//! WASI call passes through application middleware.
-//!
-//! The default `parallel-compilation` feature lets Wasmtime compile functions across every
-//! available core. When predictable CPU use matters more than load and reload latency, turn off
-//! wasm-junction's `parallel-compilation` feature, which is on by default and enables this one.
-//! Calls made during compilation can take longer while the cores are occupied; in the reload
-//! benchmark their median latency rose from about 27 us to about 50 us.
+//! [`AppBuilder::engine`]: https://docs.rs/wasm-junction/latest/wasm_junction/struct.AppBuilder.html#method.engine
+//! [`wasi::provider()`]: https://docs.rs/wasm-junction/latest/wasm_junction/wasi/fn.provider.html
+//! [`wasi::http::provider()`]: https://docs.rs/wasm-junction/latest/wasm_junction/wasi/http/fn.provider.html
+//! [sockets]: https://docs.rs/wasm-junction/latest/wasm_junction/wasi/struct.WasiProvider.html#method.sockets
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
