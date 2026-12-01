@@ -81,21 +81,17 @@ impl Parse for Config {
     }
 }
 
-/// Generates bindings for interfaces in a local WIT package.
+/// # Options
 ///
-/// Each interface gets a `Host` trait, a typed call handle, and a `provider(host)` constructor.
-/// Link the returned provider value on each component that may call the host interface.
-///
-/// The `interfaces` option narrows generation to fully qualified interface
-/// names, with package versions optional. The `with` option maps a WIT package
-/// to an existing bindings path, preserving one Rust type identity for the
-/// entire reused package. Single-interface `with` keys are not supported
-/// because they could split one package's type universe across invocations.
-///
-/// Generated WIT errors display enum and payload-free variant cases by their
-/// kebab-case names. Variant payloads follow the case name and use `Display`
-/// when available, otherwise a compact debug representation. Record errors
-/// display comma-separated `field: value` pairs with the same value rule.
+/// - `path` (required): the WIT package's directory or file, relative to the calling crate's
+///   `Cargo.toml`. Packages in a `deps` directory beside it are resolved too.
+/// - `interfaces`: generates only the named interfaces, and the types they use, such as
+///   `interfaces: ["example:journal/notes"]`. Names are fully qualified; the package version is
+///   optional. An unknown name fails with the list of interfaces the package has.
+/// - `with`: reuses bindings that another `bindgen!` call generated for a whole WIT package,
+///   such as `with: { "example:common": crate::common }`, so both calls share one set of Rust
+///   types. Keys name packages, with `@version` when two versions are present; an interface key
+///   is refused, because it would split one package's types across two calls.
 #[proc_macro]
 pub fn bindgen(input: TokenStream) -> TokenStream {
     syn::parse::<Config>(input)

@@ -517,7 +517,11 @@ pub use wasm_junction_core::{
     MaybeSend, OutputStream, OutputStreamWriter, Resource, ResourceOwnership, Signature,
     StreamError, StreamHandle, TrapCode, TypeError, Val, ValType, Vals, interfaces_compatible,
 };
-/// Generates bindings for every interface in a local WIT package.
+/// Generates bindings for the interfaces of a local WIT package.
+///
+/// Each interface gets a module with a `Host` trait and a `provider(host)` function, to serve it
+/// as an import, and a typed handle, to call it as an export. [Options](#options) at the end of
+/// this page choose the package and the interfaces.
 ///
 /// Generated WIT errors display enum and payload-free variant cases by their
 /// kebab-case names. Variant payloads follow the case name, while record
