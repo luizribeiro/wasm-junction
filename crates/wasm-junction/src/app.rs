@@ -2380,39 +2380,44 @@ pub trait InterfaceHandle: Sized {
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LifecycleError {
-    /// The component identity named by a [`Loaded`] handle has been unloaded.
+    /// A step used a [`Loaded`] handle, or linked to one, whose component was unloaded.
     Unloaded,
-    /// A component handle belongs to another application.
+    /// A component link names a [`Loaded`] handle from another [`App`].
     ForeignApp {
-        /// The component named by the foreign handle.
+        /// The name of the component behind the foreign handle.
         component: String,
     },
-    /// A component cannot link one of its imports to itself.
+    /// A component link names the component being loaded, reloaded or relinked.
     SelfLink,
-    /// A replacement component or provider serves none of the consumer's imported interfaces.
+    /// [`Loaded::relink`] or [`Loaded::relink_component`] was given a replacement that serves
+    /// none of the component's imports.
     NoMatchingImports {
         /// The component name, or a host provider's first interface, that matched no import.
         component: String,
     },
-    /// Another component is already loaded under this name.
+    /// [`App::load`] was given a name another component is loaded under. Holds that name.
     DuplicateName(String),
-    /// The same component appeared more than once in a reload batch.
+    /// [`App::reload_all`] was given the same component more than once. Holds its name.
     DuplicateTarget(String),
-    /// Exported interfaces define resources, which cannot yet be routed between components.
+    /// A load or reload was given a component whose exported interfaces define resources, which
+    /// can't yet be routed between components. Holds the names of those interfaces.
     ResourceExports(Vec<String>),
-    /// One or more imported interfaces have no explicit link.
+    /// A load, reload or relink would leave imported interfaces without a link. Holds their
+    /// names, sorted.
     MissingImports(Vec<String>),
-    /// More than one link serves the same imported interface.
+    /// More than one link of a load, reload or relink serves the same imported interface.
     LinkConflict {
         /// The imported interface served by multiple links.
         interface: String,
     },
-    /// The selected engine cannot serve a linked provider.
+    /// The selected engine cannot serve a linked provider. The usual cause is a WASI link in the
+    /// browser, where the jco engine provides no WASI.
     UnsupportedLink {
-        /// The stable name of the provider the engine cannot serve.
+        /// The provider's stable name, such as `"WASI"` or `"WASI HTTP"`.
         provider: &'static str,
     },
-    /// A linked host provider or component does not match the imported WIT signature.
+    /// A linked host provider or component declares a function differently from the import it
+    /// serves.
     SignatureMismatch {
         /// The imported interface.
         interface: String,
@@ -2425,14 +2430,16 @@ pub enum LifecycleError {
         /// The provider's declared shape.
         provided: String,
     },
-    /// A reload or unload would remove exports used by components or live handles.
+    /// A reload would remove exports, or an unload the component, while component links or live
+    /// typed handles depend on it. [`Reload::force`] and [`Unload::force`] skip this check.
     InUse {
         /// The component that could not be removed.
         component: String,
         /// Human-readable descriptions of each dependent.
         dependents: Vec<String>,
     },
-    /// The selected engine could not compile the component.
+    /// The selected engine could not compile the component at a load or reload. Holds the
+    /// engine's error.
     Compile(EngineError),
 }
 
