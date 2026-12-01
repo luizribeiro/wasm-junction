@@ -299,6 +299,45 @@
 //! [kind-unavailable]: CallErrorKind::Unavailable
 //! [kind-cancelled]: CallErrorKind::Cancelled
 //!
+//! # Design
+//!
+//! ## Guarantees
+//!
+//! Each of these is checked by the test suite.
+//!
+//! - **Nothing is linked by default.** A component reaches only what you link where you load it,
+//!   and a load with an unlinked import fails before the component runs.
+//! - **[Middleware](Middleware) sees every call.** Calls from the host to an export, from a
+//!   component to the host, between components, and into WASI all go through the same
+//!   dispatcher. A conformance suite checks the calls into, out of and between components on both
+//!   engines, and WASI calls on the native engine, the only one that supplies WASI.
+//! - **WASI starts empty.** A component sees no environment variables, arguments, directories or
+//!   sockets until you [add them][`wasi::provider()`].
+//! - **Calls are cancellable.** Dropping a call stops it on both engines, including the imports
+//!   it is waiting on.
+//! - **Reloads don't interrupt calls.** [Replacing a component](Loaded::reload) lets calls that
+//!   already started finish on the old version.
+//! - **The core is engine-neutral.** No Wasmtime, wasm-bindgen or JavaScript type appears in the
+//!   public API, and the core builds for `wasm32-unknown-unknown`.
+//!
+//! ## Why middleware runs in the host
+//!
+//! Another way to intercept calls between components, which wasm-junction does not use, is
+//! composition: a tool generates a wrapper component for each interface, and the wrapper is
+//! composed in front of the component so that it relays the component's imports. wasm-junction
+//! runs [middleware](AppBuilder::middleware) in the host instead:
+//!
+//! - It sees calls into a component's exports as well as calls out of its imports.
+//! - wasm-junction owns the host on both engines, so middleware is written once, in Rust, and
+//!   runs on both.
+//! - wasm-junction owns the linker. An import can only be satisfied through the dispatcher, so
+//!   middleware can't be bypassed.
+//! - Middleware is ordinary Rust with direct access to the application's state, and there is no
+//!   wrapper to generate for each interface.
+//!
+//! The trade-off is that middleware runs in the host process, outside the sandbox. A composed
+//! wrapper keeps that code inside the sandbox, where a bug in it can't affect the host.
+//!
 //! # Examples
 //!
 //! Each example in the repository is self-contained, with its WIT, guests, host and README:
