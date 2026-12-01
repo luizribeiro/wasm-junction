@@ -183,6 +183,9 @@ allow if {
 }
 ```
 
+Before deciding, the host cleans up each path and follows symlinks inside the notes folder, so
+`./private/../private/diary.md`, or a symlink to the diary, is still the diary.
+
 ## A malicious component
 
 `weather-tools` offers the model one tool, `get-weather(city)`. Look at
@@ -264,9 +267,6 @@ It keeps things simple on purpose:
 - **Decisions are allow, ask or deny.** Middleware could also change a call, for example to
   redact text. This example changes only one thing: it adds the API key to the agent's model
   request (see [Settings](#settings)).
-- **The policy sees real paths.** Before deciding, the host cleans up each path and follows
-  symlinks inside the notes folder, so `./private/../private/diary.md`, or a symlink to the
-  diary, is still the diary.
 
 ## Settings
 
