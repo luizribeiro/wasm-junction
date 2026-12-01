@@ -6,7 +6,9 @@ use semver::{BuildMetadata, Version};
 /// require the same nonzero minor version. Prerelease versions only match exactly.
 #[must_use]
 pub fn interfaces_compatible(requested: &str, provided: &str) -> bool {
-    InterfaceTrack::of(requested).key(requested) == InterfaceTrack::of(provided).key(provided)
+    requested == provided
+        || InterfaceTrack::of(requested).key(requested)
+            == InterfaceTrack::of(provided).key(provided)
 }
 
 /// Where a versioned interface name sits among its compatible versions.
@@ -96,6 +98,19 @@ mod tests {
         ] {
             assert!(!interfaces_compatible(left, right));
             assert!(!interfaces_compatible(right, left));
+        }
+    }
+
+    #[test]
+    fn every_name_is_compatible_with_itself() {
+        for name in [
+            "example:notes/api",
+            "example:notes/api@1.0.0",
+            "example:notes/api@0.0.1+build",
+            "example:notes/api@1.0.0-rc.1",
+            "example:notes/api@not-a-version",
+        ] {
+            assert!(interfaces_compatible(name, name), "{name}");
         }
     }
 }
