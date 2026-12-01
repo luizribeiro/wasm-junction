@@ -74,5 +74,5 @@ nix develop -c scripts/browser-test all -- --workspace-tests
 ## Links
 
 - [Documentation](https://docs.rs/wasm-junction-jco)
-- [Project README](https://github.com/luizribeiro/wasm-junction#readme)
+- [Project README](https://github.com/luizribeiro/wasm-junction/blob/v0.1.0/README.md)
 - [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples)

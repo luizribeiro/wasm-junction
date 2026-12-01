@@ -15,5 +15,5 @@ Features: `wasi`, `wasi-p3`, `wasi-http` and `parallel-compilation`; `wasi` and
 `parallel-compilation` are on by default.
 
 - [Documentation](https://docs.rs/wasm-junction-wasmtime)
-- [Project README](https://github.com/luizribeiro/wasm-junction#readme)
+- [Project README](https://github.com/luizribeiro/wasm-junction/blob/v0.1.0/README.md)
 - [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples)

@@ -7,5 +7,5 @@ Rust bindings from WIT. Use it as `wasm_junction::bindgen!` and depend on `wasm-
 this crate.
 
 - [Documentation](https://docs.rs/wasm-junction/0.1.0/wasm_junction/macro.bindgen.html)
-- [Project README](https://github.com/luizribeiro/wasm-junction#readme)
+- [Project README](https://github.com/luizribeiro/wasm-junction/blob/v0.1.0/README.md)
 - [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples)
