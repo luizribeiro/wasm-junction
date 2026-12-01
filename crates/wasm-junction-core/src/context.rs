@@ -42,13 +42,13 @@ impl<T: Any + Clone + HostBound> ExtensionValue for T {
 /// value, so independently modified calls never observe one another's changes.
 #[derive(Clone, Default)]
 pub struct Extensions {
-    values: Arc<HashMap<TypeId, Box<dyn ExtensionValue>>>,
+    values: Option<Arc<HashMap<TypeId, Box<dyn ExtensionValue>>>>,
 }
 
 impl Extensions {
     /// Attaches `value`, replacing the existing value of the same type.
     pub fn insert<T: Any + Clone + HostBound>(&mut self, value: T) -> Option<T> {
-        Arc::make_mut(&mut self.values)
+        Arc::make_mut(self.values.get_or_insert_default())
             .insert(TypeId::of::<T>(), Box::new(value))
             .and_then(|previous| previous.into_any().downcast().ok())
             .map(|previous| *previous)
@@ -58,6 +58,7 @@ impl Extensions {
     #[must_use]
     pub fn get<T: Any + HostBound>(&self) -> Option<&T> {
         self.values
+            .as_ref()?
             .get(&TypeId::of::<T>())?
             .as_ref()
             .as_any()
@@ -66,7 +67,7 @@ impl Extensions {
 
     /// Returns the attached value of type `T` mutably, if that type is present.
     pub fn get_mut<T: Any + HostBound>(&mut self) -> Option<&mut T> {
-        Arc::make_mut(&mut self.values)
+        Arc::make_mut(self.values.as_mut()?)
             .get_mut(&TypeId::of::<T>())?
             .as_mut()
             .as_any_mut()
@@ -75,7 +76,7 @@ impl Extensions {
 
     /// Removes and returns the attached value of type `T`, if that type is present.
     pub fn remove<T: Any + HostBound>(&mut self) -> Option<T> {
-        Arc::make_mut(&mut self.values)
+        Arc::make_mut(self.values.as_mut()?)
             .remove(&TypeId::of::<T>())?
             .into_any()
             .downcast()
@@ -86,7 +87,9 @@ impl Extensions {
     /// Returns whether a value of type `T` is attached.
     #[must_use]
     pub fn contains<T: Any + HostBound>(&self) -> bool {
-        self.values.contains_key(&TypeId::of::<T>())
+        self.values
+            .as_ref()
+            .is_some_and(|values| values.contains_key(&TypeId::of::<T>()))
     }
 }
 
@@ -94,7 +97,7 @@ impl fmt::Debug for Extensions {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Extensions")
-            .field("len", &self.values.len())
+            .field("len", &self.values.as_deref().map_or(0, HashMap::len))
             .finish_non_exhaustive()
     }
 }
@@ -327,6 +330,20 @@ mod tests {
 
         assert_eq!(InvocationContext::default().http().trust_roots().len(), 0);
         assert!(Arc::ptr_eq(nested.http(), &http));
+    }
+
+    #[test]
+    fn empty_extensions_hold_nothing_until_a_value_is_attached() {
+        let mut extensions = Extensions::default();
+        assert!(!extensions.contains::<Marker>());
+        assert!(extensions.get_mut::<Marker>().is_none());
+        assert!(extensions.remove::<Marker>().is_none());
+
+        let empty = extensions.clone();
+        assert!(extensions.insert(Marker(42)).is_none());
+
+        assert_eq!(extensions.get::<Marker>().map(|marker| marker.0), Some(42));
+        assert!(empty.get::<Marker>().is_none());
     }
 
     #[test]
