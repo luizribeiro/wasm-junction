@@ -232,11 +232,12 @@
 //! with [`CallErrorKind::Unavailable`], after its middleware ran and before the guest runs. The
 //! [`wasm-junction-jco`] documentation explains the limit.
 //!
-//! To change an engine's settings, build it yourself and pass it to [`AppBuilder::engine`]. The
-//! facade re-exports each engine on its target, as [`wasmtime::WasmtimeEngine`] and
-//! [`jco::JcoEngine`], so an application that builds for both configures the browser engine
-//! under `cfg` and keeps the native default. The browser engine needs the `jco` feature and the
-//! `wasm32-unknown-unknown` target, which the `cfg` names:
+//! The facade re-exports each engine on its target, as [`wasmtime::WasmtimeEngine`] and
+//! [`jco::JcoEngine`]. Only the browser engine has settings in 0.1, such as that limit: build a
+//! [`jco::JcoEngine`] yourself and pass it to [`AppBuilder::engine`]. The native default needs
+//! no setup, so an application that builds for both configures the browser engine under `cfg`.
+//! The browser engine needs the `jco` feature and the `wasm32-unknown-unknown` target, which the
+//! `cfg` names:
 //!
 //! ```
 //! use std::num::NonZeroUsize;
@@ -474,8 +475,8 @@ pub mod wasi;
 
 /// The Wasmtime engine, which runs components on native targets.
 ///
-/// [`AppBuilder::build`] uses it with its defaults. Build one yourself only to pass it to
-/// [`AppBuilder::engine`].
+/// [`AppBuilder::build`] uses it natively, and it has no settings in 0.1, so applications
+/// rarely name it. Passing one to [`AppBuilder::engine`] behaves like the default.
 ///
 /// ```
 /// use wasm_junction::wasmtime::WasmtimeEngine;
