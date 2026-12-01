@@ -189,8 +189,8 @@ const MEMORY_RETRY_MILLISECONDS = 500;
 /**
  * Browsers count the memory of finished calls against their cap until garbage collection frees
  * it, which in Chromium took up to about 300 ms after a failed reservation. A call that runs out
- * of memory therefore retries with growing pauses, at most ten times and within 500 ms of its
- * first failure, before failing.
+ * of memory therefore retries with growing pauses, at most ten times, before failing. No pause
+ * starts 500 ms or more after its first failure, but the last one may end about 0.5 s in total.
  *
  * @param {ComponentRuntime} runtime
  * @param {WebAssembly.Imports} imports

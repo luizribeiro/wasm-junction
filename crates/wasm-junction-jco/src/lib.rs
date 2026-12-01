@@ -39,9 +39,8 @@ own entry points. Retry once calls finish, or raise the limit when the component
 it on the facade's `wasm_junction::jco::JcoEngine` and pass the engine to `AppBuilder::engine`.
 
 There is one exception to never waiting: a call that already holds its slot and finds the browser
-out of WebAssembly memory retries, at most ten times with pauses of at most about 0.3 s in total,
-within 500 ms, because the memory of finished calls stays reserved until garbage collection frees
-it. It waits only for the browser, never for another call, so it cannot deadlock. A stack overflow
+out of WebAssembly memory retries up to ten times, pausing up to about 0.5 s in total, because the
+memory of finished calls stays reserved until garbage collection frees it. It waits only for the browser, never for another call, so it cannot deadlock. A stack overflow
 in a start function is also reported by browsers as a `RangeError`, so it goes through the same
 retries before failing as `Unavailable`. The default relies on these retries, and on operations
 using few instances.

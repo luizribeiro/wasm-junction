@@ -57,8 +57,8 @@ through a host provider continuing the call, share its slot, yet each of those i
 uses browser memory. The default assumes an operation uses a handful of instances; one that fans
 out past the browser's memory fails with the same `Unavailable` kind, saying the browser ran out
 of WebAssembly memory. The memory of finished calls stays reserved until garbage collection frees
-it, so a call that runs out of memory while instantiating retries, at most ten times with pauses of
-at most about 0.3 s in total, within 500 ms; that is the only time a call waits. A stack overflow
+it, so a call that runs out of memory while instantiating retries up to ten times, pausing up to about
+0.5 s in total; that is the only time a call waits. A stack overflow
 in a start function is also reported as a `RangeError` and goes through the same retries. A
 dropped call keeps its slot until its guest stops, which happens promptly: dropping the call
 rejects the imports its guest waits on.
