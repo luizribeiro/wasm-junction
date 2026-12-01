@@ -47,11 +47,20 @@ impl Fact {
 /// remove it. Only facts implementing [`EditableFact`] can be changed through
 /// `wasm_junction::Call::fact_mut`.
 ///
-/// ```compile_fail
-/// use wasm_junction_core::{Facts, wasi::filesystem::Preopen};
+/// Middleware reads the fact through `call.facts()`. This check, for example, finds filesystem
+/// calls on a descriptor that comes from the directory the guest sees as `/notes`:
 ///
-/// let forged = Facts::__engine(Preopen::new(vec!["/private".to_owned()]));
-/// # let _ = forged;
+/// ```
+/// # extern crate wasm_junction_core as wasm_junction;
+/// use wasm_junction::Facts;
+/// use wasm_junction::wasi::filesystem::Preopen;
+///
+/// fn reaches_notes(facts: &Facts) -> bool {
+///     facts
+///         .get::<Preopen>()
+///         .is_some_and(|preopen| preopen.guest_paths.iter().any(|path| path == "/notes"))
+/// }
+/// # assert!(!reaches_notes(Facts::empty()));
 /// ```
 #[derive(Clone)]
 pub struct Facts {
@@ -99,7 +108,15 @@ impl fmt::Debug for Facts {
 /// Engine-owned fact data transported through one imported call.
 ///
 /// This is engine-only SPI; middleware never constructs it. Engine implementations create the
-/// envelope before dispatch, while middleware receives only its read-only [`Facts`] view.
+/// envelope before dispatch, while middleware receives only its read-only [`Facts`] view, which
+/// it cannot build:
+///
+/// ```compile_fail
+/// use wasm_junction_core::{Facts, wasi::filesystem::Preopen};
+///
+/// let forged = Facts::__engine(Preopen::new(vec!["/private".to_owned()]));
+/// # let _ = forged;
+/// ```
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct EngineFacts {
