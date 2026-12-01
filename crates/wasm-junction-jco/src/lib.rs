@@ -10,9 +10,9 @@
 //! [wasm-junction]: https://docs.rs/wasm-junction
 //! [README]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/crates/wasm-junction-jco
 //!
-//! Each guest import dispatches through the link table supplied for that loaded component, so no
-//! matching export or host provider is wired implicitly. Built-in WASI provider links are
-//! unsupported in the browser engine.
+//! A component's imports reach only the links you attach when you load it. WASI links are refused:
+//! the browser engine does not supply WASI yet
+//! ([#20](https://github.com/luizribeiro/wasm-junction/issues/20)).
 //!
 //! # Call limit
 //!
