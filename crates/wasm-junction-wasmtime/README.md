@@ -1,5 +1,7 @@
 # wasm-junction-wasmtime
 
+Early in development; the API is not yet stable.
+
 The Wasmtime engine of [wasm-junction](https://crates.io/crates/wasm-junction), for native
 targets. Most applications depend on `wasm-junction` instead, which uses this engine on native
 targets without any setup and re-exports it as `wasm_junction::wasmtime::WasmtimeEngine`. Depend on

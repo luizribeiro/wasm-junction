@@ -1,5 +1,7 @@
 # wasm-junction-jco
 
+Early in development; the API is not yet stable.
+
 The browser engine of [wasm-junction](https://crates.io/crates/wasm-junction). Most applications
 depend on `wasm-junction`, which uses this engine on `wasm32-unknown-unknown` without any setup and
 re-exports it as `wasm_junction::jco::JcoEngine` for changing its settings. Depend on this crate

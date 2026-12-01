@@ -1,5 +1,7 @@
 # wasm-junction
 
+Early in development; the API is not yet stable.
+
 Build Rust applications out of WebAssembly components, with middleware on every call. The same
 code runs natively with Wasmtime and in the browser with jco.
 
