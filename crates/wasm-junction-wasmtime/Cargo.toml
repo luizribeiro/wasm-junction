@@ -70,6 +70,10 @@ name = "dispatch"
 harness = false
 
 [[bench]]
+name = "baseline"
+harness = false
+
+[[bench]]
 name = "bytes"
 harness = false
 
