@@ -33,10 +33,11 @@ The app's choices live in [`policy.rego`](policy.rego), in four sections: author
 confidentiality and integrity. [`engine.rego`](engine.rego) holds the decision ladder and the
 labels, and [`wasi.rego`](wasi.rego) turns each raw call into a request: `env.read`; `fs.read`,
 `fs.write`, `fs.read-write`, `fs.list`, `fs.stat`, `fs.delete`, `fs.rename`, `fs.link` or
-`fs.mkdir`; `http.request` with its method, host and URL; `tool.call` with its arguments; or named
-plumbing. An `allow` names the exact file, host or tool access available to a component. A
-matching `deny` wins first. An `ask` can add a question only to a call that is otherwise allowed,
-and every call without an `allow` is denied.
+`fs.mkdir`; `http.request` with its method, host and URL; `tool.call` with its arguments; `plumbing`
+for a fixed list of harmless calls such as clocks, randomness and HTTP request setup; or `other` for
+anything else, which no rule allows. An `allow` names the exact file, host or tool access available
+to a component. A matching `deny` wins first. An `ask` can add a question only to a call that is
+otherwise allowed, and every call without an `allow` is denied.
 
 Below, we run the agent and go through four kinds of problem the policy deals with: privacy,
 prompt injection, access control and a malicious component.
