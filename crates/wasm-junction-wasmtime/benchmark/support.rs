@@ -1,7 +1,8 @@
-use std::future::IntoFuture;
+use std::future::{Future, IntoFuture};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::{Duration, Instant};
 
 use wasm_junction::{
     App, AppBuilder, Call, CallContext, CallError, Component, Loaded, Middleware, Next, Response,
@@ -9,6 +10,10 @@ use wasm_junction::{
 };
 use wasm_junction_conformance::{DISPATCH_RUNNER, dispatch_component};
 use wasm_junction_wasmtime::WasmtimeEngine;
+
+pub(crate) const CALLS: u32 = 100_000;
+pub(crate) const INSTANTIATIONS: u32 = 1_000;
+const SAMPLES: usize = 5;
 
 wasm_junction::bindgen!({ path: "../wasm-junction-conformance/dispatch-wit" });
 
@@ -89,4 +94,44 @@ pub(crate) fn block_on<F: IntoFuture>(future: F) -> F::Output {
             Poll::Pending => std::thread::park(),
         }
     }
+}
+
+pub(crate) fn collect_samples<F, Fut>(mut run: F) -> Vec<Duration>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    (0..SAMPLES)
+        .map(|_| {
+            let start = Instant::now();
+            block_on(run());
+            start.elapsed()
+        })
+        .collect()
+}
+
+fn median(samples: &[Duration]) -> Duration {
+    let mut ordered = samples.to_vec();
+    ordered.sort_unstable();
+    ordered[ordered.len() / 2]
+}
+
+pub(crate) fn print_ns(label: &str, samples: &[Duration], operations: u32) {
+    let per_operation =
+        |sample: &Duration| sample.as_secs_f64() * 1_000_000_000.0 / f64::from(operations);
+    let values = samples.iter().map(per_operation).collect::<Vec<_>>();
+    println!(
+        "{label}: {:.1} ns/call; samples {values:.1?}",
+        per_operation(&median(samples))
+    );
+}
+
+pub(crate) fn print_us(label: &str, samples: &[Duration], operations: u32) {
+    let per_operation =
+        |sample: &Duration| sample.as_secs_f64() * 1_000_000.0 / f64::from(operations);
+    let values = samples.iter().map(per_operation).collect::<Vec<_>>();
+    println!(
+        "{label}: {:.1} us/call; samples {values:.1?}",
+        per_operation(&median(samples))
+    );
 }

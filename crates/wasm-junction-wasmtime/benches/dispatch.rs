@@ -6,14 +6,10 @@
 #[path = "../benchmark/support.rs"]
 mod support;
 
-use std::future::Future;
-use std::time::{Duration, Instant};
-
-use support::{Counting, block_on, imports, loaded, noop};
-
-const CALLS: u32 = 100_000;
-const INSTANTIATIONS: u32 = 1_000;
-const SAMPLES: usize = 5;
+use support::{
+    CALLS, Counting, INSTANTIATIONS, block_on, collect_samples, imports, loaded, noop, print_ns,
+    print_us,
+};
 
 fn main() {
     let empty = block_on(loaded(None));
@@ -44,45 +40,5 @@ fn main() {
         "fresh instance + noop export",
         &instantiation_samples,
         INSTANTIATIONS,
-    );
-}
-
-fn collect_samples<F, Fut>(mut run: F) -> Vec<Duration>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = ()>,
-{
-    (0..SAMPLES)
-        .map(|_| {
-            let start = Instant::now();
-            block_on(run());
-            start.elapsed()
-        })
-        .collect()
-}
-
-fn median(samples: &[Duration]) -> Duration {
-    let mut ordered = samples.to_vec();
-    ordered.sort_unstable();
-    ordered[ordered.len() / 2]
-}
-
-fn print_ns(label: &str, samples: &[Duration], operations: u32) {
-    let per_operation =
-        |sample: &Duration| sample.as_secs_f64() * 1_000_000_000.0 / f64::from(operations);
-    let values = samples.iter().map(per_operation).collect::<Vec<_>>();
-    println!(
-        "{label}: {:.1} ns/call; samples {values:.1?}",
-        per_operation(&median(samples))
-    );
-}
-
-fn print_us(label: &str, samples: &[Duration], operations: u32) {
-    let per_operation =
-        |sample: &Duration| sample.as_secs_f64() * 1_000_000.0 / f64::from(operations);
-    let values = samples.iter().map(per_operation).collect::<Vec<_>>();
-    println!(
-        "{label}: {:.1} us/call; samples {values:.1?}",
-        per_operation(&median(samples))
     );
 }
