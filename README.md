@@ -168,8 +168,13 @@ import with dynamic values (`func_new_async`), as wasm-junction does. With a typ
 | Reload (compile and swap) | | 6.1 ms | 7.0 ms | 12 ms | 9.5 ms |
 
 Each exported call runs in a fresh instance, so no state carries over from one call to the next.
+
+Wasmtime compiles each component when the application loads it. With a compile cache
+(`WasmtimeEngine::compile_cache`), a 325 KiB component loads in 3.9 ms instead of 16.5 ms; the
+first load, which also stores the compiled component, takes 25.5 ms.
+
 Rerun the numbers with `cargo bench -p wasm-junction-wasmtime --bench dispatch`,
-`--bench baseline` and `--bench reload`, and `scripts/browser-bench all`.
+`--bench baseline`, `--bench reload` and `--bench compile_cache`, and `scripts/browser-bench all`.
 
 ## Examples
 
