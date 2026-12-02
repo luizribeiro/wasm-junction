@@ -1,0 +1,26 @@
+package example:assistant@0.1.0;
+
+interface ui {
+    resource panel {
+        constructor(title: string);
+        show: func(text: string);
+        open-count: static func() -> u32;
+    }
+
+    notify: func(text: string);
+}
+
+interface tasks {
+    use ui.{panel};
+
+    summarise-inbox: func(subjects: list<string>) -> string;
+    announce: func(text: string);
+    open-inbox: func() -> panel;
+    count-panels: func() -> u32;
+    refresh: func(inbox: borrow<panel>, text: string);
+}
+
+world assistant {
+    import ui;
+    export tasks;
+}

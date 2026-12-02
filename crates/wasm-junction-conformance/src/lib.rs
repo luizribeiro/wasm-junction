@@ -170,6 +170,10 @@ pub const DISPATCH_PINGER: &str = "example:dispatch/pinger@0.1.0";
 pub const DISPATCH_RUNNER: &str = "example:dispatch/runner@0.1.0";
 /// The interface exported by the guest-trap fixture.
 pub const TRAP_PROBE: &str = "example:traps/probe@0.1.0";
+/// The user interface the assistant fixture imports.
+pub const ASSISTANT_UI: &str = "example:assistant/ui@0.1.0";
+/// The tasks the assistant fixture exports.
+pub const ASSISTANT_TASKS: &str = "example:assistant/tasks@0.1.0";
 
 #[derive(Clone, Copy)]
 pub(crate) struct SessionId(pub u32);
@@ -234,6 +238,13 @@ pub fn cycle_a_v2_component() -> &'static [u8] {
 #[must_use]
 pub fn cycle_b_component() -> &'static [u8] {
     include_bytes!(concat!(env!("OUT_DIR"), "/cycle-b.wasm"))
+}
+
+/// Returns an assistant that summarises its inbox without its user interface, and whose other
+/// tasks use it.
+#[must_use]
+pub fn assistant_component() -> &'static [u8] {
+    include_bytes!(concat!(env!("OUT_DIR"), "/assistant.wasm"))
 }
 
 /// Returns the component that imports and uses a host resource.
@@ -484,6 +495,13 @@ mod tests {
         let component = Component::from_bytes(resource_component()).unwrap();
         assert_eq!(component.imports(), [RESOURCE_HOST]);
         assert_eq!(component.exports(), [RESOURCE_CLIENT]);
+    }
+
+    #[test]
+    fn assistant_component_imports_the_user_interface() {
+        let component = Component::from_bytes(assistant_component()).unwrap();
+        assert_eq!(component.imports(), [ASSISTANT_UI]);
+        assert_eq!(component.exports(), [ASSISTANT_TASKS]);
     }
 
     #[test]

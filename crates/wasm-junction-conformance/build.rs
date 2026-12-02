@@ -9,6 +9,7 @@ use wasm_junction_guest_build::build;
 
 fn main() -> io::Result<()> {
     println!("cargo::rerun-if-changed=guest");
+    println!("cargo::rerun-if-changed=assistant-wit");
     println!("cargo::rerun-if-changed=dispatch-wit");
     println!("cargo::rerun-if-changed=evolve-wit");
     println!("cargo::rerun-if-changed=evolve-v2-wit");
@@ -94,6 +95,7 @@ fn main() -> io::Result<()> {
         ("reload_writer_guest.wasm", "reload-writer.wasm"),
         ("session_signer_guest.wasm", "session-signer.wasm"),
         ("abandoner_guest.wasm", "abandoner.wasm"),
+        ("assistant_guest.wasm", "assistant.wasm"),
         ("hook_guest.wasm", "hook.wasm"),
         ("evolve_summariser_guest.wasm", "evolve-summariser.wasm"),
         ("evolve_counter_guest.wasm", "evolve-counter.wasm"),
