@@ -258,7 +258,8 @@ impl WasmtimeEngine {
     /// Cached components are native code that Wasmtime loads without validating them again.
     /// Anyone who can write to `directory` can run code in this process, so it must not be
     /// writable by anything less trusted than the application. A shared temporary directory, for
-    /// example, is not safe.
+    /// example, is not safe. Each cached component carries a checksum, so one damaged by a crash
+    /// or a disk error is compiled again, but the checksum does not stop deliberate changes.
     ///
     /// Pass the engine to [`AppBuilder::engine`] to use it:
     ///

@@ -44,8 +44,8 @@ pub(crate) struct CacheEntry<'a> {
 impl CacheEntry<'_> {
     /// Returns the cached component, or `None` when there is none that `engine` accepts.
     pub(crate) fn load(&self, engine: &Engine) -> Option<Component> {
-        let artifact = fs::read(&self.path).ok()?;
-        deserialize(engine, &artifact).ok()
+        let contents = fs::read(&self.path).ok()?;
+        deserialize(engine, unframe(&contents)?).ok()
     }
 
     /// Stores `component` for later loads.
@@ -53,11 +53,11 @@ impl CacheEntry<'_> {
     /// A component that could not be stored is compiled again by the next load.
     pub(crate) fn store(&self, component: &Component) {
         if let Ok(artifact) = component.serialize() {
-            let _ = self.write(&artifact);
+            let _ = self.write(&frame(&artifact));
         }
     }
 
-    fn write(&self, artifact: &[u8]) -> io::Result<()> {
+    fn write(&self, contents: &[u8]) -> io::Result<()> {
         fs::create_dir_all(self.directory)?;
         let temporary = self.path.with_extension(format!(
             "{}.{}.tmp",
@@ -70,7 +70,7 @@ impl CacheEntry<'_> {
             .write(true)
             .create_new(true)
             .open(&temporary)?;
-        let written = file.write_all(artifact).and_then(|()| file.sync_all());
+        let written = file.write_all(contents).and_then(|()| file.sync_all());
         drop(file);
         let stored = written.and_then(|()| fs::rename(&temporary, &self.path));
         if stored.is_err() {
@@ -80,17 +80,30 @@ impl CacheEntry<'_> {
     }
 }
 
+/// Prefixes `artifact` with its SHA-256 digest, which [`unframe`] checks.
+fn frame(artifact: &[u8]) -> Vec<u8> {
+    let mut contents = Sha256::digest(artifact).to_vec();
+    contents.extend_from_slice(artifact);
+    contents
+}
+
+/// Returns the artifact in a cached file's `contents`, or `None` when they are shorter than its
+/// digest or no longer match it.
+fn unframe(contents: &[u8]) -> Option<&[u8]> {
+    let (digest, artifact) = contents.split_at_checked(Sha256::output_size())?;
+    (Sha256::digest(artifact).as_slice() == digest).then_some(artifact)
+}
+
 #[expect(
     unsafe_code,
     reason = "loading precompiled native code is unsafe in Wasmtime"
 )]
 fn deserialize(engine: &Engine, artifact: &[u8]) -> wasmtime::Result<Component> {
-    // SAFETY: `artifact` is the content of a file in the cache directory, which the application
-    // must keep unwritable by anything less trusted than itself, as
-    // `WasmtimeEngine::compile_cache` documents. This module only renames a file into place
-    // after writing the whole output of `Component::serialize` to a temporary file it created
-    // itself and syncing it, so a file under an entry's name is complete. Wasmtime still rejects
-    // artifacts from another Wasmtime version or an incompatible engine configuration.
+    // SAFETY: `artifact` comes from the cache directory, which the application must keep
+    // unwritable by anything less trusted than itself, as `WasmtimeEngine::compile_cache`
+    // documents, so only `CacheEntry::store` wrote it. Its SHA-256 digest matched, so a torn
+    // write or a disk error did not damage it. Wasmtime still rejects artifacts from another
+    // Wasmtime version or an incompatible engine configuration.
     unsafe { Component::deserialize(engine, artifact) }
 }
 
@@ -133,7 +146,9 @@ mod tests {
     use wasmtime::component::Component;
     use wasmtime::{Config, Engine, OptLevel};
 
-    use super::{CompileCache, deserialize, key};
+    use sha2::{Digest, Sha256};
+
+    use super::{CompileCache, deserialize, frame, key, unframe};
 
     const GREETER: &[u8] = b"\0asm\x0d\0\x01\0 greeter";
 
@@ -176,6 +191,36 @@ mod tests {
     }
 
     #[test]
+    fn an_artifact_survives_its_frame() {
+        let contents = frame(GREETER);
+
+        assert_eq!(contents.len(), Sha256::output_size() + GREETER.len());
+        assert_eq!(unframe(&contents), Some(GREETER));
+    }
+
+    #[test]
+    fn a_flipped_byte_fails_the_digest() {
+        let mut contents = frame(GREETER);
+        let last = contents.len() - 1;
+        contents[last] ^= 0xff;
+
+        assert_eq!(unframe(&contents), None);
+    }
+
+    #[test]
+    fn contents_shorter_than_a_digest_are_rejected() {
+        let short = vec![0; Sha256::output_size() - 1];
+
+        assert_eq!(unframe(&short), None);
+        assert_eq!(unframe(&[]), None);
+    }
+
+    #[test]
+    fn the_digest_of_an_empty_artifact_frames_it() {
+        assert_eq!(unframe(&Sha256::digest([])), Some(&[][..]));
+    }
+
+    #[test]
     fn a_cached_summarizer_the_engine_rejects_is_replaced() {
         let directory = std::env::temp_dir().join(format!(
             "wasm-junction-compile-cache-rejected-{}",
@@ -193,8 +238,10 @@ mod tests {
             .serialize()
             .unwrap();
         std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(&entry.path, &foreign).unwrap();
+        std::fs::write(&entry.path, frame(&foreign)).unwrap();
 
+        let cached = std::fs::read(&entry.path).unwrap();
+        assert_eq!(unframe(&cached), Some(foreign.as_slice()));
         let rejection = deserialize(&engine, &foreign).unwrap_err();
         let rejected = entry.load(&engine);
         entry.store(&Component::new(&engine, component()).unwrap());

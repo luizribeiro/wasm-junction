@@ -107,3 +107,41 @@ fn a_cache_that_cannot_be_created_still_loads_the_summarizer() {
     assert_eq!(compilations(&engine), 2);
     assert_eq!(cached_artifacts(&directory.0), [not_a_directory]);
 }
+
+/// Damages the summarizer's cached artifact, then checks that the next application compiles it
+/// again and stores a replacement that a third application loads.
+fn damaged_artifact_is_replaced(name: &str, damage: impl FnOnce(&mut Vec<u8>)) {
+    let directory = TestDirectory::new(name);
+    block_on(wasm_junction_conformance::run(cached_engine(&directory.0))).unwrap();
+    let [artifact] = <[PathBuf; 1]>::try_from(cached_artifacts(&directory.0)).unwrap();
+    let mut bytes = std::fs::read(&artifact).unwrap();
+    damage(&mut bytes);
+    std::fs::write(&artifact, &bytes).unwrap();
+
+    let after_damage = cached_engine(&directory.0);
+    block_on(wasm_junction_conformance::run(after_damage.clone())).unwrap();
+    let after_repair = cached_engine(&directory.0);
+    block_on(wasm_junction_conformance::run(after_repair.clone())).unwrap();
+
+    assert_eq!(compilations(&after_damage), 1);
+    assert_eq!(compilations(&after_repair), 0);
+}
+
+#[test]
+fn a_cached_summarizer_with_a_flipped_byte_is_compiled_again() {
+    damaged_artifact_is_replaced("compile-cache-flipped", |bytes| {
+        let middle = bytes.len() / 2;
+        assert!(
+            middle > 1024,
+            "the artifact is too small to flip a byte past its headers"
+        );
+        bytes[middle] ^= 0xff;
+    });
+}
+
+#[test]
+fn a_cached_summarizer_cut_in_half_is_compiled_again() {
+    damaged_artifact_is_replaced("compile-cache-halved", |bytes| {
+        bytes.truncate(bytes.len() / 2);
+    });
+}
