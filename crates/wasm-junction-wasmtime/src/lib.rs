@@ -26,9 +26,10 @@
 //! [`wasi::http::provider()`]: https://docs.rs/wasm-junction/latest/wasm_junction/wasi/http/fn.provider.html
 //! [sockets]: https://docs.rs/wasm-junction/latest/wasm_junction/wasi/struct.WasiProvider.html#method.sockets
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+mod compile_cache;
 mod engine;
 mod futures;
 mod imports;
@@ -157,5 +158,12 @@ pub mod __engine {
     #[must_use]
     pub fn instantiations(engine: &WasmtimeEngine) -> u64 {
         engine.instantiations()
+    }
+
+    /// Returns the number of components an engine under test compiled rather than loaded from
+    /// its compile cache.
+    #[must_use]
+    pub fn compilations(engine: &WasmtimeEngine) -> u64 {
+        engine.compilations()
     }
 }

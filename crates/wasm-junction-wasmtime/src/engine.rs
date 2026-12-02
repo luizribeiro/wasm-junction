@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +31,7 @@ use wasmtime_wasi_http::{WasiHttpCtxView, WasiHttpView};
 use crate::__engine::WASI_HTTP_INTERFACES;
 #[cfg(feature = "wasi")]
 use crate::__engine::WASI_INTERFACES;
+use crate::compile_cache::CompileCache;
 use crate::futures::ActiveFutures;
 use crate::imports::{ResourceDefinition, define_imports};
 use crate::signatures::{SignatureMap, all_signatures, signature};
@@ -190,6 +192,8 @@ pub struct WasmtimeEngine {
     engine: RuntimeEngine,
     linker: Linker<StoreData>,
     instantiations: Arc<AtomicU64>,
+    compilations: Arc<AtomicU64>,
+    compile_cache: Option<CompileCache>,
 }
 
 impl fmt::Debug for WasmtimeEngine {
@@ -197,6 +201,7 @@ impl fmt::Debug for WasmtimeEngine {
         formatter
             .debug_struct("WasmtimeEngine")
             .field("instantiations", &self.instantiations())
+            .field("compile_cache", &self.compile_cache)
             .finish_non_exhaustive()
     }
 }
@@ -229,12 +234,77 @@ impl WasmtimeEngine {
             engine,
             linker,
             instantiations: Arc::new(AtomicU64::new(0)),
+            compilations: Arc::new(AtomicU64::new(0)),
+            compile_cache: None,
         })
+    }
+
+    /// Keeps compiled components in `directory`, so that a later process loading the same
+    /// component skips compiling it.
+    ///
+    /// Use it when start-up time matters, for example for a command-line tool or a service with
+    /// large components, which can take seconds to compile. The cache is off by default.
+    ///
+    /// A component is cached under its bytes and everything in this engine that affects the code
+    /// Wasmtime generates for it, such as the Wasmtime version, its configuration and the CPU's
+    /// features, so a change to any of them compiles it again. The directory is created when the
+    /// first component is stored. Deleting it at any time is safe: the next load compiles again.
+    /// Old entries are never removed, so delete the directory to reclaim their space.
+    /// A cache that cannot be read or written never fails a load; the component is compiled
+    /// instead.
+    ///
+    /// # Trust
+    ///
+    /// Cached components are native code that Wasmtime loads without validating them again.
+    /// Anyone who can write to `directory` can run code in this process, so it must not be
+    /// writable by anything less trusted than the application. A shared temporary directory, for
+    /// example, is not safe.
+    ///
+    /// Pass the engine to [`AppBuilder::engine`] to use it:
+    ///
+    /// ```
+    /// use wasm_junction_wasmtime::WasmtimeEngine;
+    ///
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// let engine = WasmtimeEngine::new()?.compile_cache("/var/cache/notes/components");
+    /// # let _ = engine;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// [`AppBuilder::engine`]: https://docs.rs/wasm-junction/latest/wasm_junction/struct.AppBuilder.html#method.engine
+    #[must_use]
+    pub fn compile_cache(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.compile_cache = Some(CompileCache::new(directory.into()));
+        self
     }
 
     #[must_use]
     pub(crate) fn instantiations(&self) -> u64 {
         self.instantiations.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub(crate) fn compilations(&self) -> u64 {
+        self.compilations.load(Ordering::Relaxed)
+    }
+
+    fn load_component(&self, bytes: &[u8]) -> wasmtime::Result<Component> {
+        let Some(cache) = &self.compile_cache else {
+            return self.compile_from_scratch(bytes);
+        };
+        let entry = cache.entry(&self.engine, bytes);
+        if let Some(component) = entry.load(&self.engine) {
+            return Ok(component);
+        }
+        let component = self.compile_from_scratch(bytes)?;
+        entry.store(&component);
+        Ok(component)
+    }
+
+    fn compile_from_scratch(&self, bytes: &[u8]) -> wasmtime::Result<Component> {
+        self.compilations.fetch_add(1, Ordering::Relaxed);
+        Component::new(&self.engine, bytes)
     }
 }
 
@@ -260,12 +330,8 @@ impl Engine for WasmtimeEngine {
         &self,
         bytes: Arc<[u8]>,
     ) -> BoxFuture<'_, Result<Arc<dyn CompiledComponent>, EngineError>> {
-        let engine = self.engine.clone();
-        let linker = self.linker.clone();
-        let instantiations = self.instantiations.clone();
-        Box::pin(spawn_compile(move || {
-            compile_component(&engine, linker, instantiations, bytes)
-        }))
+        let engine = self.clone();
+        Box::pin(spawn_compile(move || compile_component(engine, &bytes)))
     }
 }
 
@@ -352,16 +418,18 @@ fn lock_channel(channel: &Mutex<CompileChannel>) -> std::sync::MutexGuard<'_, Co
     }
 }
 
-fn compile_component(
-    engine: &RuntimeEngine,
-    mut linker: Linker<StoreData>,
-    instantiations: Arc<AtomicU64>,
-    bytes: Arc<[u8]>,
-) -> CompileResult {
-    let component =
-        Component::new(engine, bytes).map_err(|error| EngineError::new(error.to_string()))?;
-    let signatures = crate::signatures::collect(&component, engine).map_err(EngineError::new)?;
-    validate_component_streams(&component, engine, crate::STATIC_STREAM_INTERFACES)
+fn compile_component(engine: WasmtimeEngine, bytes: &[u8]) -> CompileResult {
+    let component = engine
+        .load_component(bytes)
+        .map_err(|error| EngineError::new(error.to_string()))?;
+    let WasmtimeEngine {
+        engine: runtime,
+        mut linker,
+        instantiations,
+        ..
+    } = engine;
+    let signatures = crate::signatures::collect(&component, &runtime).map_err(EngineError::new)?;
+    validate_component_streams(&component, &runtime, crate::STATIC_STREAM_INTERFACES)
         .map_err(|error| EngineError::new(error.to_string()))?;
     let resources = define_imports(&mut linker, &component)
         .map_err(|error| EngineError::new(error.to_string()))?;
