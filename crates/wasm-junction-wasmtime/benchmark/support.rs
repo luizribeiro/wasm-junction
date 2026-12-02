@@ -13,7 +13,7 @@ use wasm_junction_wasmtime::WasmtimeEngine;
 
 pub(crate) const CALLS: u32 = 100_000;
 pub(crate) const INSTANTIATIONS: u32 = 1_000;
-const SAMPLES: usize = 5;
+pub(crate) const SAMPLES: usize = 5;
 
 wasm_junction::bindgen!({ path: "../wasm-junction-conformance/dispatch-wit" });
 
@@ -110,7 +110,7 @@ where
         .collect()
 }
 
-fn median(samples: &[Duration]) -> Duration {
+pub(crate) fn median(samples: &[Duration]) -> Duration {
     let mut ordered = samples.to_vec();
     ordered.sort_unstable();
     ordered[ordered.len() / 2]

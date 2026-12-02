@@ -98,3 +98,7 @@ required-features = ["wasi"]
 [[bench]]
 name = "reload"
 harness = false
+
+[[bench]]
+name = "compile_cache"
+harness = false
