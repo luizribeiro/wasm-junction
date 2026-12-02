@@ -99,10 +99,10 @@ pub use stream_lifecycle::{
 pub use trace::{
     EXPECTED_CHAIN_RELINK_TRACE, EXPECTED_PINNED_RELOAD_TRACE, EXPECTED_RELINK_TRACE,
     EXPECTED_RELOAD_TRACE, EXPECTED_RESOURCE_REFUSAL_TRACE, EXPECTED_RESOURCE_TRACE,
-    EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE, EXPECTED_UNAVAILABLE_TRACE,
-    Trace,
+    EXPECTED_ROUTED_TRACE, EXPECTED_STREAM_TRACE, EXPECTED_TRACE,
+    EXPECTED_UNAVAILABLE_RESOURCE_TRACE, EXPECTED_UNAVAILABLE_TRACE, Trace,
 };
-pub use unavailable::run_unavailable_interface;
+pub use unavailable::{run_unavailable_interface, run_unavailable_resources};
 pub use unloaded::{
     run_dropped_call_into_a_reloaded_component,
     run_forced_reload_while_parked_before_instantiation, run_many_parked_async_calls_then_unload,

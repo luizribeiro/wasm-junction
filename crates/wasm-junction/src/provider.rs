@@ -218,9 +218,10 @@ impl Provided {
     ///
     /// The component loads and its exports run as usual until the guest calls into `interface`.
     /// Each such call fails with [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable)
-    /// and a message naming the interface, and so does the export call that made it. Like any
-    /// refused import, it ends that export call: the guest can't catch it and carry on. The
-    /// refusal has kind `Unavailable`, not `Trap`, and like any failed call it leaves the
+    /// and a message naming the interface, and so does the export call that made it. That covers
+    /// the interface's functions and its resources' constructors, methods and static functions.
+    /// Like any refused import, it ends that export call: the guest can't catch it and carry on.
+    /// The refusal has kind `Unavailable`, not `Trap`, and like any failed call it leaves the
     /// component's later calls unaffected. Middleware sees each refused call and its error like
     /// any other call, so tracing and auditing middleware records it.
     ///

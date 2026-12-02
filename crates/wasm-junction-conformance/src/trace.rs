@@ -452,6 +452,29 @@ pub const EXPECTED_UNAVAILABLE_TRACE: &[&str] = &[
     "invocation end headless",
 ];
 
+/// Exact trace of the calls a headless assistant makes to the panels of its unavailable user
+/// interface: opening one, counting them, and refreshing one lent by a desktop assistant.
+pub const EXPECTED_UNAVAILABLE_RESOURCE_TRACE: &[&str] = &[
+    "invocation start headless",
+    "call host → headless example:assistant/tasks@0.1.0.open-inbox()",
+    "call headless → host example:assistant/ui@0.1.0.[constructor]panel(title=\"Inbox\")",
+    "trap headless → host example:assistant/ui@0.1.0.[constructor]panel(interface `example:assistant/ui@0.1.0` is unavailable: `[constructor]panel` was refused)",
+    "trap host → headless example:assistant/tasks@0.1.0.open-inbox(interface `example:assistant/ui@0.1.0` is unavailable: `[constructor]panel` was refused)",
+    "invocation end headless",
+    "invocation start headless",
+    "call host → headless example:assistant/tasks@0.1.0.count-panels()",
+    "call headless → host example:assistant/ui@0.1.0.[static]panel.open-count()",
+    "trap headless → host example:assistant/ui@0.1.0.[static]panel.open-count(interface `example:assistant/ui@0.1.0` is unavailable: `[static]panel.open-count` was refused)",
+    "trap host → headless example:assistant/tasks@0.1.0.count-panels(interface `example:assistant/ui@0.1.0` is unavailable: `[static]panel.open-count` was refused)",
+    "invocation end headless",
+    "invocation start headless",
+    "call host → headless example:assistant/tasks@0.1.0.refresh(inbox=borrow(example:assistant/ui@0.1.0/panel#0), text=\"3 unread\")",
+    "call headless → host example:assistant/ui@0.1.0.[method]panel.show(self=borrow(example:assistant/ui@0.1.0/panel#0), text=\"3 unread\")",
+    "trap headless → host example:assistant/ui@0.1.0.[method]panel.show(resource `example:assistant/ui@0.1.0/panel#0` was not issued by the provider linked to `example:assistant/ui@0.1.0`)",
+    "trap host → headless example:assistant/tasks@0.1.0.refresh(resource `example:assistant/ui@0.1.0/panel#0` was not issued by the provider linked to `example:assistant/ui@0.1.0`)",
+    "invocation end headless",
+];
+
 /// Exact trace produced when an import fails while the guest owns a host resource.
 pub const EXPECTED_RESOURCE_REFUSAL_TRACE: &[&str] = &[
     "invocation start resource-client",
