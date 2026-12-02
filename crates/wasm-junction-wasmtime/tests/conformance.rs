@@ -59,7 +59,7 @@ use wasm_junction_conformance::{
     run_session_refused_after_opening, run_session_signing, run_settled_export_handles,
     run_stored_next_after_outer_drop, run_stored_next_after_outer_drop_and_unload,
     run_stream_across_forced_unload, run_typed_handles, run_typed_handles_across_releases,
-    sample_note, translator_component, trap_component, writer_component,
+    run_unavailable_interface, sample_note, translator_component, trap_component, writer_component,
 };
 use wasm_junction_conformance::{
     run_given_host_values, run_host_value_results_by_issuer, run_host_values_of_failed_calls,
@@ -387,6 +387,11 @@ fn revoke_with_deny_all_provider_mid_call() {
 #[test]
 fn refused_resource_call_defers_the_drop_to_cleanup() {
     block_on(run_resource_refusal(WasmtimeEngine::new().unwrap())).unwrap();
+}
+
+#[test]
+fn unavailable_interface_refuses_only_the_calls_into_it() {
+    block_on(run_unavailable_interface(WasmtimeEngine::new().unwrap())).unwrap();
 }
 
 #[test]

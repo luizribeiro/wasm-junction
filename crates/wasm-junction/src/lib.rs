@@ -92,6 +92,9 @@
 //! - [`wasi::provider()`] is a WASI link like any other; it needs the `wasi` feature, which is on
 //!   by default. The component sees no environment variables, arguments, directories or sockets
 //!   until you add them to it.
+//! - [`Provided::unavailable`] links an interface your host doesn't serve. The component loads,
+//!   and only the export calls that reach that interface fail, with
+//!   [`CallErrorKind::Unavailable`].
 //!
 //! ```no_run
 //! # #[cfg(feature = "wasi")]

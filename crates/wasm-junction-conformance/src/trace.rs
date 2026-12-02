@@ -437,6 +437,21 @@ pub const EXPECTED_RESOURCE_TRACE: &[&str] = &[
     "invocation end resource-client",
 ];
 
+/// Exact trace produced when a headless assistant announces through its unavailable user
+/// interface, then summarises its inbox.
+pub const EXPECTED_UNAVAILABLE_TRACE: &[&str] = &[
+    "invocation start headless",
+    "call host → headless example:assistant/tasks@0.1.0.announce(text=\"Inbox is up to date\")",
+    "call headless → host example:assistant/ui@0.1.0.notify(text=\"Inbox is up to date\")",
+    "trap headless → host example:assistant/ui@0.1.0.notify(interface `example:assistant/ui@0.1.0` is unavailable: `notify` was refused)",
+    "trap host → headless example:assistant/tasks@0.1.0.announce(interface `example:assistant/ui@0.1.0` is unavailable: `notify` was refused)",
+    "invocation end headless",
+    "invocation start headless",
+    "call host → headless example:assistant/tasks@0.1.0.summarise-inbox(subjects=[\"Lunch on Friday?\", \"Invoice 42\"])",
+    "return host → headless example:assistant/tasks@0.1.0.summarise-inbox(\"2 new: Lunch on Friday?; Invoice 42\")",
+    "invocation end headless",
+];
+
 /// Exact trace produced when an import fails while the guest owns a host resource.
 pub const EXPECTED_RESOURCE_REFUSAL_TRACE: &[&str] = &[
     "invocation start resource-client",

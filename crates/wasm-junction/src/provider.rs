@@ -207,6 +207,50 @@ impl Provided {
         }
     }
 
+    /// Links an imported interface that this host doesn't serve.
+    ///
+    /// WIT has no optional imports, and a load fails with
+    /// [`LifecycleError::MissingImports`](crate::LifecycleError::MissingImports) while an import
+    /// has no link. Use this when a component imports an interface your embedder can't offer, but
+    /// you still want the exports that don't need it: for example, a component that exports a
+    /// background task and a command, and imports a user interface that a headless embedder
+    /// doesn't have.
+    ///
+    /// The component loads and its exports run as usual until the guest calls into `interface`.
+    /// Each such call fails with [`CallErrorKind::Unavailable`](crate::CallErrorKind::Unavailable)
+    /// and a message naming the interface, and so does the export call that made it. Like any
+    /// refused import, it ends that export call: the guest can't catch it and carry on. The
+    /// refusal has kind `Unavailable`, not `Trap`, and like any failed call it leaves the
+    /// component's later calls unaffected. Middleware sees each refused call and its error like
+    /// any other call, so tracing and auditing middleware records it.
+    ///
+    /// `interface` is the imported interface's name, such as the `INTERFACE` constant that
+    /// [`bindgen!`](crate::bindgen) generates for it.
+    ///
+    /// ```no_run
+    /// use wasm_junction::{App, CallErrorKind, Component, Provided, Val};
+    ///
+    /// # async fn run_headless(app: &App) -> Result<(), Box<dyn std::error::Error>> {
+    /// let assistant = app
+    ///     .load("assistant", Component::from_file("assistant.wasm")?)
+    ///     .link(Provided::unavailable("example:assistant/ui@0.1.0"))
+    ///     .await?;
+    /// let tasks = "example:assistant/tasks@0.1.0";
+    /// let inbox = vec![Val::List(vec![Val::from("Lunch on Friday?")])];
+    /// assistant.call(tasks, "summarise-inbox", inbox).await?;
+    ///
+    /// let announced = assistant
+    ///     .call(tasks, "announce", vec![Val::from("Inbox is up to date")])
+    ///     .await;
+    /// assert!(matches!(announced, Err(error) if error.kind() == CallErrorKind::Unavailable));
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn unavailable(interface: &'static str) -> Self {
+        provided(interface, Unavailable)
+    }
+
     pub(crate) fn into_kind(self) -> ProvidedKind {
         self.kind
     }
@@ -239,6 +283,23 @@ impl Provided {
             #[cfg(feature = "wasi")]
             ProvidedKind::Engine { name, .. } => engine.provider_interfaces(name).ok_or(name),
         }
+    }
+}
+
+/// The provider of an interface linked with [`Provided::unavailable`].
+struct Unavailable;
+
+impl Provider for Unavailable {
+    fn call<'a>(
+        &'a self,
+        _cx: &'a CallContext,
+        call: Call,
+    ) -> BoxFuture<'a, Result<Response, CallError>> {
+        Box::pin(std::future::ready(Err(CallError::unavailable(format!(
+            "interface `{}` is unavailable: `{}` was refused",
+            call.interface(),
+            call.function()
+        )))))
     }
 }
 

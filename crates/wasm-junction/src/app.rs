@@ -2403,7 +2403,7 @@ pub enum LifecycleError {
     /// can't yet be routed between components. Holds the names of those interfaces.
     ResourceExports(Vec<String>),
     /// A load, reload or relink would leave imported interfaces without a link. Holds their
-    /// names, sorted.
+    /// names, sorted. Link an interface the host doesn't serve with [`Provided::unavailable`].
     MissingImports(Vec<String>),
     /// More than one link of a load, reload or relink serves the same imported interface.
     LinkConflict {
