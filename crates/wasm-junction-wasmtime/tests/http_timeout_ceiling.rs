@@ -6,7 +6,7 @@ mod support;
 
 use std::time::Duration;
 
-use support::HttpServer;
+use support::{HttpServer, TcpProbeServer};
 use wasm_junction::wasi::http::HttpProvider;
 use wasm_junction::{App, Component, Loaded, Val, Vals, wasi};
 use wasm_junction_wasmtime::WasmtimeEngine;
@@ -25,8 +25,9 @@ const P3_GUEST: Guest = (
 );
 const SHORT: Duration = Duration::from_millis(300);
 /// How long a test waits for a call that a short timeout should end, far below the engine's
-/// default timeout.
+/// default timeout and [`LONG`].
 const PATIENCE: Duration = Duration::from_secs(20);
+const LONG: Duration = Duration::from_secs(120);
 
 fn guests() -> Vec<Guest> {
     vec![
@@ -90,17 +91,27 @@ async fn fetch_notes(
     }
 }
 
+/// Fetches with [`fetch_notes`], failing the test if no timeout ends the call in time.
+fn fetch_within_patience(
+    loaded: &Loaded,
+    guest: Guest,
+    authority: String,
+    guest_timeout: Option<Duration>,
+) -> String {
+    runtime().block_on(async {
+        tokio::time::timeout(
+            PATIENCE,
+            fetch_notes(loaded, guest, authority, false, guest_timeout),
+        )
+        .await
+        .expect("no timeout ended the request")
+    })
+}
+
 /// Fetches from a server that sends the response headers and then never sends the body.
 fn fetch_stalled_notes(loaded: &Loaded, guest: Guest, guest_timeout: Option<Duration>) -> String {
     let server = HttpServer::stall_after_headers();
-    let answer = runtime().block_on(async {
-        tokio::time::timeout(
-            PATIENCE,
-            fetch_notes(loaded, guest, server.authority(), false, guest_timeout),
-        )
-        .await
-        .expect("the stalled response body was not cut off")
-    });
+    let answer = fetch_within_patience(loaded, guest, server.authority(), guest_timeout);
     assert!(server.finish().starts_with("POST /notes HTTP/1.1\r\n"));
     answer
 }
@@ -115,4 +126,48 @@ fn a_stalled_response_body_is_cut_off_at_the_ceiling() {
         let answer = fetch_stalled_notes(&loaded, guest, None);
         assert!(answer.contains("ConnectionReadTimeout"), "{answer}");
     }
+}
+
+#[test]
+fn an_unanswered_request_is_cut_off_at_the_ceiling() {
+    let app = app();
+    let http = wasi::http::provider().timeout_ceiling(SHORT);
+
+    for (index, guest) in guests().into_iter().enumerate() {
+        let server = TcpProbeServer::hold_after_prefix();
+        let loaded = load(&app, &format!("client-{index}"), guest, http.clone());
+        let answer = fetch_within_patience(&loaded, guest, server.authority(), None);
+        assert!(answer.contains("ConnectionReadTimeout"), "{answer}");
+        assert_eq!(server.finish(), b"POST ");
+    }
+}
+
+#[test]
+fn a_longer_guest_timeout_is_clamped_to_the_ceiling() {
+    let app = app();
+    let loaded = load(
+        &app,
+        "client",
+        P2_GUEST,
+        wasi::http::provider().timeout_ceiling(SHORT),
+    );
+
+    let answer = fetch_stalled_notes(&loaded, P2_GUEST, Some(LONG));
+
+    assert!(answer.contains("ConnectionReadTimeout"), "{answer}");
+}
+
+#[test]
+fn a_shorter_guest_timeout_still_applies() {
+    let app = app();
+    let loaded = load(
+        &app,
+        "client",
+        P2_GUEST,
+        wasi::http::provider().timeout_ceiling(LONG),
+    );
+
+    let answer = fetch_stalled_notes(&loaded, P2_GUEST, Some(SHORT));
+
+    assert!(answer.contains("ConnectionReadTimeout"), "{answer}");
 }
