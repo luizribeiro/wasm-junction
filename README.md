@@ -3,7 +3,7 @@
 [![crates.io](https://img.shields.io/crates/v/wasm-junction.svg)](https://crates.io/crates/wasm-junction)
 [![docs.rs](https://img.shields.io/docsrs/wasm-junction)](https://docs.rs/wasm-junction)
 [![CI](https://github.com/luizribeiro/wasm-junction/actions/workflows/ci.yml/badge.svg)](https://github.com/luizribeiro/wasm-junction/actions/workflows/ci.yml)
-[![MSRV 1.98](https://img.shields.io/badge/MSRV-1.98-blue.svg)](Cargo.toml)
+[![MSRV 1.97](https://img.shields.io/badge/MSRV-1.97-blue.svg)](Cargo.toml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
 Build Rust applications out of WebAssembly components, with middleware on every call. The same
@@ -22,7 +22,7 @@ answer it itself, or refuse it.
 cargo add wasm-junction
 ```
 
-wasm-junction needs Rust 1.98 or newer.
+wasm-junction needs Rust 1.97 or newer.
 
 | Feature                | Default | Enables                                                            |
 | ---------------------- | :-----: | ------------------------------------------------------------------ |
