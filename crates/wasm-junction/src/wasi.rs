@@ -183,6 +183,7 @@ mod tests {
 #[cfg(feature = "wasi-http")]
 pub mod http {
     use std::fmt;
+    use std::time::Duration;
 
     use rustls_pki_types::CertificateDer;
     use rustls_pki_types::pem::PemObject;
@@ -296,6 +297,45 @@ pub mod http {
                     "the PEM text holds no certificate".to_owned(),
                 ))
             }
+        }
+
+        /// Caps how long each of the linked component's HTTP requests may wait to connect, for
+        /// the first byte of the response, and between bytes of the response body.
+        ///
+        /// Use this to bound how long a link's requests can hang, even when the guest sets no
+        /// timeouts or very long ones. HTTP request middleware sees the outgoing request but not
+        /// its response body, so it cannot bound a body that stalls halfway; the ceiling does.
+        ///
+        /// A timeout the guest sets above `ceiling` is clamped to it, a shorter one still applies,
+        /// and a timeout the guest leaves unset uses `ceiling`. Without a ceiling, unset timeouts
+        /// use the engine's default. A zero ceiling times out every request as soon as it waits on
+        /// the network. Calling this again replaces the previous ceiling.
+        ///
+        /// The ceiling applies only to the component this provider is linked to, and a relink
+        /// applies it from the next call into that component. The Wasmtime engine enforces it. The
+        /// jco engine offers no outgoing HTTP link, so loading with any HTTP provider reports
+        /// [`LifecycleError::UnsupportedLink`](crate::LifecycleError::UnsupportedLink) rather than
+        /// ignoring the ceiling.
+        ///
+        /// ```
+        /// use std::time::Duration;
+        /// use wasm_junction::{App, Component, Loaded, wasi};
+        ///
+        /// # async fn load(app: &App, component: Component)
+        /// #     -> Result<Loaded, Box<dyn std::error::Error>> {
+        /// let http = wasi::http::provider().timeout_ceiling(Duration::from_secs(30));
+        /// let loaded = app
+        ///     .load("client", component)
+        ///     .link(wasi::provider())
+        ///     .link(http)
+        ///     .await?;
+        /// # Ok(loaded)
+        /// # }
+        /// ```
+        #[must_use]
+        pub fn timeout_ceiling(mut self, ceiling: Duration) -> Self {
+            self.settings = self.settings.timeout_ceiling(ceiling);
+            self
         }
     }
 

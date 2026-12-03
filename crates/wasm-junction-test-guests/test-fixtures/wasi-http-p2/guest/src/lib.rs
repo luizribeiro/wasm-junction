@@ -73,7 +73,10 @@ fn send(
             Ok(chunk) if chunk.is_empty() => break,
             Ok(chunk) => bytes.extend_from_slice(&chunk),
             Err(wasi::io::streams::StreamError::Closed) => break,
-            Err(_) => return Err(error("read")),
+            Err(wasi::io::streams::StreamError::LastOperationFailed(failure)) => {
+                return Err(wasi::http::types::http_error_code(&failure)
+                    .unwrap_or_else(|| error("read")));
+            }
         }
     }
     drop(stream);
