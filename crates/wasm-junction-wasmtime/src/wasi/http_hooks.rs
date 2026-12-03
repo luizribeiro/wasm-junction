@@ -18,16 +18,16 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub(crate) struct HttpHooks {
-    trust: Arc<WasiHttpSettings>,
+    settings: Arc<WasiHttpSettings>,
 }
 
 impl HttpHooks {
-    pub(crate) const fn new(trust: Arc<WasiHttpSettings>) -> Self {
-        Self { trust }
+    pub(crate) const fn new(settings: Arc<WasiHttpSettings>) -> Self {
+        Self { settings }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Timeouts {
     connect: Duration,
     first_byte: Duration,
@@ -35,12 +35,15 @@ struct Timeouts {
 }
 
 impl Timeouts {
-    fn new(options: Option<RequestOptions>) -> Self {
+    fn new(options: Option<RequestOptions>, ceiling: Option<Duration>) -> Self {
         let options = options.unwrap_or_default();
+        let unset = ceiling.unwrap_or(DEFAULT_TIMEOUT);
+        let cap = ceiling.unwrap_or(Duration::MAX);
+        let effective = |requested: Option<Duration>| requested.unwrap_or(unset).min(cap);
         Self {
-            connect: options.connect_timeout.unwrap_or(DEFAULT_TIMEOUT),
-            first_byte: options.first_byte_timeout.unwrap_or(DEFAULT_TIMEOUT),
-            between_bytes: options.between_bytes_timeout.unwrap_or(DEFAULT_TIMEOUT),
+            connect: effective(options.connect_timeout),
+            first_byte: effective(options.first_byte_timeout),
+            between_bytes: effective(options.between_bytes_timeout),
         }
     }
 }
@@ -73,12 +76,12 @@ impl WasiHttpHooks for HttpHooks {
                 >,
             > + Send,
     > {
-        let trust = self.trust.clone();
+        let settings = self.settings.clone();
         Box::new(async move {
-            let timeouts = Timeouts::new(options);
+            let timeouts = Timeouts::new(options, settings.request_timeout_ceiling());
             let (request, request_result) = RequestBody::wrap(request);
             let (mut sender, io) =
-                tokio::time::timeout(timeouts.connect, connect(request.uri(), &trust))
+                tokio::time::timeout(timeouts.connect, connect(request.uri(), &settings))
                     .await
                     .map_err(|_| Error::ConnectionTimeout)??;
             let (connection, connection_result) = ConnectionTask::spawn(io);
@@ -280,7 +283,7 @@ impl Body for ConnectionBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionBody, ConnectionTask};
+    use super::{ConnectionBody, ConnectionTask, DEFAULT_TIMEOUT, Timeouts};
     use http_body_util::{BodyExt, Empty};
     use std::convert::Infallible;
     use std::io::Read;
@@ -288,9 +291,11 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
-    use wasmtime_wasi_http::{Error, WasiBody};
+    use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
     const IDLE: Duration = Duration::from_secs(60);
+    const MINUTE: Duration = Duration::from_mins(1);
+    const HOUR: Duration = Duration::from_hours(1);
 
     fn empty_body() -> WasiBody {
         Empty::new()
@@ -393,5 +398,67 @@ mod tests {
         });
 
         assert!(matches!(error, Error::ConnectionReadTimeout));
+    }
+
+    fn uniform(timeout: Duration) -> Timeouts {
+        Timeouts {
+            connect: timeout,
+            first_byte: timeout,
+            between_bytes: timeout,
+        }
+    }
+
+    fn guest_options(timeout: Duration) -> RequestOptions {
+        RequestOptions {
+            connect_timeout: Some(timeout),
+            first_byte_timeout: Some(timeout),
+            between_bytes_timeout: Some(timeout),
+        }
+    }
+
+    #[test]
+    fn without_a_ceiling_guest_timeouts_apply_and_unset_ones_use_the_default() {
+        assert_eq!(Timeouts::new(None, None), uniform(DEFAULT_TIMEOUT));
+        assert_eq!(
+            Timeouts::new(Some(guest_options(HOUR)), None),
+            uniform(HOUR)
+        );
+    }
+
+    #[test]
+    fn a_ceiling_clamps_longer_guest_timeouts_and_keeps_shorter_ones() {
+        let options = Some(RequestOptions {
+            connect_timeout: Some(Duration::from_secs(5)),
+            first_byte_timeout: Some(HOUR),
+            between_bytes_timeout: None,
+        });
+
+        assert_eq!(
+            Timeouts::new(options, Some(MINUTE)),
+            Timeouts {
+                connect: Duration::from_secs(5),
+                first_byte: MINUTE,
+                between_bytes: MINUTE,
+            }
+        );
+    }
+
+    #[test]
+    fn a_ceiling_replaces_the_default_for_unset_timeouts() {
+        assert_eq!(Timeouts::new(None, Some(MINUTE)), uniform(MINUTE));
+        let day = Duration::from_hours(24);
+        assert_eq!(Timeouts::new(None, Some(day)), uniform(day));
+    }
+
+    #[test]
+    fn a_zero_ceiling_clamps_every_timeout_to_zero() {
+        assert_eq!(
+            Timeouts::new(Some(guest_options(MINUTE)), Some(Duration::ZERO)),
+            uniform(Duration::ZERO)
+        );
+        assert_eq!(
+            Timeouts::new(None, Some(Duration::ZERO)),
+            uniform(Duration::ZERO)
+        );
     }
 }
