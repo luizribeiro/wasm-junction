@@ -1,6 +1,6 @@
 [package]
 name = "wasm-junction-core"
-description = "Engine contract and engine-neutral value model for wasm-junction"
+description = "Internal to wasm-junction: its engine contract and value model. Depend on wasm-junction instead."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

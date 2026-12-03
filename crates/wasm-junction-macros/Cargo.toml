@@ -1,6 +1,6 @@
 [package]
 name = "wasm-junction-macros"
-description = "The bindgen! macro of wasm-junction, which generates typed Rust bindings from WIT"
+description = "Internal to wasm-junction: its bindgen! macro. Use wasm_junction::bindgen! instead."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "wasm-junction-jco"
-description = "Browser engine for wasm-junction, built on jco-generated JavaScript"
+description = "Internal to wasm-junction: its browser engine, built on jco. Depend on wasm-junction instead."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
