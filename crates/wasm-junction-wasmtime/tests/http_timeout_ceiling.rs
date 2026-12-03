@@ -6,6 +6,7 @@ mod support;
 
 use std::time::Duration;
 
+use support::tls::{HttpsServer, TestCa};
 use support::{HttpServer, TcpProbeServer};
 use wasm_junction::wasi::http::HttpProvider;
 use wasm_junction::{App, Component, Loaded, Val, Vals, wasi};
@@ -28,6 +29,8 @@ const SHORT: Duration = Duration::from_millis(300);
 /// default timeout and [`LONG`].
 const PATIENCE: Duration = Duration::from_secs(20);
 const LONG: Duration = Duration::from_secs(120);
+/// A ceiling that a local HTTPS round trip fits in, even on a busy machine.
+const ROOMY: Duration = Duration::from_secs(3);
 
 fn guests() -> Vec<Guest> {
     vec![
@@ -168,6 +171,83 @@ fn a_shorter_guest_timeout_still_applies() {
     );
 
     let answer = fetch_stalled_notes(&loaded, P2_GUEST, Some(SHORT));
+
+    assert!(answer.contains("ConnectionReadTimeout"), "{answer}");
+}
+
+/// Waits until `server` has sent its headers, then long enough for a [`ROOMY`] ceiling to fire.
+async fn outlast_the_ceiling_after_headers(server: &HttpServer) {
+    while !server.has_sent_headers() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(ROOMY * 2).await;
+}
+
+#[test]
+fn a_ceiling_added_to_a_cloned_provider_stays_on_that_link() {
+    let ca = TestCa::new();
+    let https = HttpsServer::start(&ca, "127.0.0.1", b"meeting notes");
+    let template = wasi::http::provider().trust_root_der(ca.der()).unwrap();
+    let app = app();
+    let capped = load(
+        &app,
+        "capped",
+        P2_GUEST,
+        template.clone().timeout_ceiling(ROOMY),
+    );
+    let uncapped = load(&app, "uncapped", P2_GUEST, template);
+    let capped_server = HttpServer::stall_after_headers();
+    let uncapped_server = HttpServer::stall_after_headers();
+
+    runtime().block_on(async {
+        for loaded in [&capped, &uncapped] {
+            let answer = fetch_notes(loaded, P2_GUEST, https.authority(), true, None).await;
+            assert_eq!(answer, "200:meeting notes");
+        }
+        let mut uncapped_call = Box::pin(fetch_notes(
+            &uncapped,
+            P2_GUEST,
+            uncapped_server.authority(),
+            false,
+            None,
+        ));
+        let capped_call = fetch_notes(&capped, P2_GUEST, capped_server.authority(), false, None);
+        let capped_answer = tokio::select! {
+            answer = capped_call => answer,
+            answer = &mut uncapped_call => panic!("the uncapped link was cut off: {answer}"),
+            () = tokio::time::sleep(PATIENCE) => panic!("the capped link was not cut off"),
+        };
+        assert!(
+            capped_answer.contains("ConnectionReadTimeout"),
+            "{capped_answer}"
+        );
+        tokio::select! {
+            answer = &mut uncapped_call => panic!("the uncapped link was cut off: {answer}"),
+            () = outlast_the_ceiling_after_headers(&uncapped_server) => {}
+        }
+    });
+
+    assert!(
+        capped_server
+            .finish()
+            .starts_with("POST /notes HTTP/1.1\r\n")
+    );
+    assert!(
+        uncapped_server
+            .finish()
+            .starts_with("POST /notes HTTP/1.1\r\n")
+    );
+}
+
+#[test]
+fn relinking_applies_a_ceiling_from_the_next_call() {
+    let app = app();
+    let loaded = load(&app, "client", P2_GUEST, wasi::http::provider());
+
+    loaded
+        .relink(wasi::http::provider().timeout_ceiling(SHORT))
+        .unwrap();
+    let answer = fetch_stalled_notes(&loaded, P2_GUEST, None);
 
     assert!(answer.contains("ConnectionReadTimeout"), "{answer}");
 }
