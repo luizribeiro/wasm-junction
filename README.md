@@ -212,12 +212,14 @@ guaranteed, and why middleware runs in the host rather than in wrapper component
 0.1 is the first release. The API will change before 1.0, and a minor version may break it. Not
 supported yet:
 
+- CPU, time and memory limits on guests
+  ([#5](https://github.com/luizribeiro/wasm-junction/issues/5)). Nothing bounds how long a guest
+  runs or how much memory it takes, so a runaway component can hang or exhaust its host. Only run
+  components you trust.
 - WASI in the browser ([#20](https://github.com/luizribeiro/wasm-junction/issues/20)). The
   browser engine refuses a WASI link when the component loads.
-- On Wasmtime, a call can't return a stream or future its guest created.
-- Per-link HTTP timeouts ([#15](https://github.com/luizribeiro/wasm-junction/issues/15)) and
-  typed nested resources in handles
-  ([#17](https://github.com/luizribeiro/wasm-junction/issues/17)).
+- A call can't return a stream or future its guest created.
+- Typed nested resources in handles ([#17](https://github.com/luizribeiro/wasm-junction/issues/17)).
 
 The native engine works around two open Wasmtime issues,
 [wasmtime#15495](https://github.com/bytecodealliance/wasmtime/issues/15495) and
