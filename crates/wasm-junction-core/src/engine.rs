@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use std::{error::Error, fmt};
 
 use crate::{
@@ -155,18 +156,24 @@ impl WasiSettings {
 ///
 /// Engine implementations read this when an invocation starts. Application code configures it
 /// through `wasm_junction::wasi::http::provider()`, which checks each root before it reaches this
-/// type. The default adds nothing to the engine's own certificate trust.
+/// type. The default adds nothing to the engine's own certificate trust and leaves request
+/// timeouts to the guest and the engine.
 ///
 /// ```
+/// use std::time::Duration;
 /// use wasm_junction_core::WasiHttpSettings;
 ///
 /// # let test_ca_der = vec![0x30, 0x82];
-/// let settings = WasiHttpSettings::new().trust_root(test_ca_der.clone());
+/// let settings = WasiHttpSettings::new()
+///     .trust_root(test_ca_der.clone())
+///     .timeout_ceiling(Duration::from_secs(30));
 /// assert_eq!(settings.trust_roots().collect::<Vec<_>>(), [test_ca_der.as_slice()]);
+/// assert_eq!(settings.request_timeout_ceiling(), Some(Duration::from_secs(30)));
 /// ```
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct WasiHttpSettings {
     trust_roots: Vec<Vec<u8>>,
+    timeout_ceiling: Option<Duration>,
 }
 
 impl fmt::Debug for WasiHttpSettings {
@@ -174,16 +181,18 @@ impl fmt::Debug for WasiHttpSettings {
         formatter
             .debug_struct("WasiHttpSettings")
             .field("trust_roots", &self.trust_roots.len())
+            .field("timeout_ceiling", &self.timeout_ceiling)
             .finish()
     }
 }
 
 impl WasiHttpSettings {
-    /// Creates settings that add no trust roots.
+    /// Creates settings that add no trust roots and cap no timeouts.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             trust_roots: Vec::new(),
+            timeout_ceiling: None,
         }
     }
 
@@ -203,15 +212,36 @@ impl WasiHttpSettings {
     pub fn trust_roots(&self) -> impl ExactSizeIterator<Item = &[u8]> {
         self.trust_roots.iter().map(Vec::as_slice)
     }
+
+    /// Caps the connect, first-byte, and between-bytes timeouts of every request on the link.
+    ///
+    /// The engine clamps a longer timeout set by the guest to `ceiling` and uses `ceiling` for
+    /// any timeout the guest leaves unset. A shorter guest timeout still applies. A zero ceiling
+    /// times out every request as soon as it waits on the network. Calling this again replaces
+    /// the previous ceiling. An engine that cannot enforce the ceiling refuses the link instead
+    /// of ignoring it.
+    #[must_use]
+    pub const fn timeout_ceiling(mut self, ceiling: Duration) -> Self {
+        self.timeout_ceiling = Some(ceiling);
+        self
+    }
+
+    /// Returns the ceiling set by [`WasiHttpSettings::timeout_ceiling`], if any.
+    #[must_use]
+    pub const fn request_timeout_ceiling(&self) -> Option<Duration> {
+        self.timeout_ceiling
+    }
 }
 
 #[cfg(test)]
 mod wasi_http_settings_tests {
     use super::WasiHttpSettings;
+    use std::time::Duration;
 
     #[test]
-    fn trust_roots_start_empty_and_keep_their_order() {
+    fn settings_start_empty_and_trust_roots_keep_their_order() {
         assert_eq!(WasiHttpSettings::new().trust_roots().len(), 0);
+        assert_eq!(WasiHttpSettings::new().request_timeout_ceiling(), None);
         let settings = WasiHttpSettings::new()
             .trust_root(b"company proxy CA".to_vec())
             .trust_root(b"local test CA".to_vec());
@@ -222,7 +252,25 @@ mod wasi_http_settings_tests {
         );
         assert_eq!(
             format!("{settings:?}"),
-            "WasiHttpSettings { trust_roots: 2 }"
+            "WasiHttpSettings { trust_roots: 2, timeout_ceiling: None }"
+        );
+    }
+
+    #[test]
+    fn the_last_timeout_ceiling_wins_and_keeps_the_trust_roots() {
+        let settings = WasiHttpSettings::new()
+            .trust_root(b"company proxy CA".to_vec())
+            .timeout_ceiling(Duration::from_secs(600))
+            .timeout_ceiling(Duration::from_secs(30));
+
+        assert_eq!(
+            settings.request_timeout_ceiling(),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(settings.trust_roots().len(), 1);
+        assert_eq!(
+            format!("{settings:?}"),
+            "WasiHttpSettings { trust_roots: 1, timeout_ceiling: Some(30s) }"
         );
     }
 }
