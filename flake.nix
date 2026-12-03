@@ -25,18 +25,24 @@
       let
         overlays = [ (import rust-overlay) ];
         pkgs = import nixpkgs { inherit system overlays; };
-        toolchain = pkgs.rust-bin.stable."1.98.1".minimal.override {
-          extensions = [
-            "clippy"
-            "rust-analyzer"
-            "rust-src"
-            "rustfmt"
-          ];
-          targets = [
-            "wasm32-unknown-unknown"
-            "wasm32-wasip2"
-          ];
-        };
+        rustToolchain =
+          version: extensions:
+          pkgs.rust-bin.stable.${version}.minimal.override {
+            inherit extensions;
+            targets = [
+              "wasm32-unknown-unknown"
+              "wasm32-wasip2"
+            ];
+          };
+        toolchain = rustToolchain "1.98.1" [
+          "clippy"
+          "rust-analyzer"
+          "rust-src"
+          "rustfmt"
+        ];
+        minimumRustVersion =
+          (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.rust-version;
+        minimumToolchain = rustToolchain (pkgs.lib.versions.pad 3 minimumRustVersion) [ ];
         nodeTypes = pkgs.fetchzip {
           url = "https://registry.npmjs.org/@types/node/-/node-24.19.1.tgz";
           hash = "sha256-E93EuH2zDUf92WfYtJ4Zjr+FaWbvtmngSBNUsskK0Gc=";
@@ -293,6 +299,12 @@
           # NixOS can't run the generic Linux browsers Playwright downloads.
           nixos = default.overrideAttrs {
             PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+          };
+          msrv = pkgs.mkShell {
+            packages = [
+              minimumToolchain
+              pkgs.wasm-tools
+            ];
           };
         };
       }

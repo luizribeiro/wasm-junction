@@ -60,3 +60,15 @@ jobs:
         run: nix develop -c cargo nextest run -p wasm-junction --no-default-features --locked
       - name: Check dependency advisories
         run: nix develop -c cargo deny check advisories
+
+  msrv:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: ./.github/actions/setup-nix
+      - name: Check the workspace on the minimum Rust version
+        run: nix develop .#msrv -c cargo check --workspace --all-targets --all-features --locked
+      - name: Check the browser engine on the minimum Rust version
+        run: nix develop .#msrv -c cargo check -p wasm-junction-core -p wasm-junction --target wasm32-unknown-unknown --locked
