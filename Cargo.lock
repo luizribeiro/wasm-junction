@@ -2126,7 +2126,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustls-pki-types",
  "rustls-webpki",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-conformance"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "wasm-junction",
  "wasm-junction-guest-build",
@@ -2151,14 +2151,14 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "semver",
 ]
 
 [[package]]
 name = "wasm-junction-example-assistant"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dotenvy",
  "regorus",
@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-audit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-bindgen-test",
@@ -2178,7 +2178,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-clock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-junction",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-files"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-junction",
@@ -2194,7 +2194,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-greeter"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-bindgen-test",
@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-http"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-junction",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-reload"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-bindgen-test",
@@ -2220,7 +2220,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-streams"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-bindgen-test",
@@ -2229,7 +2229,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-example-translate"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tokio",
  "wasm-bindgen-test",
@@ -2238,11 +2238,11 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-guest-build"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "wasm-junction-jco"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "js-component-bindgen",
  "js-sys",
@@ -2260,7 +2260,7 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-macros"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2271,14 +2271,14 @@ dependencies = [
 
 [[package]]
 name = "wasm-junction-test-guests"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "wasm-junction-guest-build",
 ]
 
 [[package]]
 name = "wasm-junction-wasmtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "http",
  "http-body",

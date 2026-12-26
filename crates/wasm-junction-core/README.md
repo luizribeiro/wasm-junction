@@ -8,5 +8,5 @@ The engine contract and the engine-neutral value model of
 engines implement; custom engines aren't supported in 0.1.
 
 - [Documentation](https://docs.rs/wasm-junction-core)
-- [Project README](https://github.com/luizribeiro/wasm-junction/blob/v0.1.0/README.md)
-- [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples)
+- [Project README](https://github.com/luizribeiro/wasm-junction/blob/v0.1.1/README.md)
+- [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples)

@@ -22,7 +22,7 @@ workspace = true
 
 [dependencies]
 js-component-bindgen = "2.19.1"
-wasm-junction-core = { path = "../wasm-junction-core", version = "=0.1.0" }
+wasm-junction-core = { path = "../wasm-junction-core", version = "=0.1.1" }
 wit-component = "0.259.0"
 wit-parser = "0.259.0"
 

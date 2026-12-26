@@ -10,5 +10,5 @@ cargo add wasm-junction
 ```
 
 - [Documentation](https://docs.rs/wasm-junction): the guide, starting with a quick start.
-- [Project README](https://github.com/luizribeiro/wasm-junction/blob/v0.1.0/README.md)
-- [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples)
+- [Project README](https://github.com/luizribeiro/wasm-junction/blob/v0.1.1/README.md)
+- [Examples](https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples)

@@ -47,7 +47,7 @@ wasi-http = [
 ]
 
 [dependencies]
-wasm-junction-core = { path = "../wasm-junction-core", version = "=0.1.0" }
+wasm-junction-core = { path = "../wasm-junction-core", version = "=0.1.1" }
 http = { version = "1", optional = true }
 http-body = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }

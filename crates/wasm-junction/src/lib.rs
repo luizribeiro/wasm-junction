@@ -79,7 +79,7 @@
 //! `wit/package.wit` and pass `path: "wit"`. The [greeter example] builds the same application
 //! with its guest and a tracing middleware, ready to run.
 //!
-//! [greeter example]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/greeter
+//! [greeter example]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/greeter
 //!
 //! # Linking
 //!
@@ -355,19 +355,19 @@
 //! - [`streams`][ex-streams]: middleware redacts and filters streams.
 //! - [`assistant`][ex-assistant]: an agent whose model, notes and web access are components.
 //!
-//! [ex-greeter]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/greeter
-//! [ex-clock]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/clock
-//! [ex-files]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/files
-//! [ex-http]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/http
-//! [ex-translate]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/translate
-//! [ex-audit]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/audit
-//! [ex-reload]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/reload
-//! [ex-streams]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/streams
-//! [ex-assistant]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.0/examples/assistant
+//! [ex-greeter]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/greeter
+//! [ex-clock]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/clock
+//! [ex-files]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/files
+//! [ex-http]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/http
+//! [ex-translate]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/translate
+//! [ex-audit]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/audit
+//! [ex-reload]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/reload
+//! [ex-streams]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/streams
+//! [ex-assistant]: https://github.com/luizribeiro/wasm-junction/tree/v0.1.1/examples/assistant
 #![cfg_attr(feature = "wasi", doc = "[`wasi::provider()`]: crate::wasi::provider")]
 #![cfg_attr(
     not(feature = "wasi"),
-    doc = "[`wasi::provider()`]: https://docs.rs/wasm-junction/0.1.0/wasm_junction/wasi/fn.provider.html"
+    doc = "[`wasi::provider()`]: https://docs.rs/wasm-junction/0.1.1/wasm_junction/wasi/fn.provider.html"
 )]
 #![cfg_attr(
     feature = "wasi-http",
@@ -379,7 +379,7 @@
 )]
 #![cfg_attr(
     not(all(feature = "wasmtime", not(target_family = "wasm"))),
-    doc = "[`wasmtime::WasmtimeEngine`]: https://docs.rs/wasm-junction/0.1.0/wasm_junction/wasmtime/struct.WasmtimeEngine.html"
+    doc = "[`wasmtime::WasmtimeEngine`]: https://docs.rs/wasm-junction/0.1.1/wasm_junction/wasmtime/struct.WasmtimeEngine.html"
 )]
 #![cfg_attr(
     all(feature = "jco", target_family = "wasm", target_os = "unknown"),
@@ -387,11 +387,11 @@
 )]
 #![cfg_attr(
     not(all(feature = "jco", target_family = "wasm", target_os = "unknown")),
-    doc = "[`jco::JcoEngine`]: https://docs.rs/wasm-junction/0.1.0/wasm32-unknown-unknown/wasm_junction/jco/struct.JcoEngine.html"
+    doc = "[`jco::JcoEngine`]: https://docs.rs/wasm-junction/0.1.1/wasm32-unknown-unknown/wasm_junction/jco/struct.JcoEngine.html"
 )]
 #![cfg_attr(
     not(feature = "wasi-http"),
-    doc = "[`wasi::http::provider()`]: https://docs.rs/wasm-junction/0.1.0/wasm_junction/wasi/http/fn.provider.html"
+    doc = "[`wasi::http::provider()`]: https://docs.rs/wasm-junction/0.1.1/wasm_junction/wasi/http/fn.provider.html"
 )]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![forbid(unsafe_code)]
